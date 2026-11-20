@@ -1,3 +1,3 @@
-document_id,file_name,source_url,version,sha256,pages,collected_at,collected_by,note
-inkjet_common_ko,inkjet_common_ko.pdf,https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf,,,466,,,
-laser_mono_common_ko,laser_mono_common_ko.pdf,https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf,,,633,,,
+document_id,file_name,source_url,version,pdf_created,sha256,pages,collected_at,collected_by,note
+inkjet_common_ko,inkjet_common_ko.pdf,https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf,KOR 버전 0,2024-11-26,8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287,466,2026-11-20T02:15:50Z,hiju200208-png,공식 URL 재다운로드 sha256 일치 확인(2026-11-20)
+laser_mono_common_ko,laser_mono_common_ko.pdf,https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf,KOR 버전 0,2023-10-19,b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280,633,2026-11-20T02:15:50Z,hiju200208-png,공식 URL 재다운로드 sha256 일치 확인(2026-11-20)
