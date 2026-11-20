@@ -1,0 +1,35 @@
+# --- 재배포 금지 자료 (URL·버전·해시로 대체) ---
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+indexes/*
+!indexes/.gitkeep
+data/faq/*.xlsx
+
+# --- 비밀 ---
+.env
+.env.*
+!.env.example
+
+# --- 실험 산출물 ---
+# 공식 실험 원본 로그(experiments/logs/*.jsonl)는 평가 증빙이므로 커밋한다.
+# 개인 디버그 실행·캐시 저장소만 제외.
+experiments/logs/scratch/
+experiments/cache/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- OS / IDE ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

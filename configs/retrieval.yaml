@@ -1,0 +1,33 @@
+# A/B/C 비교 시 생성 모델·프롬프트·질문은 고정한다.
+embedding:
+  # 선택지: openai(text-embedding-3-small/large, 과금·토큰 기록 필요)
+  #        local(BAAI/bge-m3 등 sentence-transformers, 비용 0·로컬 실행 시간만)
+  provider: openai
+  model: text-embedding-3-small
+  batch_size: 64
+vector_store:
+  backend: chroma
+  path: indexes/chroma
+bm25:
+  tokenizer: kiwi         # 모델 코드(DCP-T830DW)가 쪼개지지 않게 사용자 사전 등록
+  path: indexes/bm25.pkl
+model_filter:
+  enabled: true           # 질문에서 모델 코드 추출 → applicable_models 필터
+configs:
+  A_vector:
+    top_k: 20
+  B_hybrid:
+    vector_k: 20
+    bm25_k: 20
+    fusion: rrf
+    rrf_k: 60
+    top_k: 20
+  C_rerank:
+    base: B_hybrid
+    # 선택지: local cross-encoder(BAAI/bge-reranker-v2-m3, 비용 0)
+    #        openai LLM 재정렬(후보별 관련도 점수, 토큰·비용 기록)
+    reranker:
+      provider: local
+      model: BAAI/bge-reranker-v2-m3
+    candidates: 20
+    top_k: 5
