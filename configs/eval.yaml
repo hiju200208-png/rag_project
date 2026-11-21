@@ -1,8 +1,0 @@
-timeout_seconds: 60
-max_retries: 1             # 네트워크·5xx 오류에만
-retry_on: [network, http_5xx]
-dev_questions: eval/dev_questions.jsonl
-dev_judgement: eval/dev_judgement.jsonl
-log_dir: experiments/logs
-report_dir: experiments/reports
-hit_k: 5

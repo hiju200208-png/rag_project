@@ -3,8 +3,8 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
-indexes/*
-!indexes/.gitkeep
+index/*
+!index/.gitkeep
 data/faq/*.xlsx
 
 # --- 비밀 ---
@@ -13,10 +13,11 @@ data/faq/*.xlsx
 !.env.example
 
 # --- 실험 산출물 ---
-# 공식 실험 원본 로그(experiments/logs/*.jsonl)는 평가 증빙이므로 커밋한다.
+# 공식 실험 원본 로그(results/*.jsonl)는 평가 증빙이므로 커밋한다.
 # 개인 디버그 실행·캐시 저장소만 제외.
-experiments/logs/scratch/
-experiments/cache/
+results/scratch/
+results/cache/
+.cache/
 
 # --- Python ---
 __pycache__/
