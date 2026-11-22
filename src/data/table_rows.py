@@ -26,6 +26,8 @@ MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+")
 SAME_CELL_GAP = 16  # 같은 칸 안에서 줄이 넘어갈 때의 y 간격 상한 (다음 행은 17 이상)
 X_TOL = 6
 HEADER_ROW = re.compile(r"^레벨 1\b")  # 설정 테이블의 머리글 행
+# 머리 칸 항목 이름 뒤에 붙은 모델 목록: "자동 양면 송신(MFC-L2885DW/…)" (레이저 625쪽). 줄이 넘어가 ")"가 다음 줄에 올 수 있음
+HEAD_INLINE_LIST = re.compile(r"\s*\((?=\s*(?:DCP|MFC|HL)-)[^()]*\)?\s*$")
 ARROW_GLYPH = re.compile(r"(?<![A-Za-z])uu(?![A-Za-z])")  # PDF의 화살표(→) 글리프가 "uu"로 추출됨
 
 
@@ -99,6 +101,7 @@ def rows(lines: list[dict]) -> list[dict]:
     row_meta: dict | None = None  # 행의 첫 값이 있는 쪽 (근거 쪽수)
     last_meta = {"pdf_page": lines[0]["pdf_page"], "printed_page": lines[0]["printed_page"]}
     page = lines[0]["pdf_page"]
+    open_scope: dict | None = None  # ")"로 아직 닫히지 않은 머리 칸 모델 목록
 
     def emit_row() -> None:
         nonlocal values, items, item_x, row_meta
@@ -131,9 +134,20 @@ def rows(lines: list[dict]) -> list[dict]:
             page = l["pdf_page"]
             for cell in cells.values():
                 cell["y"] = -1000.0
+        if open_scope is not None:  # 앞 줄에서 열린 머리 칸 모델 목록이 다음 줄(값 열일 수도 있음)로 이어짐
+            if l["kind"] != "bullet" and MODEL_LIST.match(text):
+                open_scope["scope"].append(text)
+                if text.rstrip().endswith(")"):
+                    open_scope = None
+                continue
+            open_scope = None
         if head_cols and x < value_x - X_TOL:  # 머리 칸
             if l["kind"] == "bullet":
                 continue
+            inline = None
+            m = HEAD_INLINE_LIST.search(text)
+            if m and m.start() > 0:  # "항목 이름(모델 목록)" → 이름은 칸 글자, 목록은 칸의 적용 범위
+                text, inline = text[:m.start()].rstrip(), m.group().strip()
             c = head_col(x)
             cell = cells.get(c)
             if MODEL_LIST.match(text):  # 칸의 적용 범위
@@ -148,11 +162,14 @@ def rows(lines: list[dict]) -> list[dict]:
             if cell and y - cell["y"] <= SAME_CELL_GAP:
                 cell["texts"].append(text)
                 cell["y"] = y
-                continue
-            emit_row()
-            for k in [k for k in cells if k >= c]:
-                del cells[k]
-            cells[c] = {"texts": [text], "scope": [], "y": y, "page": page}
+            else:
+                emit_row()
+                for k in [k for k in cells if k >= c]:
+                    del cells[k]
+                cell = cells[c] = {"texts": [text], "scope": [], "y": y, "page": page}
+            if inline:
+                cell["scope"].append(inline)
+                open_scope = None if inline.endswith(")") else cell
         elif l["kind"] == "bullet":  # 값 칸의 글머리표 → 새 항목
             row_meta = row_meta or last_meta
             if text == "•":

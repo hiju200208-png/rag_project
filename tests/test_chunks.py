@@ -159,6 +159,17 @@ def test_fax_spec_only_for_mfc(chunks):
     assert chunk_with(chunks, LASER, 625, "33,600 bps")["applicable_models"] == ["MFC-L2805DW", "MFC-L2885DW"]
 
 
+def test_laser_625_head_cell_inline_model_list(chunks):
+    # 재리뷰: 머리 칸 "자동 양면 송신(MFC-L2885DW/MFC-L2880DW/MFC-L2880DWXL/MFC-L2920DW)" → 지정 모델 중 MFC-L2885DW만
+    duplex_send = chunk_with(chunks, LASER, 625, "자동 양면 송신")
+    assert duplex_send["applicable_models"] == ["MFC-L2885DW"]
+    assert "가능 (ADF에서)" in duplex_send["text"]
+    # 괄호가 다음 줄(값 열)로 넘어간 "양면 인쇄 수신(… MFC-L2880DW/" + "MFC-L2880DWXL/MFC-L2920DW)" → MFC 지정 2종
+    duplex_recv = chunk_with(chunks, LASER, 625, "양면 인쇄 수신")
+    assert duplex_recv["applicable_models"] == ["MFC-L2805DW", "MFC-L2885DW"]
+    assert "MFC-L2880DWXL" not in duplex_recv["text"]  # 넘어간 모델 목록이 값으로 섞이지 않음
+
+
 def test_inkjet_settings_table_row_scope(chunks):
     tray = [c for c in on_page(chunks, INK, 431) if "[Tray Setting (용지함 설정)]" in c["text"]]
     assert tray and all(c["applicable_models"] == ["DCP-T830DW", "DCP-T835DW"] for c in tray)
