@@ -1,8 +1,4 @@
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from metrics import percentile  # noqa: E402
+from src.evaluation.metrics import percentile
 
 
 def test_percentile():
