@@ -59,7 +59,7 @@ def test_build_writes_everything_and_checks(built):
     assert m["chunks"] == 20 and m["embedded_now"] == 20
     assert m["embedding_model"] == "text-embedding-3-small"
     assert paths["bm25_path"].exists() and paths["vector_path"].exists() and paths["manifest_path"].exists()
-    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    kw = dict(paths)  # check()는 manifest까지 검증
     assert check(**kw, embed_fn=fake)["chunks"] == 20
 
 
@@ -98,7 +98,7 @@ def test_check_fails_when_chunks_changed(built):
     paths, fake, _ = built
     lines = paths["chunks_path"].read_text(encoding="utf-8").splitlines()
     paths["chunks_path"].write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
-    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    kw = dict(paths)  # check()는 manifest까지 검증
     with pytest.raises(RetrievalError, match="다름"):
         check(**kw, embed_fn=fake)
 
@@ -108,7 +108,7 @@ def test_check_fails_when_bm25_config_changed(built, monkeypatch, key, value):
     """설정만 바꾸고 색인을 다시 안 만들면 --check가 FAIL이어야 한다 (PR #5 리뷰 P0-2)."""
     paths, fake, _ = built
     monkeypatch.setitem(config.BM25, key, value)
-    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    kw = dict(paths)  # check()는 manifest까지 검증
     with pytest.raises(RetrievalError, match=key):
         check(**kw, embed_fn=fake)
 
@@ -121,13 +121,13 @@ def test_vector_self_check(built):
 def test_check_does_not_call_embedding_api(built):
     paths, _, _ = built
     spy = FakeEmbed()
-    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    kw = dict(paths)  # check()는 manifest까지 검증
     check(**kw, embed_fn=spy)
     assert spy.calls == 0
 
 
 def test_check_fails_without_index(paths):
-    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    kw = dict(paths)  # check()는 manifest까지 검증
     with pytest.raises(RetrievalError):
         check(**kw, embed_fn=FakeEmbed())
 
