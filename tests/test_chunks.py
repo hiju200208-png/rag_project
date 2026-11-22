@@ -77,3 +77,40 @@ def test_out_of_scope_models_never_tagged(chunks):
 def test_laser_278_wireless_excludes_mfc_l2800dw(chunks):
     wireless = [c for c in on_page(chunks, LASER, 278) if "무선 네트워크 설정을 기록" in c["text"]]
     assert wireless and wireless[0]["applicable_models"] == ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW"]
+
+
+
+
+# ---- 문단·단계 앞 괄호 모델 범위 (리뷰 1번, 잉크젯 337쪽)
+def chunk_with(chunks, doc, page, phrase):
+    found = [c for c in on_page(chunks, doc, page) if phrase in c["text"]]
+    assert len(found) == 1, f"{page}쪽 '{phrase}' 청크 {len(found)}개"
+    return found[0]
+
+
+def test_inkjet_337_conditions_split_by_model(chunks):
+    dcp = chunk_with(chunks, INK, 337, "다용도(MP) 용지함을 사용할 경우")
+    assert dcp["applicable_models"] == ["DCP-T830DW", "DCP-T835DW"]
+    mfc = chunk_with(chunks, INK, 337, "[내부/MP 용지걸림]")
+    assert mfc["applicable_models"] == ["MFC-T930DW"]
+    assert "다용도(MP) 용지함을 사용할 경우" not in mfc["text"]
+
+
+def test_inkjet_337_fax_warning_only_for_mfc(chunks):
+    warning = chunk_with(chunks, INK, 337, "다른 팩스 기기로 전송할")
+    assert warning["applicable_models"] == ["MFC-T930DW"]
+    assert warning["text"].startswith("[중요]")
+
+
+def test_inkjet_337_common_steps_keep_all_related_models(chunks):
+    step1 = chunk_with(chunks, INK, 337, "1. 전기 콘센트에서 제품의 플러그를 뽑습니다.")
+    assert step1["applicable_models"] == ["DCP-T830DW", "DCP-T835DW", "MFC-T930DW"]
+    step2 = chunk_with(chunks, INK, 337, "2. 다용도 용지함에 급지된 용지를 제거합니다.")
+    assert step2["applicable_models"] == ["DCP-T830DW", "DCP-T835DW", "MFC-T930DW"]
+
+
+def test_step_level_scope_on_inkjet_39(chunks):
+    step5 = chunk_with(chunks, INK, 39, "5. (DCP-T530DW/")
+    assert step5["applicable_models"] == ["DCP-T530DW", "DCP-T730DW"]
+    step7 = chunk_with(chunks, INK, 39, "7. 인쇄면이 아래로")
+    assert len(step7["applicable_models"]) == 5

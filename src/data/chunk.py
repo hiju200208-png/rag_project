@@ -4,6 +4,8 @@
 - 쪽 제목(title)이 바뀌면 새 주제. 경로(Home > …)는 없는 쪽에서 앞 쪽 값을 이어 받는다.
 - "관련 모델:" 줄은 그 주제의 적용 모델로 기억하고 본문에서는 뺀다 (model_tagger.py 참고).
 - 모델군 제목(model_heading)이 나오면 새 구간 → 적용 모델이 바뀐다 (예: 잉크젯 320쪽 하단).
+- 문단·단계 맨 앞에 "(MFC-T930DW/MFC-T935DW)" 같은 괄호 목록이 있으면 그 문단·단계만 따로 떼어
+  해당 모델로 좁힌다. 다음 단계 번호·글머리표·소제목·다른 괄호에서 원래 범위로 돌아간다 (예: 잉크젯 337쪽).
 - 소제목(heading)이 나오면 새 청크. "관련 정보"(다른 주제 링크 모음)는 버린다.
 - "중요" 경고 상자는 소제목이 아니라 본문 안 표시 "[중요]"로 남기고 청크를 자르지 않는다.
 - 쪽이 바뀌면 자른다. 단계마다 실제로 있는 쪽(pdf_page)을 근거로 대기 위해서다.
@@ -32,8 +34,13 @@ SKIP_HEADINGS = {"관련 정보"}
 NOTE_HEADINGS = {"중요"}
 STEP = re.compile(r"^\d{1,2}\.(\s|$)")  # "3. 용지함을…" 또는 "2."만 있는 줄
 CHUNKS_PATH = PROCESSED_DIR / "chunks.jsonl"
+SUBSTEP = re.compile(r"^[a-z]\.(\s|$)")  # "c. 원하는 용지함…" 같은 하위 단계
 RELATED = "관련 모델:"
 ONLY_MODELS = re.compile(r"^[\s/]*((DCP|MFC|HL)-[A-Z0-9]+[\s/]*)+$")
+# 문단·단계 맨 앞의 괄호 모델 목록: "(MFC-T930DW/MFC-T935DW) …", "8. (DCP-T830DW/…) …"
+# 목록이 길면 ")" 없이 다음 줄로 넘어간다.
+INLINE_SCOPE = re.compile(r"^(?:(?:\d{1,2}|[a-z])\.\s*)?\(\s*((?:DCP|MFC|HL)-[A-Z0-9]+[^)]*)(\))?")
+SCOPE_ONLY = re.compile(r"^\(?[\s/]*((DCP|MFC|HL)-[A-Z0-9]+[\s/]*)+\)?$")  # 괄호 목록만 있는 줄 (그림 설명 등)
 
 
 def first_content_page(toc: list) -> int:
@@ -100,17 +107,18 @@ def build(doc_meta: dict) -> list[Chunk]:
     start = first_content_page(toc)
 
     chunks: list[Chunk] = []
-    state = {"crumb": None, "title": None, "related": None, "model_heading": None, "heading": None}
+    state = {"crumb": None, "title": None, "related": None, "model_heading": None, "heading": None,
+             "inline": None, "inline_open": False}
     buf: list[dict] = []  # 각 줄에 pdf_page·printed_page를 붙여 담는다
     skipping = False
 
     def flush() -> None:
         nonlocal buf
         body = [l for l in buf if l["kind"] != "heading"]
-        if not any(l["kind"] in ("body", "small") for l in body):
+        if not any(l["kind"] in ("body", "small") and not SCOPE_ONLY.match(l["text"]) for l in body):
             buf = []
             return
-        models = applicable_models(doc_id, state["related"], state["model_heading"])
+        models = applicable_models(doc_id, state["related"], state["model_heading"], state["inline"])
         if not models:  # 범위 밖 모델 전용 구간
             buf = []
             return
@@ -154,17 +162,21 @@ def build(doc_meta: dict) -> list[Chunk]:
                     continue
                 if kind == "title":
                     flush()
-                    state.update(title=l["text"], related=None, model_heading=None, heading=None)
+                    state.update(title=l["text"], related=None, model_heading=None, heading=None,
+                                 inline=None, inline_open=False)
                     skipping = False
                     continue
                 if kind == "model_heading":
                     flush()
-                    state.update(model_heading=l["text"].rstrip("/"), heading=None)
+                    state.update(model_heading=l["text"].rstrip("/"), heading=None, inline=None, inline_open=False)
                     skipping = False
                     continue
                 if kind == "heading":
                     if re.fullmatch(r"[a-z]", l["text"]):  # 그림 속 a, b, c 표시
                         continue
+                    if state["inline"]:  # 괄호 범위는 소제목·경고 상자 앞에서 끝난다
+                        flush()
+                        state.update(inline=None, inline_open=False)
                     if l["text"] in NOTE_HEADINGS:  # 경고 상자: 소제목이 아니라 본문 표시로 둔다
                         buf.append({**l, "text": f"[{l['text']}]",
                                     "pdf_page": page["pdf_page"], "printed_page": page["printed_page"]})
@@ -176,7 +188,7 @@ def build(doc_meta: dict) -> list[Chunk]:
                 text = l["text"]
                 if text.startswith(RELATED):
                     flush()
-                    state["related"] = text.removeprefix(RELATED).strip()
+                    state.update(related=text.removeprefix(RELATED).strip(), inline=None, inline_open=False)
                     continue
                 if state["related"] and state["related"].endswith("/") and ONLY_MODELS.match(text):
                     state["related"] += text  # 두 줄로 넘어간 "관련 모델:" 목록
@@ -185,6 +197,22 @@ def build(doc_meta: dict) -> list[Chunk]:
                     continue
                 if ONLY_MODELS.match(text):  # 이동 링크가 다음 줄로 넘어간 모델 목록
                     continue
+                # --- 괄호 모델 범위 (본문만. 표 칸의 괄호는 표 처리에서 다룬다)
+                if kind == "body" and state["inline_open"]:  # 앞 줄에서 넘어온 괄호 목록의 나머지
+                    rest, closed, _ = text.partition(")")
+                    state["inline"] += rest
+                    state["inline_open"] = not closed
+                scope = INLINE_SCOPE.match(text) if kind == "body" else None
+                if scope:
+                    carry = []  # 바로 앞의 "[중요]"·글머리표는 새 범위의 일부
+                    while buf and buf[-1]["kind"] in ("heading", "bullet"):
+                        carry.insert(0, buf.pop())
+                    flush()
+                    buf.extend(carry)
+                    state.update(inline=scope.group(1), inline_open=scope.group(2) is None)
+                elif state["inline"] and (STEP.match(text) or SUBSTEP.match(text) or kind == "bullet"):
+                    flush()  # 다음 단계·글머리표부터는 원래 범위로 돌아간다
+                    state.update(inline=None, inline_open=False)
                 buf.append({**l, "pdf_page": page["pdf_page"], "printed_page": page["printed_page"]})
     flush()
     return chunks
