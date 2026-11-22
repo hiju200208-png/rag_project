@@ -25,6 +25,7 @@ from collections import Counter
 from src.common.config import PROCESSED_DIR, metadata
 from src.common.schemas import Chunk
 from src.data.model_tagger import applicable_models
+from src.data.spacing import needs_space
 
 MAX_CHARS = 900
 SKIP_HEADINGS = {"관련 정보"}
@@ -46,7 +47,8 @@ def join_lines(lines: list[dict]) -> str:
     """줄을 문단으로 합친다.
 
     단계 번호·글머리표로 시작하는 줄은 새 줄로, 나머지는 앞 줄에 이어 붙인다.
-    한국어 줄바꿈은 낱말 중간에서도 끊기므로(예: "걸" + "린 용지") 한글끼리는 공백 없이 잇는다.
+    한글끼리 만나는 줄 경계는 낱말 중간("걸" + "린 용지")일 수도, 띄어쓰기 자리("인쇄할 수" + "있습니다")일
+    수도 있어서 spacing.needs_space()로 판단한다.
     """
     out: list[str] = []
     pending_bullet = False
@@ -65,9 +67,10 @@ def join_lines(lines: list[dict]) -> str:
             out[-1] += " " + text
         else:
             prev = out[-1]
-            hangul_join = (re.search(r"[가-힣]$", prev) and re.match(r"[가-힣]", text)
-                           and l["kind"] != "small")  # 표 칸(small)은 띄어서 잇는다
-            out[-1] = prev + ("" if hangul_join else " ") + text
+            hangul_boundary = (re.search(r"[가-힣]$", prev) and re.match(r"[가-힣]", text)
+                               and l["kind"] != "small")  # 표 칸(small)은 띄어서 잇는다
+            glue = " " if not hangul_boundary or needs_space(prev, text) else ""
+            out[-1] = prev + glue + text
     return "\n".join(out).replace("uu ", "→ ")  # uu = PDF의 화살표 글리프
 
 
