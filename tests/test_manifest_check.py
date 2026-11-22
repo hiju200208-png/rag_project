@@ -142,6 +142,7 @@ def official(monkeypatch, tmp_path):
     log.write_text('{"run_id": "old-success"}\n', encoding="utf-8")
     monkeypatch.setattr(run_search, "LOG_PATH", log)
     q = write(tmp_path / "q.json", [{"query_id": "X", "question": "q", "type": "spec"}])
+    monkeypatch.setattr(run_search, "QUESTIONS_PATH", q)  # 이 임시 파일을 공개 DEV 문항으로 취급
     return {"log": log, "argv": ["--questions", str(q), "--methods", "B_hybrid", "--out", str(log)]}
 
 

@@ -5,7 +5,8 @@
     uv run python -m src.retrieval.run_search --strict                # 검색 오류가 하나라도 있으면 종료 코드 1
 
 저장 위치: 공개 DEV 문항(data/questions.json)일 때만 공식 로그 results/retrieval_results.jsonl(커밋 대상)에 쓴다.
-다른 질문 파일은 --out을 직접 주지 않는 한 results/scratch/retrieval_results.jsonl(gitignore)에 쓴다.
+다른 질문 파일은 기본으로 results/scratch/retrieval_results.jsonl(gitignore)에 쓰고, --out으로 공식 로그를
+지정하면(상대 경로·`..`·대소문자·링크로 돌려 써도) 실행을 거절한다.
 
 색인 검증: 시작 전에 index/manifest.json을 실제로 로드한 색인(fingerprint·임베딩 모델·청크 수)과 대조한다.
 - 공식 로그: manifest가 없거나·깨졌거나·다르면 검색을 하나도 하지 않고 종료 코드 1 (기존 로그는 건드리지 않음).
@@ -24,6 +25,7 @@ import argparse
 import json
 import logging
 import math
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -56,13 +58,27 @@ def load_questions(path: Path) -> list[Question]:
     return [Question.model_validate(q) for q in data]
 
 
+def same_path(a: Path, b: Path) -> bool:
+    """같은 파일인지. 상대 경로·`..`·대소문자(Windows)·심볼릭/하드 링크로 돌려 쓴 경로도 같은 것으로 본다."""
+    if os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve())):
+        return True
+    try:
+        return a.exists() and b.exists() and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def is_dev_questions(questions_path: Path) -> bool:
+    return same_path(questions_path, QUESTIONS_PATH)
+
+
 def default_out(questions_path: Path) -> Path:
     """공개 DEV 문항 파일일 때만 공식 로그, 그 밖의 질문 파일은 scratch (공식 결과에 다른 질문이 섞이지 않게)."""
-    return LOG_PATH if questions_path.resolve() == QUESTIONS_PATH.resolve() else SCRATCH_LOG_PATH
+    return LOG_PATH if is_dev_questions(questions_path) else SCRATCH_LOG_PATH
 
 
 def is_official(out: Path) -> bool:
-    return out.resolve() == LOG_PATH.resolve()
+    return same_path(out, LOG_PATH)
 
 
 def p95(values: list[float]) -> float | None:
@@ -133,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     out = args.out or default_out(args.questions)
     official = is_official(out)
+    if official and not is_dev_questions(args.questions):
+        print(f"[실패] 공식 로그({LOG_PATH})에는 공개 DEV 문항(data/questions.json)만 기록합니다. "
+              f"다른 질문 파일({args.questions})은 --out을 빼면 {SCRATCH_LOG_PATH}에 저장됩니다", file=sys.stderr)
+        return 1
     if official and args.allow_unverified_index:
         print("[실패] --allow-unverified-index는 공식 로그(results/retrieval_results.jsonl)에 쓸 수 없습니다", file=sys.stderr)
         return 1
