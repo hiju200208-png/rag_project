@@ -45,6 +45,11 @@ from src.retrieval.vector import VectorIndex
 log = logging.getLogger(__name__)
 MANIFEST_PATH = INDEX_DIR / "manifest.json"
 LOCK_PATH = INDEX_DIR / ".build.lock"
+# manifest 필드 → 허용 타입. git_commit은 git이 없는 PC에서 만든 경우 null일 수 있다.
+MANIFEST_REQUIRED: dict[str, tuple[type, ...]] = {
+    "fingerprint": (str,), "chunks": (int,), "embedding_model": (str,), "built_at": (str,),
+    "git_commit": (str, type(None)), "bm25": (dict,),
+}
 
 
 def _acquire_lock(lock_path: Path) -> None:
@@ -93,8 +98,9 @@ def build(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["pat
         manifest_path.unlink(missing_ok=True)
         bm25.save(bm25_path)
         VectorIndex.build(chunks, path=vector_path, embed_fn=embed_fn, vectors=vectors)
+        # 잠금은 이 함수가 들고 있고 manifest는 아직 없으므로(검증 통과 후 기록) 이 두 확인만 건너뛴다
         check(chunks_path=chunks_path, bm25_path=bm25_path, vector_path=vector_path, embed_fn=embed_fn,
-              lock_path=None)  # 잠금은 이 함수가 들고 있으므로 잠금 확인만 건너뛴다
+              lock_path=None, manifest_path=None)
         manifest = {
             "fingerprint": chunks_fingerprint(chunks),
             "chunks": len(chunks),
@@ -118,20 +124,58 @@ def build(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["pat
     return manifest
 
 
+def manifest_problems(manifest_path: Path, *, fingerprint: str, chunk_count: int) -> list[str]:
+    """manifest가 '검증을 통과한 이 색인'을 가리키는지 확인한다 (읽기 전용). 문제 목록을 돌려준다.
+
+    build()는 check() 통과 후에만 manifest를 쓰므로, manifest가 없거나·깨졌거나·다르면
+    생성이 끝나지 않았거나 색인·청크·설정이 그 뒤에 바뀐 것이다.
+    """
+    if not manifest_path.exists():
+        return [f"manifest 없음: {manifest_path} (build_index가 끝나지 않았거나 실패)"]
+    try:
+        m = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return [f"manifest JSON 형식 오류: {manifest_path} ({e})"]
+    if not isinstance(m, dict):
+        return [f"manifest 형식 오류: JSON 객체가 아님 ({type(m).__name__})"]
+    problems = []
+    for key, types in MANIFEST_REQUIRED.items():
+        if key not in m:
+            problems.append(f"manifest 필수 필드 없음: {key}")
+        elif isinstance(m[key], bool) or not isinstance(m[key], types):  # bool은 int로 취급하지 않음
+            problems.append(f"manifest 필드 형식 오류: {key}={m[key]!r}")
+    if problems:
+        return problems
+    if m["fingerprint"] != fingerprint:
+        problems.append(f"manifest fingerprint {m['fingerprint'][:12]} != 현재 청크 {fingerprint[:12]}")
+    if m["chunks"] != chunk_count:
+        problems.append(f"manifest 청크 수 {m['chunks']} != 현재 청크 {chunk_count}")
+    if m["embedding_model"] != model_name():
+        problems.append(f"manifest 임베딩 모델 {m['embedding_model']} != 현재 설정 {model_name()}")
+    for key in ("k1", "b", "use_section"):
+        if m["bm25"].get(key) != BM25_CONFIG[key]:
+            problems.append(f"manifest BM25 {key}={m['bm25'].get(key)} != 현재 설정 {BM25_CONFIG[key]}")
+    return problems
+
+
 def check(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["path"],
           vector_path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed_query,
-          lock_path: Path | None = LOCK_PATH) -> dict:
-    """저장된 색인을 불러와 청크 파일·현재 설정과 일치하는지, 실제로 검색되는지 본다.
+          lock_path: Path | None = LOCK_PATH, manifest_path: Path | None = MANIFEST_PATH) -> dict:
+    """저장된 색인을 불러와 청크 파일·현재 설정·manifest와 일치하는지, 실제로 검색되는지 본다.
 
     읽기 전용: 파일을 만들거나 바꾸지 않고 API도 부르지 않는다. 생성 잠금이 있으면 바로 FAIL.
+    --check와 서버 warmup()은 manifest가 없거나 손상·불일치면 FAIL이다.
+    lock_path=None·manifest_path=None은 build() 내부 검증(manifest 기록 전) 전용이다.
     """
     if lock_path is not None:
         assert_not_building(lock_path)
     store = ChunkStore.from_file(chunks_path)
     fp = chunks_fingerprint(store.all())
+    problems = []
+    if manifest_path is not None:
+        problems += manifest_problems(manifest_path, fingerprint=fp, chunk_count=len(store))
     bm25 = BM25Index.load(bm25_path)
     vec = VectorIndex.load(vector_path, embed_fn=embed_fn)  # 임베딩 모델 불일치는 여기서 RetrievalError
-    problems = []
     for key in ("k1", "b", "use_section"):  # 설정을 바꾸고 색인을 다시 안 만든 경우
         saved, now = getattr(bm25, key), BM25_CONFIG[key]
         if saved != now:

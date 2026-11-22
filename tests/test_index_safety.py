@@ -23,7 +23,7 @@ def p(tmp_path):
 
 
 def ck(p, **kw):
-    return {k: v for k, v in p.items() if k != "manifest_path"} | kw
+    return dict(p) | kw  # check()는 manifest까지 검증
 
 
 def sha(path):
