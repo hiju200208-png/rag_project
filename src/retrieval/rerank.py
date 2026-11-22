@@ -202,6 +202,24 @@ def _reject_constant(name: str):
     raise ScoreError("invalid_scores", f"유한한 수가 아닌 값: {name}")  # NaN·Infinity·-Infinity
 
 
+_ID_STRING = re.compile(r"[1-9][0-9]*")  # "1", "12" — 앞자리 0·부호·소수점·공백 불가
+
+
+def _candidate_id(k: object) -> int:
+    """후보 번호는 JSON 정수(bool 제외) 또는 정규화된 양의 정수 문자열만 허용한다.
+
+    int()로 바꾸면 1.9→1, true→1, "01"→1처럼 다른 번호로 읽히므로 형식을 먼저 검사한다.
+    0·음수·범위 밖 번호는 호출한 쪽에서 1..n 범위 검사로 거부된다.
+    """
+    if isinstance(k, bool):
+        raise ScoreError("invalid_scores", f"후보 번호가 정수가 아님: {k!r}")
+    if isinstance(k, int):
+        return k
+    if isinstance(k, str) and _ID_STRING.fullmatch(k):
+        return int(k)
+    raise ScoreError("invalid_scores", f"후보 번호가 정수가 아님: {k!r}")
+
+
 def parse_scores(text: str, n: int) -> dict[int, float]:
     """LLM 응답 → {후보 번호 1..n: 0~10 점수}. **모든 후보가 올바른 점수를 받았을 때만** 돌려준다.
 
@@ -231,10 +249,7 @@ def parse_scores(text: str, n: int) -> dict[int, float]:
         raise ScoreError("parse_error", f"점수 구조가 객체·목록이 아님: {type(raw).__name__}")
     out: dict[int, float] = {}
     for k, v in pairs:
-        try:
-            i = int(k)
-        except (TypeError, ValueError):
-            raise ScoreError("invalid_scores", f"후보 번호가 정수가 아님: {k!r}") from None
+        i = _candidate_id(k)
         if not 1 <= i <= n:
             raise ScoreError("invalid_scores", f"없는 후보 번호: {i} (후보 1~{n})")
         if i in out:

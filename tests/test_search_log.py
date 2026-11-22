@@ -255,3 +255,100 @@ def test_scope_violation_detected(env):  # noqa: F811
                           candidates=[Candidate(chunk_id="MAN-LASER-CVL2508#p625#01", rank=1, score=1.0)])
     rec = make_record(run_id="r", query="q", method="B_hybrid", result=bad, store=env["store"])
     assert rec["scope_violations"] == ["MAN-LASER-CVL2508#p625#01"]
+
+
+# --- [P1] 쪽 적중과 청크(항목) 기준 근거 적합성 분리 ---
+L622 = "MAN-LASER-CVL2508"
+
+
+def _res(filter_models, ids_):
+    from src.common.schemas import Candidate, RetrievalResult
+
+    return RetrievalResult(method="B_hybrid", query="q", filter_models=filter_models,
+                           candidates=[Candidate(chunk_id=c, rank=i, score=1.0) for i, c in enumerate(ids_, 1)])
+
+
+def test_same_page_unrelated_row_is_page_hit_but_not_chunk_hit(env):  # noqa: F811
+    """LCD 질문에 같은 622쪽 메모리 행이 나오면: 쪽 기준은 적중, 청크 기준은 미적중."""
+    res = _res(["HL-L2464DW"], ["MAN-LASER-CVL2508#p622#01", "MAN-INKJET-CVT830#p14#01"])  # 622#01 = 메모리 128MB
+    rec = make_record(run_id="r", query="q", method="B_hybrid", result=res, store=env["store"],
+                      gold=[GoldEvidence(document_id=L622, pdf_page=622)], answerable=True,
+                      gold_chunks=["MAN-LASER-CVL2508#p622#03"])  # 정답 = LCD 2줄 행
+    assert rec["hit5"] is True and rec["gold_rank"] == 1  # 쪽 기준 (기존 의미 그대로)
+    assert rec["chunk_hit5"] is False and rec["chunk_gold_rank"] is None and rec["chunk_recall20"] is False
+
+
+def test_same_model_different_spec_item(env):  # noqa: F811
+    """모델은 같고(MFC-L2885DW) 사양 항목이 다른 행(메모리 vs LCD)은 청크 기준으로 구분된다."""
+    res = _res(["MFC-L2885DW"], ["MAN-LASER-CVL2508#p622#02", "MAN-LASER-CVL2508#p622#04"])
+    rec = make_record(run_id="r", query="q", method="B_hybrid", result=res, store=env["store"],
+                      gold=[GoldEvidence(document_id=L622, pdf_page=622)], answerable=True,
+                      gold_chunks=["MAN-LASER-CVL2508#p622#04"])
+    assert rec["gold_rank"] == 1 and rec["chunk_gold_rank"] == 2 and rec["chunk_hit5"] is True
+
+
+def test_comparison_chunk_coverage_per_model(env):  # noqa: F811
+    gold = ["MAN-LASER-CVL2508#p622#03", "MAN-LASER-CVL2508#p622#04"]  # L2805DW용 LCD, L2885DW용 LCD
+    both = _res(["MFC-L2805DW", "MFC-L2885DW"], ["MAN-LASER-CVL2508#p622#03", "MAN-LASER-CVL2508#p622#04"])
+    one = _res(["MFC-L2805DW", "MFC-L2885DW"], ["MAN-LASER-CVL2508#p622#04", "MAN-LASER-CVL2508#p622#02"])
+    kw = {"run_id": "r", "query": "q", "method": "B_hybrid", "store": env["store"],
+          "gold": [GoldEvidence(document_id=L622, pdf_page=622)], "answerable": True, "gold_chunks": gold}
+    r_both, r_one = make_record(result=both, **kw), make_record(result=one, **kw)
+    assert r_both["chunk_model_coverage5"] == {"MFC-L2805DW": True, "MFC-L2885DW": True}
+    assert r_one["chunk_model_coverage5"] == {"MFC-L2805DW": False, "MFC-L2885DW": True}
+    assert r_one["model_coverage5"] == {"MFC-L2805DW": True, "MFC-L2885DW": True}  # 쪽 기준은 둘 다 적중으로 셈
+
+
+def test_comparison_model_without_gold_chunk_is_unmeasured(env):  # noqa: F811
+    res = _res(["MFC-L2805DW", "MFC-L2885DW"], ["MAN-LASER-CVL2508#p622#04"])
+    rec = make_record(run_id="r", query="q", method="B_hybrid", result=res, store=env["store"],
+                      gold=[GoldEvidence(document_id=L622, pdf_page=622)], answerable=True,
+                      gold_chunks=["MAN-LASER-CVL2508#p622#04"])  # L2885DW용만 검증됨
+    assert rec["chunk_model_coverage5"] == {"MFC-L2805DW": None, "MFC-L2885DW": True}
+
+
+@pytest.mark.parametrize("gc", [None, []])
+def test_no_gold_chunks_is_unmeasured(env, gc):  # noqa: F811
+    res = _res(["MFC-L2885DW"], ["MAN-LASER-CVL2508#p622#04"])
+    rec = make_record(run_id="r", query="q", method="B_hybrid", result=res, store=env["store"],
+                      gold=[GoldEvidence(document_id=L622, pdf_page=622)], answerable=True, gold_chunks=gc)
+    assert rec.get("chunk_hit5") is None and rec.get("chunk_gold_rank") is None
+    assert rec["hit5"] is True  # 쪽 기준 지표는 그대로
+
+
+def test_unknown_gold_chunk_is_unmeasured(env):  # noqa: F811
+    res = _res(["MFC-L2885DW"], ["MAN-LASER-CVL2508#p622#04"])
+    rec = make_record(run_id="r", query="q", method="B_hybrid", result=res, store=env["store"],
+                      gold=[GoldEvidence(document_id=L622, pdf_page=622)], answerable=True,
+                      gold_chunks=["MAN-LASER-CVL2508#p622#04", "MAN-LASER-CVL2508#p999#01"])
+    assert rec["chunk_hit5"] is None and rec["gold_chunks_unknown"] == ["MAN-LASER-CVL2508#p999#01"]
+
+
+def test_run_summary_chunk_metrics_only_for_verified(env, tmp_path):  # noqa: F811
+    from src.retrieval.run_search import load_gold_chunks
+
+    qfile = tmp_path / "q.json"
+    qfile.write_text(json.dumps([
+        {"query_id": "V1", "question": "MFC-L2885DW LCD 화면", "type": "spec",
+         "gold_evidence": [{"document_id": L622, "pdf_page": 622}], "gold_chunks": ["MAN-LASER-CVL2508#p622#04"]},
+        {"query_id": "V2", "question": "HL-L2464DW 메모리 용량", "type": "spec",
+         "gold_evidence": [{"document_id": L622, "pdf_page": 622}]},
+        {"query_id": "V3", "question": "가격", "type": "no_evidence", "answerable": False,
+         "gold_chunks": ["MAN-LASER-CVL2508#p622#04"]},
+    ]), encoding="utf-8")
+    gcs = load_gold_chunks(qfile)
+    assert gcs == {"V1": ["MAN-LASER-CVL2508#p622#04"], "V3": ["MAN-LASER-CVL2508#p622#04"]}
+    s = run(load_questions(qfile), ["B_hybrid"], fn(env), env["store"], tmp_path / "r.jsonl", gold_chunks=gcs)[0]
+    assert s["scored"] == 2 and s["chunk_scored"] == 1
+    rows = {r["query_id"]: r for r in read(tmp_path / "r.jsonl")}
+    assert rows["V2"].get("chunk_hit5") is None and rows["V3"].get("chunk_hit5") is None
+
+
+def test_page_metrics_unchanged_without_gold_chunks(env, tmp_path):  # noqa: F811
+    """gold_chunks를 안 넘기면 기존 쪽 기준 결과·필드가 이전과 같다 (회귀 없음)."""
+    a = run(QS, ["B_hybrid"], fn(env), env["store"], tmp_path / "a.jsonl")[0]
+    b = run(QS, ["B_hybrid"], fn(env), env["store"], tmp_path / "b.jsonl", gold_chunks=None)[0]
+    for k in ("hit5", "recall20", "mrr20", "misses", "comparison_full5", "comparison_total", "scope_violations"):
+        assert a[k] == b[k]
+    assert a["chunk_scored"] == 0
+    assert all("chunk_hit5" not in r for r in read(tmp_path / "a.jsonl"))

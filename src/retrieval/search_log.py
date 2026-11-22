@@ -125,7 +125,7 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
                 query_id: str | None = None, commit: str | None = None, index_fingerprint: str | None = None,
                 error: Exception | None = None, gold: list[GoldEvidence] | None = None,
                 answerable: bool | None = None, index: dict | None = None, llm_usage: dict | None = None,
-                rerank: dict | None = None) -> dict:
+                rerank: dict | None = None, gold_chunks: list[str] | None = None) -> dict:
     rec: dict = {
         "run_id": run_id,
         "logged_at": datetime.now(KST).isoformat(timespec="seconds"),
@@ -157,6 +157,11 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
         rec["llm_usage"] = llm_usage  # SDK가 돌려준 실제 토큰 (C만)
     if rerank is not None:
         rec["rerank"] = {k: v for k, v in rerank.items() if k != "before"}  # fallback·지연·프롬프트 버전
+    if method == "C_rerank":
+        # 검색 성공(status)과 별개인 재정렬 상태: success = 재정렬 적용, fallback = B 순서로 복귀(이유는 rerank.fallback),
+        # not_attempted = 검색 자체가 실패했거나 빈 질문이라 재정렬을 부르지 않음
+        rec["rerank_status"] = ("not_attempted" if rerank is None
+                                else "fallback" if rerank.get("fallback") else "success")
     if result is not None and store is not None:
         # 모델 범위 혼입: 질문 모델 중 어느 것에도 적용되지 않는 후보 (필터를 순위 전에 걸므로 0이어야 한다)
         fm = set(result.filter_models)
@@ -182,7 +187,38 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
             b_ranked = [(store.get(cid).document_id, store.get(cid).pdf_page) if cid in store else (None, None)
                         for cid in b_ids]
             rec["gold_rank_before"] = gold_rank(b_ranked, gold)
+    if gold_chunks is not None:
+        rec.update(chunk_metrics(result, store, gold_chunks))
     return rec
+
+
+def chunk_metrics(result: RetrievalResult | None, store: ChunkStore | None, gold_chunks: list[str]) -> dict:
+    """청크 기준 근거 적합성 (검증된 정답 청크 ID가 있을 때만).
+
+    위의 hit5·recall20·gold_rank·model_coverage5는 **PDF 쪽 기준**이다 (공식 Evidence도 pdf_page로 채점).
+    같은 쪽에 여러 사양표 행이 있으면 질문과 다른 행(예: LCD 질문에 메모리 행)도 쪽 적중이 된다.
+    여기서는 원문으로 검증한 정답 청크 ID와 일치할 때만 적중으로 센다. 답변이 맞는지 판정하는 지표는 아니다.
+    정답 청크가 비었거나 청크 파일에 없는 ID가 있으면 계산하지 않는다(None = 미측정).
+    """
+    none = {"chunk_gold_rank": None, "chunk_hit5": None, "chunk_recall20": None, "chunk_model_coverage5": None}
+    if not gold_chunks or result is None or store is None:
+        return none | {"gold_chunks": gold_chunks or None}
+    unknown = [c for c in gold_chunks if c not in store]
+    if unknown:  # 검증되지 않은(현재 청크와 맞지 않는) 정답 → 미측정
+        return none | {"gold_chunks": gold_chunks, "gold_chunks_unknown": unknown}
+    want = set(gold_chunks)
+    ids = [c.chunk_id for c in result.candidates]
+    r = next((i for i, cid in enumerate(ids, 1) if cid in want), None)
+    out = {"gold_chunks": gold_chunks, "chunk_gold_rank": r, "chunk_hit5": bool(r and r <= 5),
+           "chunk_recall20": r is not None, "chunk_model_coverage5": None}
+    if len(result.filter_models) >= 2:
+        # 비교 질문: 모델마다 '그 모델에 적용되는 정답 청크'가 top5에 있는가. 그 모델용 정답 청크가 없으면 None(미측정)
+        top5 = set(ids[:5])
+        out["chunk_model_coverage5"] = {
+            m: (any(cid in top5 for cid in want if m in store.get(cid).applicable_models)
+                if any(m in store.get(cid).applicable_models for cid in want) else None)
+            for m in result.filter_models}
+    return out
 
 
 def append(records: Iterable[dict], path: Path = LOG_PATH) -> int:

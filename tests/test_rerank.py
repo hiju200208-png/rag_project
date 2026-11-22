@@ -479,3 +479,85 @@ def test_excerpt_unknown_mode():
 def test_default_excerpt_mode_is_head():
     assert config.RETRIEVAL["C_rerank"]["excerpt_mode"] == "head"
     assert config.RETRIEVAL["C_rerank"]["max_chars_per_candidate"] == 300
+
+
+# --- [P1] 후보 ID 검증: JSON 정수 또는 정규화된 정수 문자열만 ---
+@pytest.mark.parametrize("text", [
+    '{"scores": {"1": 3, "2": 5}}',                                       # 정수 문자열 키
+    '{"scores": [{"id": 1, "score": 3}, {"id": 2, "score": 5}]}',          # JSON 정수
+    '{"scores": [{"id": "1", "score": 3}, {"id": "2", "score": 5}]}',      # 정수 문자열
+])
+def test_candidate_id_valid_forms(text):
+    assert parse_scores(text, 2) == {1: 3.0, 2: 5.0}
+
+
+@pytest.mark.parametrize("bad_id", ["1.9", "true", "false", "null", '"1.9"', '"01"', '"+1"', '"-1"', '" 1"',
+                                    '"1 "', '"1e0"', '"one"', "1.0", "-1", "0", "3", '"0"', '"3"'])
+def test_candidate_id_invalid_forms(bad_id):
+    """1.9→1, true→1, "01"→1처럼 다른 번호로 읽히지 않고 invalid_scores로 거부된다."""
+    text = f'{{"scores": [{{"id": {bad_id}, "score": 3}}, {{"id": 2, "score": 5}}]}}'
+    with pytest.raises(ScoreError) as e:
+        parse_scores(text, 2)
+    assert e.value.reason == "invalid_scores"
+
+
+@pytest.mark.parametrize("key", ["01", "1.9", "+1", "-1", "0", " 1"])
+def test_candidate_id_invalid_object_keys(key):
+    with pytest.raises(ScoreError) as e:
+        parse_scores(f'{{"scores": {{"{key}": 3, "2": 5}}}}', 2)
+    assert e.value.reason == "invalid_scores"
+
+
+@pytest.mark.parametrize("bad", ['{"id": 1.9, "score": 9}', '{"id": true, "score": 9}', '{"id": "01", "score": 9}'])
+def test_invalid_id_falls_back_to_b_and_keeps_tokens(env, bad):  # noqa: F811
+    q = "DCP-T830DW 용지 걸림"
+    b = ids(B(env, q))
+    rest = ", ".join(f'{{"id": {i}, "score": 0}}' for i in range(2, len(b) + 1))
+    out = C(env, q, FakeLlm(reply=f'{{"scores": [{bad}, {rest}]}}'))
+    assert ids(out) == b
+    assert out.rerank["fallback"] == "invalid_scores" and "정수가 아님" in out.rerank["fallback_detail"]
+    assert out.llm_usage.total_tokens == 118
+
+
+# --- [P2] 재정렬 성공 / B 복귀 / 검색 실패 구분 ---
+def _status_run(env, tmp_path, retrieve_fn, method="C_rerank"):  # noqa: F811
+    out = tmp_path / "r.jsonl"
+    s = run(QS[:1], [method], retrieve_fn, env["store"], out)[0]
+    return s, read(out)[0]
+
+
+def test_rerank_status_success(env, tmp_path):  # noqa: F811
+    s, row = _status_run(env, tmp_path, lambda q, m: C(env, q, FakeLlm()))
+    assert row["status"] == "ok" and row["rerank_status"] == "success"
+    assert (s["rerank_attempted"], s["rerank_success"], s["rerank_fallbacks"]) == (1, 1, [])
+
+
+def test_rerank_status_parse_failure(env, tmp_path):  # noqa: F811
+    s, row = _status_run(env, tmp_path, lambda q, m: C(env, q, FakeLlm(reply="점수 없음")))
+    assert row["status"] == "ok" and row["rerank_status"] == "fallback"  # 검색은 성공, 재정렬은 복귀
+    assert row["rerank"]["fallback"] == "parse_error" and row["llm_usage"]["total_tokens"] == 118
+    assert (s["rerank_attempted"], s["rerank_success"]) == (1, 0) and s["rerank_fallbacks"] == ["T1"]
+
+
+@pytest.mark.parametrize("reason", ["timeout", "api_error:InternalServerError"])
+def test_rerank_status_api_error(env, tmp_path, reason):  # noqa: F811
+    s, row = _status_run(env, tmp_path, lambda q, m: C(env, q, FakeLlm(fail=RerankFailed(reason))))
+    assert row["rerank_status"] == "fallback" and row["rerank"]["fallback"] == reason
+    assert "latency_ms" in row["rerank"]
+    assert s["rerank_fallback_reasons"] == {reason: 1} and s["rerank_success"] == 0
+
+
+def test_rerank_status_absent_for_b(env, tmp_path):  # noqa: F811
+    s, row = _status_run(env, tmp_path, lambda q, m: B(env, q), method="B_hybrid")
+    assert "rerank_status" not in row and s["rerank_attempted"] == 0 and s["rerank_success"] == 0
+
+
+def test_rerank_status_when_search_itself_fails(env, tmp_path):  # noqa: F811
+    from src.common.errors import RetrievalError
+
+    def broken(q, m):
+        raise RetrievalError("색인 없음")
+
+    s, row = _status_run(env, tmp_path, broken)
+    assert row["status"] == "retrieval_error" and row["rerank_status"] == "not_attempted"
+    assert s["errors"] == 1 and s["rerank_attempted"] == 0 and s["rerank_fallbacks"] == []

@@ -60,6 +60,17 @@ def load_questions(path: Path) -> list[Question]:
     return [Question.model_validate(q) for q in data]
 
 
+def load_gold_chunks(path: Path) -> dict[str, list[str]]:
+    """질문 파일의 선택 키 gold_chunks(원문으로 검증한 정답 청크 ID 목록). 공통 계약 Question은 바꾸지 않고 따로 읽는다.
+
+    없는 문항은 청크 기준 지표를 계산하지 않는다(미측정).
+    """
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {q["query_id"]: list(q["gold_chunks"]) for q in data
+            if isinstance(q, dict) and isinstance(q.get("gold_chunks"), list)
+            and all(isinstance(c, str) for c in q["gold_chunks"])}
+
+
 def same_path(a: Path, b: Path) -> bool:
     """같은 파일인지. 상대 경로·`..`·대소문자(Windows)·심볼릭/하드 링크로 돌려 쓴 경로도 같은 것으로 본다."""
     if os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve())):
@@ -91,7 +102,8 @@ def p95(values: list[float]) -> float | None:
 
 
 def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, store: ChunkStore,
-        out: Path = LOG_PATH, index_fingerprint: str | None = None, index: dict | None = None) -> list[dict]:
+        out: Path = LOG_PATH, index_fingerprint: str | None = None, index: dict | None = None,
+        gold_chunks: dict[str, list[str]] | None = None) -> list[dict]:
     """질문 × 구성마다 한 줄씩 기록하고 구성별 요약을 돌려준다. 검색 실패도 기록하고 계속 간다."""
     commit = git_commit()
     summaries = []
@@ -112,7 +124,8 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             records.append(make_record(run_id=run_id, query=q.question, method=method, result=result, store=store,
                                        query_id=q.query_id, commit=commit, index_fingerprint=index_fingerprint,
                                        error=err, gold=gold, answerable=q.answerable, index=index,
-                                       llm_usage=llm_usage, rerank=rerank))
+                                       llm_usage=llm_usage, rerank=rerank,
+                                       gold_chunks=(gold_chunks or {}).get(q.query_id) if q.answerable else None))
         append(records, out)
         ok = [r for r in records if r["status"] == "ok"]
         scored = [r for r in records if r.get("hit5") is not None]
@@ -136,8 +149,26 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             "rerank_fallbacks": [r["query_id"] for r in records if (r.get("rerank") or {}).get("fallback")],
             "rerank_fallback_reasons": dict(Counter((r.get("rerank") or {}).get("fallback") for r in records
                                                     if (r.get("rerank") or {}).get("fallback"))),
+            # C 재정렬 상태 (검색 성공·실패와 별개): 시도 = 검색이 성공해 재정렬을 부른 문항, 성공 = 그중 재정렬이 적용된 문항.
+            # 시도 - 성공 = B 순서로 복귀한 문항(rerank_fallbacks). 검색 자체가 실패하면 시도에 들어가지 않는다
+            "rerank_attempted": sum(r.get("rerank_status") in ("success", "fallback") for r in records),
+            "rerank_success": sum(r.get("rerank_status") == "success" for r in records),
+            # 청크 기준 근거 적합성 (검증된 정답 청크가 있는 문항만). 위 hit5·recall20·comparison은 PDF 쪽 기준
+            **chunk_summary(records),
         })
     return summaries
+
+
+def chunk_summary(records: list[dict]) -> dict:
+    measured = [r for r in records if r.get("chunk_hit5") is not None]
+    cmp_ = [r for r in measured if r.get("chunk_model_coverage5")
+            and all(v is not None for v in r["chunk_model_coverage5"].values())]
+    return {"chunk_scored": len(measured),
+            "chunk_hit5": sum(r["chunk_hit5"] for r in measured),
+            "chunk_recall20": sum(r["chunk_recall20"] for r in measured),
+            "chunk_misses": [r["query_id"] for r in measured if not r["chunk_hit5"]],
+            "chunk_comparison_full5": sum(all(r["chunk_model_coverage5"].values()) for r in cmp_),
+            "chunk_comparison_total": len(cmp_)}
 
 
 def verified_index(runtime, *, official: bool, allow_unverified: bool) -> dict:
@@ -185,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
         runtime.warmup()  # 생성 잠금·색인 일관성 확인 (실패 시 RetrievalError)
         index = verified_index(runtime, official=official, allow_unverified=args.allow_unverified_index)
         summaries = run(questions, args.methods, lambda q, m: retrieve_detailed(q, method=m), runtime.store(), out,
-                        runtime.bm25().fingerprint, index)
+                        runtime.bm25().fingerprint, index, gold_chunks=load_gold_chunks(args.questions))
     except ManifestError as e:
         where = "공식 로그" if official else "scratch (개발 중이면 --allow-unverified-index로 실행 가능)"
         print(f"[실패] 색인 검증 실패로 시작하지 않음 — {where}: {e}", file=sys.stderr)
@@ -196,15 +227,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"→ {out} (질문 {len(questions)}개 × 구성 {len(args.methods)}개, 색인 검증 {'OK' if index['verified'] else '안 됨'})")
     for s in summaries:
         hit = f"{s['hit5']}/{s['scored']}" if s["scored"] else "정답 쪽 없음"
-        llm = (f" · LLM 토큰 {s['llm_tokens']} · 재정렬 실패(B 순서 사용) {s['rerank_fallbacks'] or '-'}"
-               f" {s['rerank_fallback_reasons'] or ''}"
+        llm = (f" · 재정렬 성공 {s.get('rerank_success')}/{s.get('rerank_attempted')} (B 순서 복귀 "
+               f"{s['rerank_fallbacks'] or '-'} {s['rerank_fallback_reasons'] or ''}) · LLM 토큰 {s['llm_tokens']}"
                if s["method"] == "C_rerank" else "")
-        cmp = (f" · 비교 질문 양쪽 근거 top5 {s.get('comparison_full5')}/{s['comparison_total']}"
+        cmp = (f" · 비교 질문 양쪽 근거 top5(쪽) {s.get('comparison_full5')}/{s['comparison_total']}"
                if s.get("comparison_total") else "")
-        print(f"  {s['run_id']}: Hit@5 {hit} · Recall@20 {s.get('recall20')}/{s['scored']} · MRR@20 {s['mrr20']} · "
-              f"검색 오류 {s['errors']}{s['error_ids'] or ''} · 성공 검색 P95 {s['latency_p95_ok_ms']}ms · "
-              f"놓친 문항 {s['misses'] or '-'} · 후보 단계 누락 {s.get('recall_misses') or '-'}{cmp} · "
-              f"모델 범위 혼입 {s.get('scope_violations', 0)}{llm}")
+        chunk = ""
+        if s.get("chunk_scored"):  # 검증된 정답 청크가 있는 문항만
+            chunk = (f" · [청크 기준, 검증 {s['chunk_scored']}문항] Hit@5 {s['chunk_hit5']}/{s['chunk_scored']}"
+                     f" · Recall@20 {s['chunk_recall20']}/{s['chunk_scored']}")
+            if s.get("chunk_comparison_total"):
+                chunk += f" · 양쪽 근거 top5 {s['chunk_comparison_full5']}/{s['chunk_comparison_total']}"
+        print(f"  {s['run_id']}: [쪽 기준] Hit@5 {hit} · Recall@20 {s.get('recall20')}/{s['scored']} · "
+              f"MRR@20 {s['mrr20']} · 검색 오류 {s['errors']}{s['error_ids'] or ''} · 성공 검색 P95 "
+              f"{s['latency_p95_ok_ms']}ms · 놓친 문항 {s['misses'] or '-'} · 후보 단계 누락 "
+              f"{s.get('recall_misses') or '-'}{cmp}{chunk} · 모델 범위 혼입 {s.get('scope_violations', 0)}{llm}")
     if args.strict and any(s["errors"] for s in summaries):
         print("[실패] --strict: 검색 오류가 있음", file=sys.stderr)
         return 1
