@@ -222,3 +222,36 @@ def test_strict_exit_code(monkeypatch, tmp_path, errors, strict, code):
     monkeypatch.setattr(run_search, "run", lambda *a, **k: [summary])
     argv = ["--questions", str(q), "--methods", "B_hybrid", "--out", str(tmp_path / "o.jsonl")]
     assert run_search.main(argv + (["--strict"] if strict else [])) == code
+
+
+# --- H2 지표: Recall@20 · 비교 질문 모델별 근거 · 모델 범위 혼입 ---
+def test_recall20_and_scope_metrics(env, tmp_path):  # noqa: F811
+    out = tmp_path / "r.jsonl"
+    s = run(QS, ["B_hybrid"], fn(env), env["store"], out)[0]
+    rows = {r["query_id"]: r for r in read(out)}
+    assert rows["T1"]["recall20"] is True and rows["T3"]["recall20"] is False  # T3 정답 쪽(999)은 없음
+    assert "recall20" not in rows["T2"] or rows["T2"]["recall20"] is None  # 근거 없는 질문은 분모 밖
+    assert s["recall20"] == 1 and s["recall_misses"] == ["T3"]
+    assert s["scope_violations"] == 0 and all(r["scope_violations"] == [] for r in rows.values())
+
+
+def test_comparison_model_coverage(env, tmp_path):  # noqa: F811
+    L = "MAN-LASER-CVL2508"
+    qs = [Question(query_id="C1", question="MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이", type="comparison",
+                   gold_evidence=[GoldEvidence(document_id=L, pdf_page=622)])]
+    out = tmp_path / "r.jsonl"
+    s = run(qs, ["B_hybrid"], fn(env), env["store"], out)[0]
+    row = read(out)[0]
+    assert set(row["model_coverage5"]) == {"MFC-L2805DW", "MFC-L2885DW"}
+    assert s["comparison_total"] == 1
+    assert s["comparison_full5"] == int(all(row["model_coverage5"].values()))
+
+
+def test_scope_violation_detected(env):  # noqa: F811
+    """필터 밖 청크가 섞이면 기록된다 (정상 경로에서는 생기지 않음 → 데이터·코드 회귀 감지용)."""
+    from src.common.schemas import Candidate, RetrievalResult
+
+    bad = RetrievalResult(method="B_hybrid", query="q", filter_models=["MFC-L2805DW"],
+                          candidates=[Candidate(chunk_id="MAN-LASER-CVL2508#p625#01", rank=1, score=1.0)])
+    rec = make_record(run_id="r", query="q", method="B_hybrid", result=bad, store=env["store"])
+    assert rec["scope_violations"] == ["MAN-LASER-CVL2508#p625#01"]

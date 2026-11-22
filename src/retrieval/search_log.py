@@ -157,11 +157,23 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
         rec["llm_usage"] = llm_usage  # SDK가 돌려준 실제 토큰 (C만)
     if rerank is not None:
         rec["rerank"] = {k: v for k, v in rerank.items() if k != "before"}  # fallback·지연·프롬프트 버전
+    if result is not None and store is not None:
+        # 모델 범위 혼입: 질문 모델 중 어느 것에도 적용되지 않는 후보 (필터를 순위 전에 걸므로 0이어야 한다)
+        fm = set(result.filter_models)
+        rec["scope_violations"] = [c.chunk_id for c in result.candidates if fm and c.chunk_id in store
+                                   and not fm & set(store.get(c.chunk_id).applicable_models)]
     if gold is not None:
         ranked = [(c.get("document_id"), c.get("pdf_page")) for c in rec.get("candidates", [])]
         r = gold_rank(ranked, gold)
         rec.update(answerable=answerable, gold_evidence=[g.model_dump() for g in gold], gold_rank=r,
-                   hit5=None if not gold else bool(r and r <= 5))
+                   hit5=None if not gold else bool(r and r <= 5),
+                   recall20=None if not gold else r is not None)  # 후보 전체(최대 20) 안에 정답 쪽이 있는가
+        if gold and result is not None and store is not None and len(result.filter_models) >= 2:
+            # 비교 질문: 모델마다 '그 모델에 적용되는 정답 쪽 청크'가 상위 5개 안에 있는가
+            want = {(g.document_id, g.pdf_page) for g in gold}
+            top5 = [store.get(c.chunk_id) for c in result.candidates[:5] if c.chunk_id in store]
+            rec["model_coverage5"] = {m: any((ch.document_id, ch.pdf_page) in want and m in ch.applicable_models
+                                             for ch in top5) for m in result.filter_models}
         if rerank is not None and gold and store is not None:
             # C: 재정렬 전 B 검색 결과(같은 k개)에서의 정답 순위. C 결과를 거꾸로 정렬해 추정하지 않고,
             # 재정렬 전에 기록한 B 최종 순서를 그대로 쓴다 → C top-k 밖으로 밀려난 B 후보도 반영된다.

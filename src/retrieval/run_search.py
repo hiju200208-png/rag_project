@@ -124,6 +124,13 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             "error_ids": [r["query_id"] for r in records if r["status"] != "ok"],
             "latency_p95_ok_ms": p95([r["latency_ms"] for r in ok if r.get("latency_ms") is not None]),
             "misses": [r["query_id"] for r in scored if not r["hit5"]],
+            # 후보 확보율: 후보 전체(최대 20) 안에 정답 쪽이 있는 문항 수. Hit@5와 차이 = 순위 문제, 여기서 빠짐 = 후보 단계 문제
+            "recall20": sum(bool(r.get("recall20")) for r in scored),
+            "recall_misses": [r["query_id"] for r in scored if not r.get("recall20")],
+            # 비교 질문: 모든 비교 모델의 정답 근거가 상위 5개에 있는 문항 수 / 비교 문항 수
+            "comparison_full5": sum(all(r["model_coverage5"].values()) for r in scored if r.get("model_coverage5")),
+            "comparison_total": sum(1 for r in scored if r.get("model_coverage5")),
+            "scope_violations": sum(len(r.get("scope_violations") or []) for r in records),
             # 생성형 LLM 사용량(C만). 재정렬 실패로 B 순서를 그대로 쓴 문항 수도 따로 센다
             "llm_tokens": sum((r.get("llm_usage") or {}).get("total_tokens", 0) for r in records),
             "rerank_fallbacks": [r["query_id"] for r in records if (r.get("rerank") or {}).get("fallback")],
@@ -192,8 +199,12 @@ def main(argv: list[str] | None = None) -> int:
         llm = (f" · LLM 토큰 {s['llm_tokens']} · 재정렬 실패(B 순서 사용) {s['rerank_fallbacks'] or '-'}"
                f" {s['rerank_fallback_reasons'] or ''}"
                if s["method"] == "C_rerank" else "")
-        print(f"  {s['run_id']}: Hit@5 {hit} · MRR@20 {s['mrr20']} · 검색 오류 {s['errors']}{s['error_ids'] or ''} · "
-              f"성공 검색 P95 {s['latency_p95_ok_ms']}ms · 놓친 문항 {s['misses'] or '-'}{llm}")
+        cmp = (f" · 비교 질문 양쪽 근거 top5 {s.get('comparison_full5')}/{s['comparison_total']}"
+               if s.get("comparison_total") else "")
+        print(f"  {s['run_id']}: Hit@5 {hit} · Recall@20 {s.get('recall20')}/{s['scored']} · MRR@20 {s['mrr20']} · "
+              f"검색 오류 {s['errors']}{s['error_ids'] or ''} · 성공 검색 P95 {s['latency_p95_ok_ms']}ms · "
+              f"놓친 문항 {s['misses'] or '-'} · 후보 단계 누락 {s.get('recall_misses') or '-'}{cmp} · "
+              f"모델 범위 혼입 {s.get('scope_violations', 0)}{llm}")
     if args.strict and any(s["errors"] for s in summaries):
         print("[실패] --strict: 검색 오류가 있음", file=sys.stderr)
         return 1
