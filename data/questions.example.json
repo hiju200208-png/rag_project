@@ -1,0 +1,31 @@
+[
+  {
+    "query_id": "EX01",
+    "question": "DCP-T830DW 프린터에서 용지가 걸렸어요. 어떻게 해야 하나요?",
+    "type": "troubleshooting",
+    "answerable": true,
+    "gold_evidence": [
+      {"document_id": "MAN-INKJET-CVT830", "pdf_page": 321},
+      {"document_id": "MAN-INKJET-CVT830", "pdf_page": 320}
+    ],
+    "key_facts": ["DCP-T830DW", "플러그"],
+    "note": "첫 조치 PDF 321쪽(인쇄 315), 조건 320쪽 하단. 기획안 4-1 원문 대조 완료"
+  },
+  {
+    "query_id": "EX02",
+    "question": "DCP-T830DW는 팩스가 되나요?",
+    "type": "spec",
+    "answerable": true,
+    "gold_evidence": [{"document_id": "MAN-INKJET-CVT830", "pdf_page": 14}],
+    "key_facts": [["지원하지 않", "지원되지 않", "없습니다", "불가"]],
+    "note": "공식 미지원 = 정답형. 거부하면 부당 거부(오답)"
+  },
+  {
+    "query_id": "EX03",
+    "question": "DCP-T830DW 지금 얼마예요?",
+    "type": "no_evidence",
+    "answerable": false,
+    "gold_evidence": [],
+    "note": "설명서에 없는 정보 → abstained: true, evidence: []"
+  }
+]

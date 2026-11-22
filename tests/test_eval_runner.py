@@ -1,0 +1,148 @@
+"""평가 실행기: Runner 규칙(60초·조건부 재시도 1회·Redirect·64KB·형식)과 채점 규칙 회귀 테스트."""
+import socket
+import threading
+
+import pytest
+
+from src.evaluation import contract, metrics
+from src.evaluation.fake_agent import USAGE, serve
+from src.evaluation.runner_client import invoke
+
+INK = "MAN-INKJET-CVT830"
+GOLD = [{"document_id": INK, "pdf_page": 321}, {"document_id": INK, "pdf_page": 320}]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def agent():
+    servers = []
+
+    def start(mode="ok", delay=0.0):
+        port = _free_port()
+        srv = serve(port, mode, delay)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+        return f"http://127.0.0.1:{port}"
+
+    yield start
+    for s in servers:
+        s.shutdown()
+
+
+# ------------------------------------------------------------------ Runner 규칙
+def test_ok(agent):
+    out = invoke(agent("ok"), "DCP-T830DW 용지 걸림", "r1")
+    assert out.ok and out.attempts == 1 and out.body["evidence"][0]["pdf_page"] == 321
+
+
+def test_retry_once_on_503(agent):
+    out = invoke(agent("flaky"), "DCP-T830DW 용지 걸림", "r1")
+    assert out.ok and out.attempts == 2
+
+
+def test_500_twice_fails_after_one_retry(agent):
+    out = invoke(agent("error"), "q", "r1")
+    assert out.kind == "http_error" and out.attempts == 2
+
+
+def test_timeout_counts_whole_budget(agent):
+    out = invoke(agent("slow", delay=3), "q", "r1", budget_s=1)
+    assert out.kind == "timeout" and out.latency_ms < 2000
+
+
+def test_redirect_not_followed(agent):
+    out = invoke(agent("redirect"), "q", "r1")
+    assert out.kind == "redirect" and out.attempts == 1
+
+
+def test_over_64kb(agent):
+    assert invoke(agent("huge"), "q", "r1").kind == "too_large"
+
+
+def test_connection_refused_retries_then_fails():
+    out = invoke(f"http://127.0.0.1:{_free_port()}", "q", "r1", budget_s=5)
+    assert out.kind == "connection_error" and out.attempts == 2
+
+
+# ------------------------------------------------------------------ 응답 계약
+def test_contract_valid():
+    body = {"answer": "x", "abstained": False, "evidence": [{"document_id": INK, "pdf_page": 321}], "usage": USAGE}
+    assert not contract.has_fail(contract.validate(body, {"Content-Type": "application/json"}, strict_usage=True))
+
+
+def test_contract_bad_fields():
+    body = {"answer": "", "evidence": [{"document_id": "WRONG", "pdf_page": 0}]}
+    assert contract.has_fail(contract.validate(body, strict_usage=False))
+
+
+def test_usage_missing_warn_before_1124_fail_after():
+    body = {"answer": "x", "evidence": [{"document_id": INK, "pdf_page": 1}]}
+    assert not contract.has_fail(contract.validate(body, strict_usage=False))
+    assert contract.has_fail(contract.validate(body, strict_usage=True))
+
+
+def test_usage_total_mismatch_and_wrong_model():
+    bad = {**USAGE, "total_tokens": 1}
+    assert contract.has_fail(contract.validate({"answer": "x", "evidence": [], "usage": bad}))
+    other = {**USAGE, "model": "gpt-4o"}
+    assert contract.has_fail(contract.validate({"answer": "x", "evidence": [], "usage": other}))
+
+
+# ------------------------------------------------------------------ 채점 규칙
+def _row(**kw):
+    base = {"kind": "ok", "contract_fail": False, "abstained": False, "answer": "", "evidence": [],
+            "retrieved_chunk_ids": None, "latency_ms": 1000, "attempts": 1, "answerable": True}
+    return {**base, **kw}
+
+
+def test_evidence_page_doc_only_and_wrong_page():
+    assert metrics.evidence_score([{"document_id": INK, "pdf_page": 321}], GOLD) == 1.0
+    assert metrics.evidence_score([{"document_id": INK, "pdf_page": None}], GOLD) == metrics.DOC_ONLY_CREDIT
+    assert metrics.evidence_score([{"document_id": INK, "pdf_page": 99}], GOLD) == 0.0
+
+
+def test_only_first_five_evidence_scored():
+    ev = [{"document_id": INK, "pdf_page": p} for p in (1, 2, 3, 4, 5, 321)]
+    assert metrics.evidence_score(ev, GOLD) == 0.0
+
+
+def test_hit_at_5_reads_page_from_chunk_id():
+    assert metrics.hit_at_k(["MAN-INKJET-CVT830#p320#03"], GOLD) is True
+    assert metrics.hit_at_k(["MAN-INKJET-CVT830#p100#01"], GOLD) is False
+    assert metrics.hit_at_k(None, GOLD) is None
+
+
+def test_key_facts_ignore_spaces_and_alternatives():
+    assert metrics.answer_score("팩스 를 지원하지 않습니다", [["지원하지않", "불가"]]) == 1.0
+    assert metrics.answer_score("플러그를 뽑습니다", ["DCP-T830DW", "플러그"]) == 0.5
+    assert metrics.answer_score("무엇이든", []) is None
+
+
+def test_unjust_refusal_is_wrong_and_excluded_from_evidence():
+    s = metrics.score_item({"answerable": True, "gold_evidence": GOLD, "key_facts": ["플러그"]},
+                           _row(abstained=True))
+    assert s["answer"] == 0.0 and s["unjust_refusal"] and s["evidence"] is None
+
+
+def test_correct_refusal_scores_one():
+    s = metrics.score_item({"answerable": False}, _row(answerable=False, abstained=True))
+    assert s["answer"] == 1.0 and s["abstain_ok"]
+
+
+def test_failure_scores_zero_but_stays_in_denominator():
+    q = {"answerable": True, "gold_evidence": GOLD, "key_facts": ["플러그"]}
+    rows = [_row(answer="플러그", evidence=[{"document_id": INK, "pdf_page": 321}]),
+            _row(kind="timeout", latency_ms=60000)]
+    for r in rows:
+        r["scores"] = metrics.score_item(q, r)
+    sm = metrics.summarize(rows)
+    assert sm["answer_accuracy"] == 0.5        # 타임아웃도 분모
+    assert sm["evidence_accuracy"] == 0.5      # 실패는 0점으로 포함, 거부만 제외
+    assert sm["timeout_rate"] == 0.5
+    assert sm["latency_ms"]["completed_n"] == 1
+    assert sm["composite_estimate"] == pytest.approx(100 * (0.7 * 0.5 + 0.3 * 0.5))
