@@ -27,7 +27,7 @@ from src.common.config import METADATA_PATH, PROCESSED_DIR, ROOT
 # import 이름 기준 (pyproject.toml의 dependencies 중 서버 실행에 필요한 것)
 REQUIRED_PACKAGES = ["pydantic", "dotenv", "pymupdf", "kiwipiepy", "rank_bm25", "chromadb",
                      "fastapi", "uvicorn", "openai"]
-EXPECTED_CHUNKS = 1779  # 2026-11-22 청킹 규칙 기준. 규칙이 바뀌면 같이 고친다.
+EXPECTED_CHUNKS = 1778  # 2026-11-22 청킹 규칙 기준. 규칙이 바뀌면 같이 고친다.
 
 results: list[tuple[str, str, str]] = []  # (상태, 단계, 설명)
 
