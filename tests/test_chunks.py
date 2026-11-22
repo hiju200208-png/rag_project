@@ -45,6 +45,12 @@ def test_chunk_ids_unique(chunks):
     assert len(ids) == len(set(ids))
 
 
+def test_no_arrow_glyph_left(chunks):
+    # 설명서의 화살표(→)가 PDF에서 "uu"로 추출됨. 본문·표 행 모두 바꿔야 함 (예: 레이저 443쪽 "uu 관련 정보")
+    left = [c["chunk_id"] for c in chunks if re.search(r"(?<![A-Za-z])uu(?![A-Za-z])", c["text"])]
+    assert not left, left[:5]
+
+
 def test_chunk_id_format_matches_portal_example(chunks):
     # 포털 API 규격 v2 예시: "MAN-LASER-CVL2508#p622#01" (문서#p시작 쪽#순번)
     for c in chunks:

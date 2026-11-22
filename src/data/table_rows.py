@@ -26,6 +26,7 @@ MODEL_CODE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+")
 SAME_CELL_GAP = 16  # 같은 칸 안에서 줄이 넘어갈 때의 y 간격 상한 (다음 행은 17 이상)
 X_TOL = 6
 HEADER_ROW = re.compile(r"^레벨 1\b")  # 설정 테이블의 머리글 행
+ARROW_GLYPH = re.compile(r"(?<![A-Za-z])uu(?![A-Za-z])")  # PDF의 화살표(→) 글리프가 "uu"로 추출됨
 
 
 def _columns(lines: list[dict]) -> list[float]:
@@ -67,7 +68,7 @@ def _join(texts: list[str]) -> str:
             out += t
         else:
             out = f"{out} {t}" if out else t
-    return out
+    return ARROW_GLYPH.sub("→", out)
 
 
 def _row_scope(cells: list[dict]) -> str | None:
