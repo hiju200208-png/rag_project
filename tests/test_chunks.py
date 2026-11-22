@@ -114,3 +114,59 @@ def test_step_level_scope_on_inkjet_39(chunks):
     assert step5["applicable_models"] == ["DCP-T530DW", "DCP-T730DW"]
     step7 = chunk_with(chunks, INK, 39, "7. 인쇄면이 아래로")
     assert len(step7["applicable_models"]) == 5
+
+
+
+
+# ---- 사양표·설정 테이블 행별 모델 (리뷰 2번)
+def test_laser_622_memory_split_by_model(chunks):
+    small = chunk_with(chunks, LASER, 622, "128 MB")
+    large = chunk_with(chunks, LASER, 622, "256 MB")
+    assert small["applicable_models"] == ["HL-L2464DW"]
+    assert large["applicable_models"] == ["DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"]
+    assert small["chunk_type"] == large["chunk_type"] == "table_row"
+
+
+def test_laser_622_lcd_split_by_model(chunks):
+    touch = chunk_with(chunks, LASER, 622, "2.7인치(67.5 mm) TFT 컬러 터치스크린 LCD")
+    assert touch["applicable_models"] == ["MFC-L2885DW"]
+    text_lcd = chunk_with(chunks, LASER, 622, "10자(2바이트) x 2줄")
+    assert text_lcd["applicable_models"] == ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW"]
+
+
+def test_laser_622_common_row_keeps_all_models(chunks):
+    peak = chunk_with(chunks, LASER, 622, "약 920 W")
+    assert len(peak["applicable_models"]) == 5
+
+
+def test_fax_spec_only_for_mfc(chunks):
+    assert chunk_with(chunks, INK, 460, "ITU-T 그룹 3")["applicable_models"] == ["MFC-T930DW"]
+    assert chunk_with(chunks, LASER, 625, "33,600 bps")["applicable_models"] == ["MFC-L2805DW", "MFC-L2885DW"]
+
+
+def test_inkjet_settings_table_row_scope(chunks):
+    tray = [c for c in on_page(chunks, INK, 431) if "[Tray Setting (용지함 설정)]" in c["text"]]
+    assert tray and all(c["applicable_models"] == ["DCP-T830DW", "DCP-T835DW"] for c in tray)
+
+
+def test_table_scope_continues_to_next_page(chunks):
+    # 459쪽 "(DCP-T530DW/…" → 460쪽 "DCP-T730DW/DCP-T735DW)"로 이어지는 수동 급지 슬롯 범위
+    slot = [c for c in chunks if c["document_id"] == INK and c["pdf_page"] in (459, 460)
+            and c["text"].startswith("용지 입력 › 수동 급지 슬롯")]
+    assert {c["pdf_page"] for c in slot} == {459, 460}
+    assert all(c["applicable_models"] == ["DCP-T530DW", "DCP-T730DW"] for c in slot)
+
+
+def test_note_box_titles_are_not_sections(chunks):
+    assert not any(c["section"].endswith(("> 참고", "> 경고")) for c in chunks)
+
+
+def test_table_row_models_within_listed_models(chunks):
+    import re
+
+    for c in chunks:
+        if c["chunk_type"] != "table_row":
+            continue
+        note = re.search(r"\(((?:(?:DCP|MFC|HL)-[A-Z0-9]+(?:, )?)+)\):", c["text"])
+        if note:
+            assert set(c["applicable_models"]) <= set(note.group(1).split(", ")), c["chunk_id"]
