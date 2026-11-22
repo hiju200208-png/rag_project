@@ -125,10 +125,34 @@ def test_run_id_unique_even_at_same_instant():
     from datetime import UTC, datetime
 
     now = datetime(2026, 11, 22, 13, 15, 0, tzinfo=UTC)
-    ids = {new_run_id("B_hybrid", now) for _ in range(200)}
-    assert len(ids) == 200
+    ids = {new_run_id("B_hybrid", now) for _ in range(10_000)}
+    assert len(ids) == 10_000
     one = ids.pop()
     assert one.startswith("20261122-221500KST_B_hybrid_search_")  # UTC 13:15 → KST 22:15
+
+
+@pytest.mark.parametrize("method", ["A_vector", "B_hybrid", "C_rerank"])
+def test_run_id_format(method):
+    """TASK 3: KST 시각·검색 구성 형식은 그대로, 끝 난수만 12자리 16진수."""
+    import re
+    from datetime import UTC, datetime
+
+    from src.retrieval.search_log import RUN_ID_RANDOM_HEX
+
+    rid = new_run_id(method, datetime(2026, 11, 23, 0, 30, 5, tzinfo=UTC))
+    assert RUN_ID_RANDOM_HEX == 12
+    assert re.fullmatch(rf"20261123-093005KST_{method}_search_[0-9a-f]{{12}}", rid)
+    prefix, _, rand = rid.rpartition("_")
+    assert prefix == f"20261123-093005KST_{method}_search" and len(rand) == 12
+
+
+def test_run_id_sorts_by_time():
+    """앞부분이 시각이라 문자열 정렬 = 시간 순 (난수 길이와 무관)."""
+    from datetime import UTC, datetime
+
+    early = new_run_id("B_hybrid", datetime(2026, 11, 22, 23, 59, 59, tzinfo=UTC))
+    late = new_run_id("B_hybrid", datetime(2026, 11, 23, 0, 0, 0, tzinfo=UTC))
+    assert early < late
 
 
 def test_run_id_converts_naive_or_other_timezone_to_kst():

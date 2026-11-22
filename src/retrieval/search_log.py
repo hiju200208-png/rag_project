@@ -39,14 +39,17 @@ def git_commit() -> str | None:
         return None
 
 
+RUN_ID_RANDOM_HEX = 12  # 48비트. 같은 초에 여러 PC·프로세스가 실행해도 겹칠 확률이 사실상 0
+
+
 def new_run_id(method: str, now: datetime | None = None) -> str:
-    """실행마다 고유한 ID. 형식: <YYYYMMDD-HHMMSS>KST_<검색구성>_search_<6자리 난수>
+    """실행마다 고유한 ID. 형식: <YYYYMMDD-HHMMSS>KST_<검색구성>_search_<12자리 16진 난수>
 
     results/README.md의 <YYYYMMDD-HHMM>_<검색구성>_<옵션> 앞부분을 지키면서, 같은 초에 반복 실행해도
-    충돌하지 않도록 끝에 난수를 붙인다. 시각은 PC 시간대와 상관없이 KST(UTC+9)로 바꿔 적는다.
+    충돌하지 않도록 끝에 난수(uuid4 앞 12자리)를 붙인다. 시각은 PC 시간대와 상관없이 KST(UTC+9)로 바꿔 적는다.
     """
     now = (now or datetime.now(UTC)).astimezone(KST)
-    return f"{now:%Y%m%d-%H%M%S}KST_{method}_search_{uuid.uuid4().hex[:6]}"
+    return f"{now:%Y%m%d-%H%M%S}KST_{method}_search_{uuid.uuid4().hex[:RUN_ID_RANDOM_HEX]}"
 
 
 MANIFEST_PATH = INDEX_DIR / "manifest.json"
