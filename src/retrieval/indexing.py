@@ -1,15 +1,26 @@
 """색인 만들기·검증 (BM25 + Vector). 입구: python -m src.data.build_index
 
 만들기: chunks.jsonl → index/bm25.pkl + index/chroma/ + index/manifest.json
-검증(--check): 다시 만들지 않고 저장된 색인을 실제로 불러와 청크 파일과 맞는지 확인
+검증(--check): 다시 만들지 않고 저장된 색인을 실제로 불러와 청크 파일과 맞는지 확인 (읽기 전용, 파일을 쓰지 않음)
 
 둘 다 문제가 있으면 RetrievalError → 종료 코드 1. 성공인 척하지 않는다 (PR #3 prepare_server가 이 종료 코드를 본다).
+
+재색인 안전 장치 (운영 규칙: **Team Agent 서버가 켜져 있는 동안 build_index를 실행하지 않는다**)
+1. 임베딩(API)을 먼저 모두 끝낸다. API가 실패하면 저장된 색인·manifest는 그대로다.
+2. 저장 단계 시작 시 index/.build.lock을 만들고(이미 있으면 시작하지 않음) manifest를 지운다.
+   → 저장 도중 실패하면 manifest가 없고 잠금이 남아, check()·warmup()·공식 실험이 모두 FAIL한다.
+3. BM25 저장 → Chroma 재생성 → check() 통과 → manifest 기록 → 잠금 해제. manifest는 "검증을 통과한 색인"의 표시다.
+4. 실패 후 잠금이 남으면 원인을 확인한 뒤 index/.build.lock을 지우고 다시 만든다 (자동으로 풀지 않는다).
+
+한계: 이미 실행 중인 서버는 시작 때 읽은 BM25를 메모리에 들고 있지만 Chroma는 디스크를 직접 읽는다. 서버가 켜진 채
+재색인하면 그 사이 질문이 RetrievalError가 될 수 있다. 서버 쪽이 잠금을 확인하려면 API 담당과 합의가 필요하다.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -20,12 +31,40 @@ from src.common.config import BM25 as BM25_CONFIG
 from src.common.config import CHUNKS_PATH, INDEX_DIR, VECTOR_STORE
 from src.common.errors import RetrievalError
 from src.retrieval.bm25 import BM25Index
-from src.retrieval.corpus import ChunkStore, chunks_fingerprint
-from src.retrieval.embedding import EmbeddingCache, EmbedFn, model_name, openai_embed, openai_embed_query
+from src.retrieval.corpus import ChunkStore, chunks_fingerprint, index_text
+from src.retrieval.embedding import (
+    EmbeddingCache,
+    EmbedFn,
+    embed_texts,
+    model_name,
+    openai_embed,
+    openai_embed_query,
+)
 from src.retrieval.vector import VectorIndex
 
 log = logging.getLogger(__name__)
 MANIFEST_PATH = INDEX_DIR / "manifest.json"
+LOCK_PATH = INDEX_DIR / ".build.lock"
+
+
+def _acquire_lock(lock_path: Path) -> None:
+    """원자적으로 잠금 파일을 만든다 (open 'x'). 이미 있으면 다른 생성이 진행 중이거나 이전 생성이 중간에 실패한 것."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(lock_path, "x", encoding="utf-8") as f:
+            f.write(json.dumps({"pid": os.getpid(), "started_at": datetime.now(UTC).isoformat(timespec="seconds")}))
+    except FileExistsError:
+        raise RetrievalError(
+            f"색인 생성 잠금이 있음: {lock_path} — 다른 build_index가 실행 중이거나 이전 생성이 중간에 실패했습니다. "
+            "실행 중인 생성이 없는지 확인한 뒤 이 파일을 지우고 다시 실행하세요.") from None
+
+
+def assert_not_building(lock_path: Path = LOCK_PATH) -> None:
+    """읽기 전용 확인. 생성 중(또는 실패 후 잠금이 남은) 색인은 쓰지 않는다."""
+    if lock_path.exists():
+        raise RetrievalError(
+            f"색인 생성 잠금이 있음 ({lock_path}): 색인 생성 중이거나 이전 생성이 실패한 상태라 색인을 쓸 수 없습니다. "
+            "실행 중인 build_index가 없는지 확인한 뒤 이 파일을 지우고 build_index를 다시 실행하세요.")
 
 
 def _git_commit() -> str | None:
@@ -38,32 +77,56 @@ def _git_commit() -> str | None:
 
 def build(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["path"],
           vector_path: Path = VECTOR_STORE["path"], manifest_path: Path = MANIFEST_PATH,
-          embed_fn: EmbedFn = openai_embed, cache: EmbeddingCache | None = None) -> dict:
+          embed_fn: EmbedFn = openai_embed, cache: EmbeddingCache | None = None,
+          lock_path: Path = LOCK_PATH) -> dict:
     t0 = time.perf_counter()
+    assert_not_building(lock_path)  # 잠금이 있으면 API도 부르지 않고 바로 멈춘다
     store = ChunkStore.from_file(chunks_path)
     chunks = store.all()
-    BM25Index.build(chunks).save(bm25_path)
-    _, sent = VectorIndex.build(chunks, path=vector_path, embed_fn=embed_fn, cache=cache)
-    manifest = {
-        "fingerprint": chunks_fingerprint(chunks),
-        "chunks": len(chunks),
-        "by_document": {d: sum(c.document_id == d for c in chunks) for d in sorted({c.document_id for c in chunks})},
-        "embedding_model": model_name(),
-        "embedded_now": sent,
-        "bm25": {k: v for k, v in BM25_CONFIG.items() if k != "path"},
-        "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "git_commit": _git_commit(),
-        "build_seconds": round(time.perf_counter() - t0, 1),
-    }
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    check(chunks_path=chunks_path, bm25_path=bm25_path, vector_path=vector_path, embed_fn=embed_fn)
+    # 1) 저장 파일을 건드리기 전에 메모리에서 모두 준비 (API 실패·토큰화 실패 → 기존 색인 그대로)
+    vectors, sent = embed_texts([index_text(c) for c in chunks], embed_fn=embed_fn, cache=cache)
+    bm25 = BM25Index.build(chunks)
+    # 2) 저장 단계: 잠금 → manifest 삭제 → BM25 → Chroma → 검증 → manifest → 잠금 해제
+    _acquire_lock(lock_path)
+    succeeded = False
+    try:
+        manifest_path.unlink(missing_ok=True)
+        bm25.save(bm25_path)
+        VectorIndex.build(chunks, path=vector_path, embed_fn=embed_fn, vectors=vectors)
+        check(chunks_path=chunks_path, bm25_path=bm25_path, vector_path=vector_path, embed_fn=embed_fn,
+              lock_path=None)  # 잠금은 이 함수가 들고 있으므로 잠금 확인만 건너뛴다
+        manifest = {
+            "fingerprint": chunks_fingerprint(chunks),
+            "chunks": len(chunks),
+            "by_document": {d: sum(c.document_id == d for c in chunks)
+                            for d in sorted({c.document_id for c in chunks})},
+            "embedding_model": model_name(),
+            "embedded_now": sent,
+            "bm25": {k: v for k, v in BM25_CONFIG.items() if k != "path"},
+            "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "git_commit": _git_commit(),
+            "build_seconds": round(time.perf_counter() - t0, 1),
+        }
+        tmp = manifest_path.with_name(manifest_path.name + ".tmp")
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(manifest_path)  # 검증을 통과한 뒤에만, 한 번에 바꿔 쓴다
+        succeeded = True
+    finally:
+        if succeeded:
+            lock_path.unlink(missing_ok=True)
+        # 실패하면 잠금을 남긴다 → 사람이 원인 확인 후 지울 때까지 서버 시작·--check·공식 실험이 FAIL
     return manifest
 
 
 def check(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["path"],
-          vector_path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed_query) -> dict:
-    """저장된 색인을 불러와 청크 파일·현재 설정과 일치하는지, 실제로 검색되는지 본다. API는 부르지 않는다."""
+          vector_path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed_query,
+          lock_path: Path | None = LOCK_PATH) -> dict:
+    """저장된 색인을 불러와 청크 파일·현재 설정과 일치하는지, 실제로 검색되는지 본다.
+
+    읽기 전용: 파일을 만들거나 바꾸지 않고 API도 부르지 않는다. 생성 잠금이 있으면 바로 FAIL.
+    """
+    if lock_path is not None:
+        assert_not_building(lock_path)
     store = ChunkStore.from_file(chunks_path)
     fp = chunks_fingerprint(store.all())
     bm25 = BM25Index.load(bm25_path)

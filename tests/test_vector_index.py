@@ -44,7 +44,7 @@ def paths(tmp_path):
     chunks = tmp_path / "chunks.jsonl"
     shutil.copy(FIXTURE, chunks)
     return {"chunks_path": chunks, "bm25_path": tmp_path / "bm25.pkl", "vector_path": tmp_path / "chroma",
-            "manifest_path": tmp_path / "manifest.json"}
+            "manifest_path": tmp_path / "manifest.json", "lock_path": tmp_path / ".build.lock"}
 
 
 @pytest.fixture()

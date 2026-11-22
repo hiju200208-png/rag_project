@@ -40,7 +40,22 @@ for c in context:
 
 ```powershell
 uv run python -m src.data.build_index          # chunks.jsonl → index/ (처음 1회 임베딩 약 1센트, 이후 캐시)
-uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (API 호출 없음), 실패 시 종료 코드 1
+uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽기 전용, API 호출 없음), 실패 시 종료 코드 1
 ```
+
+**운영 규칙: Team Agent 서버가 켜져 있는 동안(특히 공식 평가 QUEUED·RUNNING 중) `build_index`를 실행하지 않는다.**
+색인을 다시 만들 때는 서버 종료 → `build_index` → `--check` OK → 서버 시작 순서로 한다.
+
+재색인 안전 장치 (`src/retrieval/indexing.py`):
+
+| 상황 | 결과 |
+|---|---|
+| 임베딩 API 실패 | 저장된 색인·manifest 그대로, 잠금도 안 생김 (임베딩을 저장 전에 모두 끝냄) |
+| 저장 도중 실패 (BM25·Chroma 쓰기, 검증 실패) | `index/manifest.json` 없음 + `index/.build.lock` 남음 → `--check`·서버 `warmup()`·공식 실험 모두 FAIL |
+| 잠금이 이미 있음 | `build_index`가 API를 부르기 전에 멈춤 (종료 코드 1) |
+| 정상 완료 | 검증 통과 후에만 manifest 기록 → 잠금 해제 |
+
+잠금이 남았다면: 실행 중인 `build_index`가 없는지 확인 → 원인(출력 메시지) 확인 → `index/.build.lock` 삭제 → `build_index` 다시 실행.
+이미 켜져 있는 서버가 재색인을 자동으로 막지는 못한다 (서버가 매 요청마다 잠금을 확인하려면 API 쪽 변경이 필요해 합의 후 진행).
 
 질문 하나 검색 지연은 실측 약 150~300ms (질문 임베딩 API 1회 포함). 첫 호출은 색인 로딩이 붙으므로 서버 시작 때 `warmup()`.

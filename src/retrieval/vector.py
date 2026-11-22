@@ -64,14 +64,24 @@ class VectorIndex:
 
     @classmethod
     def build(cls, chunks: Sequence[Chunk], *, path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed,
-              cache: EmbeddingCache | None = None) -> tuple[VectorIndex, int]:
-        """(색인, API로 새로 임베딩한 글 수)."""
+              cache: EmbeddingCache | None = None, vectors: np.ndarray | None = None) -> tuple[VectorIndex, int]:
+        """(색인, API로 새로 임베딩한 글 수).
+
+        vectors를 주면 임베딩을 다시 부르지 않는다. indexing.build()는 임베딩을 먼저 모두 끝낸 뒤
+        (API 실패 시 저장 파일을 건드리지 않도록) 여기에 넘긴다.
+        주의: 기존 컬렉션을 지우고 새로 만든다. 이 사이에 실패하면 벡터 색인이 비거나 일부만 남는다
+        → indexing.build()가 manifest를 지운 상태로 두고, check()가 문서 수·fingerprint로 FAIL 처리한다.
+        """
         if not chunks:
             raise ValueError("청크가 0개라 벡터 색인을 만들 수 없음")
         ids = [c.chunk_id for c in chunks]
         if len(set(ids)) != len(ids):
             raise ValueError("chunk_id 중복")
-        vectors, sent = embed_texts([index_text(c) for c in chunks], embed_fn=embed_fn, cache=cache)
+        sent = 0
+        if vectors is None:
+            vectors, sent = embed_texts([index_text(c) for c in chunks], embed_fn=embed_fn, cache=cache)
+        if len(vectors) != len(chunks):
+            raise ValueError(f"벡터 수 {len(vectors)} != 청크 수 {len(chunks)}")
         from chromadb.errors import NotFoundError
 
         client = _client(path)
