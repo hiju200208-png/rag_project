@@ -2,6 +2,16 @@
 
 A Vector / B Hybrid / C Re-ranking 비교표, 탈락 단계 분석.
 
+## 실행 방법
+
+```powershell
+uv run python -m src.retrieval.run_search                    # data/questions.json × A_vector·B_hybrid → results/retrieval_results.jsonl에 줄 추가
+uv run python -m src.retrieval.run_search --methods B_hybrid --out results/scratch/retrieval.jsonl   # 개인 실험 (커밋 안 됨)
+```
+
+한 줄 = 한 질문 × 한 구성. run_id·커밋·색인 fingerprint·검색 설정·후보(chunk_id·순위·점수·문서·PDF 쪽)·정답 순위·지연·오류를 남기고
+청크 본문은 넣지 않는다. 정답 쪽(gold_evidence)이 있는 질문만 Hit@5 분모에 들어간다. 생성 API는 부르지 않는다.
+
 ## 0. 11/22 v0 튜닝 기록 (자체 점검 — 공식 DEV 아님)
 
 **주의:** 아래 질문과 정답 쪽은 검색 담당이 실제 `chunks.jsonl` 원문을 보고 직접 정한 것이다. 공식 DEV 10문항·비공개 문항과 다르며,
