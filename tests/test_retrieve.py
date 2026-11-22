@@ -122,6 +122,34 @@ def test_vector_only_method(env):
     assert all("MFC-L2885DW" in env["store"].get(c).applicable_models for c in ids(r))
 
 
+def test_comparison_embeds_question_once(env):
+    """비교 질문도 질문 임베딩 API는 한 번 (PR #5 리뷰 P1-3)."""
+    fake = env["vector"]._embed_fn
+    before = fake.calls
+    run(env, "MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이")
+    assert fake.calls - before == 1
+
+
+def test_a_vector_uses_its_own_config(env, monkeypatch):
+    """B 설정을 바꿔도 A 동작은 그대로 (PR #5 리뷰 P1-4)."""
+    from src.common import config
+
+    seen = []
+    orig = env["vector"]._embed_fn
+
+    def spy(texts):
+        seen.extend(texts)
+        return orig(texts)
+
+    monkeypatch.setattr(env["vector"], "_embed_fn", spy)
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "vector_strip_model_codes", False)
+    run(env, "MFC-L2885DW 자동 양면 송신", method="A_vector")
+    assert seen == ["자동 양면 송신"]  # A 설정(True)대로 모델 코드를 뺌
+    seen.clear()
+    run(env, "MFC-L2885DW 자동 양면 송신", method="B_hybrid")
+    assert seen == ["MFC-L2885DW 자동 양면 송신"]  # B는 바뀐 설정(False)
+
+
 def test_unknown_method_rejected(env):
     with pytest.raises(ValueError):
         run(env, "용지", method="C_rerank")

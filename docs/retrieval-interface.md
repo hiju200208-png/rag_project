@@ -22,7 +22,8 @@ for c in context:
 | 후보 0개 | 오류 아님. `candidates=[]` → 생성 쪽 근거 부족 판단 |
 | 오류 | 색인·청크 파일 없음/손상, 임베딩 API 실패 → `RetrievalError` (`src/common/errors.py`). 근거 부족으로 바꾸지 않는다 |
 | `pdf_page` | PDF 첫 장부터 1로 센 쪽 = Runner `evidence[].pdf_page`. `printed_page`는 화면 보조 |
-| 서버 시작 | `src.retrieval.runtime.warmup()`을 앱 시작 때 한 번 부르면 색인을 미리 읽고, 색인이 없으면 서버가 뜰 때 바로 실패한다 |
+| 서버 시작 | `src.retrieval.runtime.warmup()`을 앱 시작 때 한 번 부르면 색인 검증·로딩과 질문 임베딩 클라이언트 준비를 미리 하고, 색인·키가 없으면 서버가 뜰 때 바로 실패한다 |
+| 시간 예산 | 질문 임베딩은 타임아웃 8초 × 최대 2회 시도(약 17초가 최악). 정상은 0.2초 안팎. 나머지 시간은 생성(gpt-6-luna)에 쓴다. 비교 질문도 임베딩은 1회 |
 
 샘플 (fixture 기준, 실제 값 아님):
 

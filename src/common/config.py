@@ -51,12 +51,16 @@ def document_for_model(code: str) -> str | None:
 
 
 # --- 검색 (고나경) ---  A/B/C 비교 시 생성 모델·프롬프트·질문은 고정
-EMBEDDING = {"provider": "openai", "model": "text-embedding-3-small", "batch_size": 64}  # 미정: 버전 고정
+# 질문 임베딩(실시간)은 공식 60초 안에서 생성 LLM 호출 시간을 남겨야 한다.
+# 최악: query_timeout × (1 + query_max_retries) + 재시도 대기(약 1초) ≈ 17초. 색인용(오프라인)은 넉넉하게.
+EMBEDDING = {"provider": "openai", "model": "text-embedding-3-small", "batch_size": 64,
+             "query_timeout_s": 8.0, "query_max_retries": 1,
+             "build_timeout_s": 60.0, "build_max_retries": 3}
 VECTOR_STORE = {"backend": "chroma", "path": INDEX_DIR / "chroma"}  # 미정: 로컬 실행형
 # 모델 코드는 Kiwi에 넣기 전에 정규식으로 떼어 한 토큰으로 보존한다 (src/retrieval/tokenizer.py)
 BM25 = {"tokenizer": "kiwi", "path": INDEX_DIR / "bm25.pkl", "k1": 1.5, "b": 0.75, "use_section": True}
 RETRIEVAL = {
-    "A_vector": {"top_k": 20},
+    "A_vector": {"top_k": 20, "vector_strip_model_codes": True},
     # 11/22 실청크 자체 점검 17+5문항(공식 DEV 아님)으로 정한 값. 근거: docs/search-comparison.md
     # - vector_strip_model_codes: 모델 필터를 이미 걸었으므로 임베딩 질문에서는 모델 코드를 뺀다
     #   (코드가 남으면 '모델명이 적힌 청크' 쪽으로 끌려감)
