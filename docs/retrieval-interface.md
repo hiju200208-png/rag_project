@@ -1,0 +1,45 @@
+# 검색 → 생성 인터페이스 (고나경 → 황지나)
+
+`answer()`가 부르는 검색 쪽 함수는 두 개다. 계약 타입은 `src/common/schemas.py` 그대로이며 바꾸지 않았다.
+
+```python
+from src.retrieval.base import retrieve, get_chunks
+from src.common.config import GENERATION
+
+r = retrieve(question)                      # method="B_hybrid", k=20, models=None(질문에서 추출)
+ids = [c.chunk_id for c in r.candidates]    # 순위 순서. Runner retrieved_chunk_ids에 그대로 (최대 20)
+context = get_chunks(ids[: GENERATION["max_context_chunks"]])   # 상위 5개 → 프롬프트
+for c in context:
+    c.text, c.section, c.document_id, c.pdf_page, c.applicable_models, c.title, c.source_url
+```
+
+| 항목 | 약속 |
+|---|---|
+| `retrieve()` 반환 | `RetrievalResult`. `candidates`는 `rank` 1부터, 최대 `k`개 |
+| 모델 필터 | `models=None`이면 `model_codes.extract(question)`. 찾은 모델이 `applicable_models`에 있는 청크만 후보. 모델이 없으면 필터 없음. 범위 밖 모델만 있는 질문도 필터 없이 검색하므로 out_of_scope 판정은 생성 쪽에서 `extract_out_of_scope()`로 |
+| 비교 질문 | 모델 2개 이상이면 모델별 후보를 번갈아 섞어 상위 5개에 각 모델 근거가 들어가게 한다 |
+| `filter_models` | 실제로 적용한 모델 목록 (로그·화면용) |
+| 후보 0개 | 오류 아님. `candidates=[]` → 생성 쪽 근거 부족 판단 |
+| 오류 | 색인·청크 파일 없음/손상, 임베딩 API 실패 → `RetrievalError` (`src/common/errors.py`). 근거 부족으로 바꾸지 않는다 |
+| `pdf_page` | PDF 첫 장부터 1로 센 쪽 = Runner `evidence[].pdf_page`. `printed_page`는 화면 보조 |
+| 서버 시작 | `src.retrieval.runtime.warmup()`을 앱 시작 때 한 번 부르면 색인을 미리 읽고, 색인이 없으면 서버가 뜰 때 바로 실패한다 |
+
+샘플 (fixture 기준, 실제 값 아님):
+
+```json
+{"query_id": null, "method": "B_hybrid", "query": "DCP-T830DW 용지가 걸렸어요", "rewritten": null,
+ "filter_models": ["DCP-T830DW"],
+ "candidates": [{"chunk_id": "MAN-INKJET-CVT830#p321#01", "rank": 1, "score": 0.0325, "before_rank": null}],
+ "latency_ms": 41.2}
+```
+
+진행 상태 (11/22): `retrieve()`(A_vector, B_hybrid)·`get_chunks()` 구현 완료. `C_rerank`는 아직 없음 → `ValueError`.
+
+색인 준비 (서버 PC):
+
+```powershell
+uv run python -m src.data.build_index          # chunks.jsonl → index/ (처음 1회 임베딩 약 1센트, 이후 캐시)
+uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (API 호출 없음), 실패 시 종료 코드 1
+```
+
+질문 하나 검색 지연은 실측 약 150~300ms (질문 임베딩 API 1회 포함). 첫 호출은 색인 로딩이 붙으므로 서버 시작 때 `warmup()`.

@@ -1,0 +1,127 @@
+"""RRF·비교 질문 배분·retrieve() 테스트. fixture 청크 + 가짜 임베딩 (비용 0)."""
+from __future__ import annotations
+
+import pytest
+
+from src.retrieval.base import retrieve_with
+from src.retrieval.bm25 import BM25Index
+from src.retrieval.corpus import ChunkStore
+from src.retrieval.embedding import EmbeddingCache
+from src.retrieval.hybrid import interleave, rrf
+from src.retrieval.tokenizer import strip_model_codes
+from src.retrieval.vector import VectorIndex
+from tests.test_vector_index import FIXTURE, FakeEmbed
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("idx")
+    store = ChunkStore.from_file(FIXTURE)
+    fake = FakeEmbed()
+    vec, _ = VectorIndex.build(store.all(), path=tmp / "chroma", embed_fn=fake, cache=EmbeddingCache(tmp / "c.npz"))
+    return {"store": store, "bm25": BM25Index.build(store.all()), "vector": vec}
+
+
+def run(env, q, **kw):
+    kw.setdefault("method", "B_hybrid")
+    kw.setdefault("k", 20)
+    kw.setdefault("models", None)
+    return retrieve_with(q, **kw, **env)
+
+
+def ids(r):
+    return [c.chunk_id for c in r.candidates]
+
+
+# --- RRF / interleave ---
+def test_rrf_merges_duplicates_and_sums():
+    out = rrf([[("a", 9.0), ("b", 5.0)], [("b", 0.9), ("c", 0.8)]], rrf_k=60)
+    assert [c for c, _ in out] == ["b", "a", "c"]  # b는 두 목록 합산
+    assert len({c for c, _ in out}) == 3
+    assert out[0][1] == pytest.approx(1 / 62 + 1 / 61)
+
+
+def test_rrf_ignores_raw_scores():
+    """원점수 크기가 아니라 순위만 쓴다."""
+    assert rrf([[("a", 1000.0)], [("b", 0.001)]]) == rrf([[("a", 1.0)], [("b", 1.0)]])
+
+
+def test_rrf_tie_is_deterministic():
+    assert [c for c, _ in rrf([[("x", 1)], [("y", 1)]])] == ["x", "y"]
+
+
+def test_interleave_alternates_and_dedupes():
+    a = [("a1", 1), ("s", 1), ("a3", 1)]
+    b = [("s", 1), ("b2", 1)]
+    assert [c for c, _ in interleave([a, b], 10)] == ["a1", "s", "b2", "a3"]
+    assert len(interleave([a, b], 2)) == 2
+
+
+def test_strip_model_codes():
+    assert strip_model_codes("DCP-T830DW는 팩스가 되나요?") == "는 팩스가 되나요?"
+    assert strip_model_codes("DCP-T830DW") == "DCP-T830DW"
+
+
+# --- retrieve ---
+def test_contract_fields(env):
+    r = run(env, "DCP-T830DW 용지 걸림")
+    assert r.method == "B_hybrid" and r.filter_models == ["DCP-T830DW"]
+    assert [c.rank for c in r.candidates] == list(range(1, len(r.candidates) + 1))
+    assert len(set(ids(r))) == len(ids(r))  # 중복 없음
+    assert r.latency_ms is not None
+
+
+def test_model_filter_applies_to_all_candidates(env):
+    r = run(env, "DCP-T830DW 용지 걸림")
+    assert ids(r)[0] in {"MAN-INKJET-CVT830#p320#02", "MAN-INKJET-CVT830#p321#01"}
+    for cid in ids(r):
+        assert "DCP-T830DW" in env["store"].get(cid).applicable_models
+
+
+def test_625_auto_duplex_not_for_l2805(env):
+    assert "MAN-LASER-CVL2508#p625#01" not in ids(run(env, "MFC-L2805DW 자동 양면 송신"))
+    assert ids(run(env, "MFC-L2885DW 자동 양면 송신"))[0] == "MAN-LASER-CVL2508#p625#01"
+
+
+def test_comparison_gets_both_models_in_top5(env):
+    r = run(env, "MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이")
+    assert r.filter_models == ["MFC-L2805DW", "MFC-L2885DW"]
+    top5 = [env["store"].get(c) for c in ids(r)[:5]]
+    assert any("MFC-L2805DW" in c.applicable_models and "MFC-L2885DW" not in c.applicable_models for c in top5) or \
+        any(c.chunk_id == "MAN-LASER-CVL2508#p622#03" for c in top5)
+    assert any(c.chunk_id == "MAN-LASER-CVL2508#p622#04" for c in top5)
+
+
+def test_no_model_means_no_filter(env):
+    r = run(env, "용지 걸림")
+    assert r.filter_models == []
+    docs = {env["store"].get(c).document_id for c in ids(r)}
+    assert docs == {"MAN-INKJET-CVT830", "MAN-LASER-CVL2508"}
+
+
+def test_out_of_scope_model_only_is_unfiltered(env):
+    r = run(env, "MFC-L2880DWXL 토너 교체")
+    assert r.filter_models == []  # 범위 밖 판정은 생성 쪽 extract_out_of_scope()
+
+
+def test_explicit_models_override(env):
+    r = run(env, "용지 걸림", models=["DCP-T530DW"])
+    assert r.filter_models == ["DCP-T530DW"]
+    assert all("DCP-T530DW" in env["store"].get(c).applicable_models for c in ids(r))
+
+
+def test_k_limits_and_empty_query(env):
+    assert len(run(env, "용지 걸림", k=3).candidates) == 3
+    assert run(env, "   ").candidates == []
+    assert run(env, "용지", k=0).candidates == []
+
+
+def test_vector_only_method(env):
+    r = run(env, "MFC-L2885DW 자동 양면 송신", method="A_vector")
+    assert r.method == "A_vector" and ids(r)
+    assert all("MFC-L2885DW" in env["store"].get(c).applicable_models for c in ids(r))
+
+
+def test_unknown_method_rejected(env):
+    with pytest.raises(ValueError):
+        run(env, "용지", method="C_rerank")
