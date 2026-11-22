@@ -12,7 +12,16 @@ from src.common import config
 from src.common.schemas import GoldEvidence
 from src.retrieval import rerank
 from src.retrieval.base import search_with
-from src.retrieval.rerank import LlmReply, RerankFailed, build_prompt, openai_llm, order, parse_scores
+from src.retrieval.rerank import (
+    LlmReply,
+    RerankFailed,
+    ScoreError,
+    build_prompt,
+    excerpt,
+    openai_llm,
+    order,
+    parse_scores,
+)
 from src.retrieval.run_search import DEFAULT_METHODS, run
 from src.retrieval.search_log import make_record
 from tests.test_retrieve import env  # noqa: F401  (모듈 fixture 재사용)
@@ -68,14 +77,78 @@ def test_parse_scores_formats(text):
     assert parse_scores(text, 3) == {1: 7.0, 2: 0.0, 3: 10.0}
 
 
-def test_parse_scores_clamps_and_ignores_bad_entries():
-    assert parse_scores('{"scores": {"1": 99, "2": -3, "9": 5, "x": 1, "3": true, "4": "8"}}', 4) == \
-        {1: 10.0, 2: 0.0, 4: 8.0}
+def test_parse_scores_accepts_boundaries_and_floats():
+    assert parse_scores('{"scores": {"1": 0, "2": 10, "3": 7.5}}', 3) == {1: 0.0, 2: 10.0, 3: 7.5}
 
 
-@pytest.mark.parametrize("text", ["", "점수를 매길 수 없습니다", "{broken", "[1, 2]"])
-def test_parse_scores_unreadable(text):
-    assert parse_scores(text, 3) == {}
+# --- D1: 믿을 수 없는 응답은 재정렬하지 않는다 (ScoreError → B 복귀) ---
+@pytest.mark.parametrize(("text", "reason", "detail"), [
+    # 유한하지 않은 값 (이전에는 NaN·Infinity가 10점으로 바뀌어 1위가 됐다)
+    ('{"scores": {"1": NaN, "2": 3, "3": 1}}', "invalid_scores", "유한한 수가 아닌 값: NaN"),
+    ('{"scores": {"1": Infinity, "2": 3, "3": 1}}', "invalid_scores", "Infinity"),
+    ('{"scores": {"1": -Infinity, "2": 3, "3": 1}}', "invalid_scores", "-Infinity"),
+    # 중복 번호 (이전에는 마지막 값을 조용히 사용)
+    ('{"scores": {"1": 2, "1": 9, "2": 3, "3": 1}}', "invalid_scores", "두 번 이상"),
+    ('{"scores": [{"id": 1, "score": 2}, {"id": 1, "score": 9}, {"id": 2, "score": 0}, {"id": 3, "score": 0}]}',
+     "invalid_scores", "두 번 이상"),
+    # 숫자가 아닌 점수 / 범위 밖 (이전에는 무시하거나 0~10으로 잘라 사용)
+    ('{"scores": {"1": "9", "2": 3, "3": 1}}', "invalid_scores", "숫자가 아님"),
+    ('{"scores": {"1": true, "2": 3, "3": 1}}', "invalid_scores", "숫자가 아님"),
+    ('{"scores": {"1": null, "2": 3, "3": 1}}', "invalid_scores", "숫자가 아님"),
+    ('{"scores": {"1": 99, "2": 3, "3": 1}}', "invalid_scores", "0~10 밖"),
+    ('{"scores": {"1": -1, "2": 3, "3": 1}}', "invalid_scores", "0~10 밖"),
+    # 없는 후보 번호 / 번호가 정수가 아님
+    ('{"scores": {"1": 2, "2": 3, "3": 1, "9": 5}}', "invalid_scores", "없는 후보 번호: 9"),
+    ('{"scores": {"x": 2, "2": 3, "3": 1}}', "invalid_scores", "정수가 아님"),
+    # 누락 (이전에는 점수 1개만 와도 재정렬 적용)
+    ('{"scores": {"1": 9}}', "incomplete_scores", "점수 없는 후보 2/3개"),
+    ('{"scores": {}}', "incomplete_scores", "3/3"),
+    # 구조 오류
+    ("", "parse_error", "JSON 객체가 없음"),
+    ("점수를 매길 수 없습니다", "parse_error", "JSON 객체가 없음"),
+    ("{broken", "parse_error", "JSON 객체가 없음"),
+    ('{"scores": "10점"}', "parse_error", "객체·목록이 아님"),
+    ('{"scores": [{"id": 1}, {"id": 2, "score": 1}, {"id": 3, "score": 1}]}', "parse_error", "id·score"),
+])
+def test_parse_scores_rejects_untrustworthy(text, reason, detail):
+    with pytest.raises(ScoreError) as e:
+        parse_scores(text, 3)
+    assert e.value.reason == reason and detail in e.value.detail
+
+
+@pytest.mark.parametrize(("reply", "reason"), [
+    ('{"scores": {"1": NaN}}', "invalid_scores"),
+    ('{"scores": {"1": 10}}', "incomplete_scores"),
+    ('{"scores": {"1": 10, "1": 0}}', "invalid_scores"),
+])
+def test_untrustworthy_reply_falls_back_to_b_and_keeps_tokens(env, reply, reason):  # noqa: F811
+    """잘못된 응답이 와도 B 순서 그대로, 실제로 쓴 토큰은 기록, 이유·상세 남김."""
+    q = "DCP-T830DW 용지 걸림"
+    out = C(env, q, FakeLlm(reply=reply))
+    assert ids(out) == ids(B(env, q))
+    assert out.rerank["fallback"] == reason and out.rerank["fallback_detail"]
+    assert out.llm_usage.total_tokens == 118 and out.llm_usage.calls == 1
+    assert all(c.before_rank == c.rank for c in out.result.candidates)
+
+
+def test_nan_cannot_promote_last_candidate(env):  # noqa: F811
+    """이전 결함 재현: 마지막 후보에 NaN을 주면 10점으로 바뀌어 1위가 됐다 → 이제 B 순서 유지."""
+    q = "DCP-T830DW 용지 걸림"
+    b = ids(B(env, q))
+    n = len(b)
+    scores = ", ".join(f'"{i}": {"NaN" if i == n else 0}' for i in range(1, n + 1))
+    out = C(env, q, FakeLlm(reply=f'{{"scores": {{{scores}}}}}'))
+    assert ids(out)[0] == b[0] and ids(out)[0] != b[-1]
+    assert out.rerank["fallback"] == "invalid_scores"
+
+
+def test_complete_valid_reply_still_reranks(env):  # noqa: F811
+    q = "DCP-T830DW 용지 걸림"
+    b = ids(B(env, q))
+    n = len(b)
+    scores = ", ".join(f'"{i}": {10 if i == n else 0}' for i in range(1, n + 1))
+    out = C(env, q, FakeLlm(reply=f'{{"scores": {{{scores}}}}}'))
+    assert ids(out)[0] == b[-1] and out.rerank["fallback"] is None and out.rerank["fallback_detail"] is None
 
 
 def test_order_ties_keep_b_rank_and_unscored_go_last():
@@ -347,3 +420,62 @@ def test_gold_rank_before_on_fallback_equals_gold_rank(env):  # noqa: F811
     r = make_record(run_id="r", query=q, method="C_rerank", result=out.result, store=env["store"], gold=[gold],
                     answerable=True, rerank=out.rerank)
     assert r["gold_rank"] == r["gold_rank_before"]
+
+
+def test_summary_counts_fallback_reasons(env, tmp_path):  # noqa: F811
+    replies = iter(['{"scores": {"1": NaN}}', '{"scores": {"1": 1}}'])
+
+    def llm(prompt):
+        return LlmReply(next(replies), 10, 1)
+
+    s = run(QS[:2], ["C_rerank"], lambda q, m: C(env, q, llm), env["store"], tmp_path / "r.jsonl")[0]
+    assert s["rerank_fallback_reasons"] == {"invalid_scores": 1, "incomplete_scores": 1}
+    assert s["rerank_fallbacks"] == ["T1", "T2"]
+    row = read(tmp_path / "r.jsonl")[0]
+    assert row["rerank"]["fallback"] == "invalid_scores" and "NaN" in row["rerank"]["fallback_detail"]
+
+
+# --- H1 발췌 방식 (기본 head 유지, focus는 실험) ---
+
+LONG = ("1. 전원 플러그를 뽑습니다.\n2. 용지함을 꺼냅니다.\n3. 덮개를 엽니다.\n"
+        "4. 걸린 용지를 천천히 당겨 빼냅니다.\n5. 덮개를 닫습니다.\n6. 토너 잔량을 확인합니다.")
+
+
+def test_excerpt_head_is_prefix():
+    assert excerpt(LONG, "용지 걸림", 20, "head") == " ".join(LONG.split())[:20]
+
+
+def test_excerpt_short_text_unchanged_in_both_modes():
+    assert excerpt("짧은 글", "용지", 300, "focus") == excerpt("짧은 글", "용지", 300, "head") == "짧은 글"
+
+
+def test_excerpt_focus_keeps_first_line_and_matching_lines_in_order():
+    out = excerpt(LONG, "걸린 용지 빼기", 50, "focus")
+    assert out.startswith("1. 전원 플러그를 뽑습니다.")
+    assert "4. 걸린 용지를 천천히 당겨 빼냅니다." in out and " … " in out
+    assert out.index("1.") < out.index("4.")
+    assert len(out) <= 50
+    assert "토너" not in out  # 질문과 안 겹치는 뒤쪽 줄은 빠짐
+
+
+def test_excerpt_focus_text_is_verbatim():
+    out = excerpt(LONG, "덮개", 60, "focus")
+    for piece in out.replace(" …", "\n").split("\n"):
+        piece = piece.strip(" …")
+        if piece:
+            assert piece in " ".join(LONG.split())
+
+
+def test_excerpt_focus_without_overlap_equals_first_lines():
+    out = excerpt(LONG, "팩스 수신", 30, "focus")
+    assert out.startswith("1. 전원 플러그를 뽑습니다.")
+
+
+def test_excerpt_unknown_mode():
+    with pytest.raises(ValueError):
+        excerpt(LONG, "q", 10, "summary")
+
+
+def test_default_excerpt_mode_is_head():
+    assert config.RETRIEVAL["C_rerank"]["excerpt_mode"] == "head"
+    assert config.RETRIEVAL["C_rerank"]["max_chars_per_candidate"] == 300

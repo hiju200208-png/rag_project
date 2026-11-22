@@ -27,6 +27,7 @@ import logging
 import math
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -126,6 +127,8 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             # 생성형 LLM 사용량(C만). 재정렬 실패로 B 순서를 그대로 쓴 문항 수도 따로 센다
             "llm_tokens": sum((r.get("llm_usage") or {}).get("total_tokens", 0) for r in records),
             "rerank_fallbacks": [r["query_id"] for r in records if (r.get("rerank") or {}).get("fallback")],
+            "rerank_fallback_reasons": dict(Counter((r.get("rerank") or {}).get("fallback") for r in records
+                                                    if (r.get("rerank") or {}).get("fallback"))),
         })
     return summaries
 
@@ -187,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     for s in summaries:
         hit = f"{s['hit5']}/{s['scored']}" if s["scored"] else "정답 쪽 없음"
         llm = (f" · LLM 토큰 {s['llm_tokens']} · 재정렬 실패(B 순서 사용) {s['rerank_fallbacks'] or '-'}"
+               f" {s['rerank_fallback_reasons'] or ''}"
                if s["method"] == "C_rerank" else "")
         print(f"  {s['run_id']}: Hit@5 {hit} · MRR@20 {s['mrr20']} · 검색 오류 {s['errors']}{s['error_ids'] or ''} · "
               f"성공 검색 P95 {s['latency_p95_ok_ms']}ms · 놓친 문항 {s['misses'] or '-'}{llm}")

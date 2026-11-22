@@ -75,7 +75,9 @@ RETRIEVAL = {
     # 11/22 실호출 2건: 지연 7~8.5초, 출력 ~800토큰(대부분 추론 토큰, 보이는 JSON은 ~100) →
     # timeout 15초(최악: 임베딩 17 + 재정렬 15 = 32초, 생성에 28초), 출력 상한 2000(추론이 길어질 때 비용·시간 상한)
     "C_rerank": {"base": "B_hybrid", "reranker": "llm", "llm_model": "gpt-6-luna", "candidates": 20,
-                 "max_chars_per_candidate": 300, "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
+                 # excerpt_mode: head(앞 N자, 기준) | focus(첫 줄 + 질문과 겹치는 줄, 원문 순서). 11/23 H1 실험 중 — 기본 head 유지
+                 "max_chars_per_candidate": 300, "excerpt_mode": "head",
+                 "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
                  # gpt-6-luna는 temperature 기본값(1)만 허용(0을 보내면 400) → None이면 보내지 않는다 (11/22 실호출 확인)
                  "prompt_version": "rerank_v1", "temperature": None},
 }
