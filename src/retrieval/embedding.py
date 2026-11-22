@@ -36,25 +36,48 @@ def _key(text: str) -> str:
     return hashlib.sha256(f"{model_name()}\n{text}".encode()).hexdigest()
 
 
-@lru_cache(maxsize=1)
-def _client():
+def client_settings(purpose: str) -> tuple[float, int]:
+    """(타임아웃 초, 재시도 횟수). purpose = "query"(실시간 질문) | "build"(색인 만들기)."""
+    if purpose not in ("query", "build"):
+        raise ValueError(purpose)
+    return float(EMBEDDING[f"{purpose}_timeout_s"]), int(EMBEDDING[f"{purpose}_max_retries"])
+
+
+def make_client(purpose: str, http_client=None):
+    """OpenAI 클라이언트. 재시도는 SDK가 연결 오류·408·429·5xx에만 한다. http_client는 테스트용."""
     from dotenv import load_dotenv
     from openai import OpenAI
 
     load_dotenv()
     if not os.environ.get("OPENAI_API_KEY"):
         raise RetrievalError("OPENAI_API_KEY가 없음 (.env 확인)")
-    return OpenAI(timeout=20.0, max_retries=2)
+    timeout, retries = client_settings(purpose)
+    return OpenAI(timeout=timeout, max_retries=retries, http_client=http_client)
+
+
+@lru_cache(maxsize=2)
+def _client(purpose: str):
+    return make_client(purpose)
+
+
+def embed_with(client, texts: list[str]) -> list[list[float]]:
+    try:
+        resp = client.embeddings.create(model=model_name(), input=texts)
+    except RetrievalError:
+        raise
+    except Exception as e:  # 네트워크·인증·한도·타임아웃 등. 메시지에 키는 들어가지 않는다
+        raise RetrievalError(f"임베딩 API 실패: {type(e).__name__}: {e}") from e
+    return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
 
 
 def openai_embed(texts: list[str]) -> list[list[float]]:
-    try:
-        resp = _client().embeddings.create(model=model_name(), input=texts)
-    except RetrievalError:
-        raise
-    except Exception as e:  # 네트워크·인증·한도 등. 메시지에 키는 들어가지 않는다
-        raise RetrievalError(f"임베딩 API 실패: {type(e).__name__}: {e}") from e
-    return [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
+    """색인 만들기용 (오프라인, 넉넉한 타임아웃·재시도)."""
+    return embed_with(_client("build"), texts)
+
+
+def openai_embed_query(texts: list[str]) -> list[list[float]]:
+    """질문 임베딩용 (실시간, 60초 예산 안에서 짧은 타임아웃·재시도 1회)."""
+    return embed_with(_client("query"), texts)
 
 
 class EmbeddingCache:
@@ -102,7 +125,7 @@ def embed_texts(texts: Sequence[str], *, embed_fn: EmbedFn = openai_embed, cache
     return np.stack([cache.get(k) for k in keys]), len(missing)
 
 
-def embed_query(text: str, *, embed_fn: EmbedFn = openai_embed) -> np.ndarray:
+def embed_query(text: str, *, embed_fn: EmbedFn = openai_embed_query) -> np.ndarray:
     """질문 임베딩은 캐시하지 않는다 (질문마다 다르고, 캐시 기능은 생성 쪽 최적화 작업에서 따로 다룬다)."""
     if not text.strip():
         raise RetrievalError("빈 질문은 임베딩할 수 없음")

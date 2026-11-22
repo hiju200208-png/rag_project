@@ -28,13 +28,18 @@ def vector() -> VectorIndex:
 
 
 def warmup() -> None:
-    """청크·두 색인을 읽고 서로 맞는지 확인한다. 안 맞으면 RetrievalError (서버가 뜨는 순간 알 수 있게)."""
+    """청크·두 색인을 읽고 서로 맞는지 확인한다. 안 맞으면 RetrievalError (서버가 뜨는 순간 알 수 있게).
+
+    질문 임베딩 클라이언트도 미리 만든다 (API 호출 없음). 첫 질문이 약 1초 느려지는 것을 막고, 키가 없으면 여기서 실패.
+    """
+    from src.retrieval.embedding import _client
     from src.retrieval.indexing import check
 
     check()
     store()
     bm25()
     vector()
+    _client("query")
 
 
 def reset() -> None:

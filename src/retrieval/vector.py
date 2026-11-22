@@ -25,6 +25,7 @@ from src.retrieval.embedding import (
     embed_texts,
     model_name,
     openai_embed,
+    openai_embed_query,
 )
 
 COLLECTION = "chunks"
@@ -50,7 +51,7 @@ def where_for_models(models: Sequence[str] | None) -> dict | None:
 
 
 class VectorIndex:
-    def __init__(self, collection, embed_fn: EmbedFn = openai_embed):
+    def __init__(self, collection, embed_fn: EmbedFn = openai_embed_query):
         self._col = collection
         self._embed_fn = embed_fn
 
@@ -90,7 +91,7 @@ class VectorIndex:
         return cls(col, embed_fn), sent
 
     @classmethod
-    def load(cls, path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed) -> VectorIndex:
+    def load(cls, path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed_query) -> VectorIndex:
         if not path.exists():
             raise RetrievalError(f"벡터 색인 없음: {path} (python -m src.data.build_index 먼저 실행)")
         try:
@@ -106,8 +107,24 @@ class VectorIndex:
         """(chunk_id, 코사인 유사도) 높은 순. models가 있으면 그 모델 중 하나라도 적용되는 청크만."""
         if not query.strip() or k <= 0:
             return []
-        q = embed_query(query, embed_fn=self._embed_fn)
-        return self.search_vector(q, k, models)
+        return self.search_vector(self.embed(query), k, models)
+
+    def embed(self, query: str) -> np.ndarray:
+        """질문 임베딩 (실시간 클라이언트). 같은 질문을 여러 번 검색할 때 한 번만 부르도록 밖에서 재사용한다."""
+        return embed_query(query, embed_fn=self._embed_fn)
+
+    def self_check(self) -> None:
+        """API 없이 실제 검색이 되는지 확인: 저장된 벡터 하나로 검색해 그 청크가 최상위(동점 포함)에 나와야 한다."""
+        try:
+            got = self._col.get(limit=1, include=["embeddings"])
+        except Exception as e:
+            raise RetrievalError(f"벡터 색인 읽기 실패: {e}") from e
+        if not got["ids"]:
+            raise RetrievalError("벡터 색인이 비어 있음")
+        cid, vec = got["ids"][0], np.asarray(got["embeddings"][0], dtype=np.float32)
+        hits = self.search_vector(vec, k=5)  # 같은 글이면 벡터도 같아 동점이 있을 수 있다
+        if not any(h == cid and s > 0.999 for h, s in hits):
+            raise RetrievalError(f"벡터 검색 자기 확인 실패: {cid}가 자기 벡터 검색 상위 5위에 없음")
 
     def search_vector(self, q: np.ndarray, k: int = 20, models: Sequence[str] | None = None) -> list[tuple[str, float]]:
         try:

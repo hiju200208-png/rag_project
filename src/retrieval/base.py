@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+
+import numpy as np
 
 from src.common.config import RETRIEVAL
 from src.common.model_codes import extract
@@ -45,11 +47,18 @@ def retrieve_with(query: str, *, method: str, k: int, models: list[str] | None,
     filter_models = extract(query) if models is None else list(models)
     hits: Hits = []
     if query.strip() and k > 0:
+        qvecs: dict[str, np.ndarray] = {}  # 같은 질문 글은 임베딩 API를 한 번만 (비교 질문에서 모델별로 재사용)
+
+        def embed(text: str) -> np.ndarray:
+            if text not in qvecs:
+                qvecs[text] = vector.embed(text)
+            return qvecs[text]
+
         if len(filter_models) >= 2:
-            per_model = [_search_one(query, method, [m], store, bm25, vector) for m in filter_models]
+            per_model = [_search_one(query, method, [m], store, bm25, vector, embed) for m in filter_models]
             hits = interleave(per_model, k)
         else:
-            hits = _search_one(query, method, filter_models, store, bm25, vector)[:k]
+            hits = _search_one(query, method, filter_models, store, bm25, vector, embed)[:k]
     return RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6)) for r, (cid, s) in enumerate(hits, 1)],
@@ -58,15 +67,15 @@ def retrieve_with(query: str, *, method: str, k: int, models: list[str] | None,
 
 
 def _search_one(query: str, method: str, models: list[str], store: ChunkStore, bm25: BM25Index,
-                vector: VectorIndex) -> Hits:
-    cfg = RETRIEVAL["B_hybrid"]
+                vector: VectorIndex, embed: Callable[[str], np.ndarray]) -> Hits:
+    cfg = RETRIEVAL[method]  # 구성마다 자기 설정만 읽는다 (A/B/C 독립 비교)
     vq = strip_model_codes(query) if models and cfg["vector_strip_model_codes"] else query
     if method == "A_vector":
-        return vector.search(vq, k=RETRIEVAL["A_vector"]["top_k"], models=models or None)
+        return vector.search_vector(embed(vq), k=cfg["top_k"], models=models or None)
     allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
     lexical = bm25.search(query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
-    semantic = vector.search(vq, k=cfg["vector_k"], models=models or None)
+    semantic = vector.search_vector(embed(vq), k=cfg["vector_k"], models=models or None)
     return rrf([lexical, semantic], rrf_k=cfg["rrf_k"])
 
 

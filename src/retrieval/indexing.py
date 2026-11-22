@@ -21,7 +21,7 @@ from src.common.config import CHUNKS_PATH, INDEX_DIR, VECTOR_STORE
 from src.common.errors import RetrievalError
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore, chunks_fingerprint
-from src.retrieval.embedding import EmbeddingCache, EmbedFn, model_name, openai_embed
+from src.retrieval.embedding import EmbeddingCache, EmbedFn, model_name, openai_embed, openai_embed_query
 from src.retrieval.vector import VectorIndex
 
 log = logging.getLogger(__name__)
@@ -62,13 +62,17 @@ def build(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["pat
 
 
 def check(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["path"],
-          vector_path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed) -> dict:
-    """저장된 색인을 불러와 청크 파일과 일치하는지 본다. API는 부르지 않는다."""
+          vector_path: Path = VECTOR_STORE["path"], embed_fn: EmbedFn = openai_embed_query) -> dict:
+    """저장된 색인을 불러와 청크 파일·현재 설정과 일치하는지, 실제로 검색되는지 본다. API는 부르지 않는다."""
     store = ChunkStore.from_file(chunks_path)
     fp = chunks_fingerprint(store.all())
     bm25 = BM25Index.load(bm25_path)
-    vec = VectorIndex.load(vector_path, embed_fn=embed_fn)
+    vec = VectorIndex.load(vector_path, embed_fn=embed_fn)  # 임베딩 모델 불일치는 여기서 RetrievalError
     problems = []
+    for key in ("k1", "b", "use_section"):  # 설정을 바꾸고 색인을 다시 안 만든 경우
+        saved, now = getattr(bm25, key), BM25_CONFIG[key]
+        if saved != now:
+            problems.append(f"BM25 {key} 색인={saved} / 현재 설정={now}")
     if bm25.fingerprint != fp:
         problems.append("BM25 색인이 현재 chunks.jsonl과 다름")
     if vec.fingerprint != fp:
@@ -80,6 +84,14 @@ def check(*, chunks_path: Path = CHUNKS_PATH, bm25_path: Path = BM25_CONFIG["pat
     missing = [i for i in bm25.chunk_ids if i not in store]
     if missing:
         problems.append(f"청크 파일에 없는 색인 ID {len(missing)}개 (예: {missing[0]})")
+    if not problems:  # 실제 검색 확인 (API 없이)
+        sample = store.all()[0]
+        if not bm25.search(sample.text, k=5):
+            problems.append(f"BM25 검색 결과 없음 (청크 {sample.chunk_id} 본문으로 검색)")
+        try:
+            vec.self_check()
+        except RetrievalError as e:
+            problems.append(str(e))
     if problems:
         raise RetrievalError("색인 검증 실패: " + "; ".join(problems) + " → python -m src.data.build_index 재실행")
     return {"chunks": len(store), "fingerprint": fp}

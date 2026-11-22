@@ -103,6 +103,29 @@ def test_check_fails_when_chunks_changed(built):
         check(**kw, embed_fn=fake)
 
 
+@pytest.mark.parametrize(("key", "value"), [("k1", 2.0), ("b", 0.5), ("use_section", False)])
+def test_check_fails_when_bm25_config_changed(built, monkeypatch, key, value):
+    """설정만 바꾸고 색인을 다시 안 만들면 --check가 FAIL이어야 한다 (PR #5 리뷰 P0-2)."""
+    paths, fake, _ = built
+    monkeypatch.setitem(config.BM25, key, value)
+    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    with pytest.raises(RetrievalError, match=key):
+        check(**kw, embed_fn=fake)
+
+
+def test_vector_self_check(built):
+    paths, fake, _ = built
+    VectorIndex.load(paths["vector_path"], embed_fn=fake).self_check()  # 예외 없음
+
+
+def test_check_does_not_call_embedding_api(built):
+    paths, _, _ = built
+    spy = FakeEmbed()
+    kw = {k: v for k, v in paths.items() if k != "manifest_path"}
+    check(**kw, embed_fn=spy)
+    assert spy.calls == 0
+
+
 def test_check_fails_without_index(paths):
     kw = {k: v for k, v in paths.items() if k != "manifest_path"}
     with pytest.raises(RetrievalError):
