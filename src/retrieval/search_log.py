@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 from src.common.config import BM25, EMBEDDING, INDEX_DIR, RESULTS_DIR, RETRIEVAL
+from src.common.errors import RetrievalError
 from src.common.schemas import GoldEvidence, RetrievalResult
 from src.retrieval.corpus import ChunkStore
 
@@ -48,12 +49,56 @@ def new_run_id(method: str, now: datetime | None = None) -> str:
     return f"{now:%Y%m%d-%H%M%S}KST_{method}_search_{uuid.uuid4().hex[:6]}"
 
 
-def index_manifest(path: Path = INDEX_DIR / "manifest.json") -> dict | None:
-    """build_index가 남긴 manifest (fingerprint·청크 수·임베딩 모델·만든 시각·커밋). 없으면 None."""
+MANIFEST_PATH = INDEX_DIR / "manifest.json"
+# 필드 → 허용 타입. git_commit은 git이 없는 PC에서 만든 경우 null일 수 있다.
+MANIFEST_REQUIRED: dict[str, tuple[type, ...]] = {
+    "fingerprint": (str,), "chunks": (int,), "embedding_model": (str,), "built_at": (str,), "git_commit": (str, type(None)),
+}
+MANIFEST_LOGGED = tuple(MANIFEST_REQUIRED)
+
+
+class ManifestError(RetrievalError):
+    """manifest가 없거나·깨졌거나·실제 색인과 다름. 공식 실험은 시작 전에 멈춘다."""
+
+
+def verify_manifest(path: Path, *, bm25_fingerprint: str, vector_fingerprint: str | None,
+                    embedding_model: str, chunk_count: int) -> dict:
+    """build_index가 검증 통과 후에만 쓰는 manifest를 읽고, 실제로 로드한 색인과 맞는지 확인한다 (읽기 전용).
+
+    문제가 하나라도 있으면 ManifestError (이유를 모두 모아서 알려 준다).
+    """
+    if not path.exists():
+        raise ManifestError(f"manifest 없음: {path} — build_index가 끝나지 않았거나 실패했습니다 (build_index 다시 실행)")
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ManifestError(f"manifest를 읽을 수 없음 (JSON 형식 오류): {path} ({e})") from e
+    if not isinstance(data, dict):
+        raise ManifestError(f"manifest 형식 오류: JSON 객체가 아님 ({type(data).__name__})")
+    problems = []
+    for key, types in MANIFEST_REQUIRED.items():
+        if key not in data:
+            problems.append(f"필수 필드 없음: {key}")
+        elif isinstance(data[key], bool) or not isinstance(data[key], types):  # bool은 int로 취급하지 않음
+            problems.append(f"필드 형식 오류: {key}={data[key]!r}")
+    if not problems:
+        if data["fingerprint"] != bm25_fingerprint:
+            problems.append(f"fingerprint 불일치: manifest {data['fingerprint'][:12]} / BM25 색인 {bm25_fingerprint[:12]}")
+        if data["fingerprint"] != vector_fingerprint:
+            problems.append(f"fingerprint 불일치: manifest {data['fingerprint'][:12]} / 벡터 색인 {str(vector_fingerprint)[:12]}")
+        if data["embedding_model"] != embedding_model:
+            problems.append(f"임베딩 모델 불일치: manifest {data['embedding_model']} / 색인·설정 {embedding_model}")
+        if data["chunks"] != chunk_count:
+            problems.append(f"청크 수 불일치: manifest {data['chunks']} / 로드된 청크 {chunk_count}")
+    if problems:
+        raise ManifestError("manifest 검증 실패: " + "; ".join(problems) + " (build_index 다시 실행)")
+    return data
+
+
+def index_info(manifest: dict | None, *, verified: bool, problem: str | None = None) -> dict:
+    """로그 한 줄에 남길 색인 정보. 검증 여부를 함께 남겨 미검증 실험 결과를 구분한다."""
+    info = {k: (manifest or {}).get(k) for k in MANIFEST_LOGGED}
+    return {**info, "verified": verified, "problem": problem}
 
 
 def search_settings(method: str) -> dict:
@@ -76,15 +121,14 @@ def gold_rank(ranked: list[tuple[str, int]], gold: Iterable[GoldEvidence]) -> in
 def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult | None, store: ChunkStore | None,
                 query_id: str | None = None, commit: str | None = None, index_fingerprint: str | None = None,
                 error: Exception | None = None, gold: list[GoldEvidence] | None = None,
-                answerable: bool | None = None, manifest: dict | None = None) -> dict:
+                answerable: bool | None = None, index: dict | None = None) -> dict:
     rec: dict = {
         "run_id": run_id,
         "logged_at": datetime.now(KST).isoformat(timespec="seconds"),
         "commit": commit,
         "index_fingerprint": index_fingerprint,
-        # 어떤 색인으로 검색했는지 (build_index manifest). 색인을 만든 커밋·시각·청크 수
-        "index": None if manifest is None else {k: manifest.get(k) for k in
-                                                 ("fingerprint", "chunks", "embedding_model", "built_at", "git_commit")},
+        # 어떤 색인으로 검색했는지 (index_info(): manifest 요약 + verified·problem)
+        "index": index,
         "query_id": query_id,
         "method": method,
         "config": search_settings(method),

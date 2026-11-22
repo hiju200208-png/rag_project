@@ -7,6 +7,11 @@
 저장 위치: 공개 DEV 문항(data/questions.json)일 때만 공식 로그 results/retrieval_results.jsonl(커밋 대상)에 쓴다.
 다른 질문 파일은 --out을 직접 주지 않는 한 results/scratch/retrieval_results.jsonl(gitignore)에 쓴다.
 
+색인 검증: 시작 전에 index/manifest.json을 실제로 로드한 색인(fingerprint·임베딩 모델·청크 수)과 대조한다.
+- 공식 로그: manifest가 없거나·깨졌거나·다르면 검색을 하나도 하지 않고 종료 코드 1 (기존 로그는 건드리지 않음).
+- scratch 실험: 기본은 똑같이 실패. 개발 중에만 --allow-unverified-index로 실행할 수 있고, 각 줄에
+  index.verified=false와 이유가 남는다. 이 옵션은 공식 로그 경로에서는 거부된다.
+
 API 호출: 생성은 부르지 않는다. 질문 임베딩만 **구성마다 질문당 1회** (A·B를 함께 돌리면 질문당 2회).
 비교 질문(모델 2개 이상)도 한 구성 안에서는 임베딩을 재사용해 1회다.
 
@@ -26,16 +31,19 @@ from pathlib import Path
 from src.common.config import QUESTIONS_PATH
 from src.common.errors import RetrievalError
 from src.common.schemas import Question, RetrievalResult
+from src.retrieval import search_log
 from src.retrieval.base import METHODS
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.search_log import (
     LOG_PATH,
     SCRATCH_LOG_PATH,
+    ManifestError,
     append,
     git_commit,
-    index_manifest,
+    index_info,
     make_record,
     new_run_id,
+    verify_manifest,
 )
 
 RetrieveFn = Callable[[str, str], RetrievalResult]  # (question, method) → 결과
@@ -53,6 +61,10 @@ def default_out(questions_path: Path) -> Path:
     return LOG_PATH if questions_path.resolve() == QUESTIONS_PATH.resolve() else SCRATCH_LOG_PATH
 
 
+def is_official(out: Path) -> bool:
+    return out.resolve() == LOG_PATH.resolve()
+
+
 def p95(values: list[float]) -> float | None:
     if not values:
         return None
@@ -61,7 +73,7 @@ def p95(values: list[float]) -> float | None:
 
 
 def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, store: ChunkStore,
-        out: Path = LOG_PATH, index_fingerprint: str | None = None, manifest: dict | None = None) -> list[dict]:
+        out: Path = LOG_PATH, index_fingerprint: str | None = None, index: dict | None = None) -> list[dict]:
     """질문 × 구성마다 한 줄씩 기록하고 구성별 요약을 돌려준다. 검색 실패도 기록하고 계속 간다."""
     commit = git_commit()
     summaries = []
@@ -77,7 +89,7 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             gold = q.gold_evidence if q.answerable else []
             records.append(make_record(run_id=run_id, query=q.question, method=method, result=result, store=store,
                                        query_id=q.query_id, commit=commit, index_fingerprint=index_fingerprint,
-                                       error=err, gold=gold, answerable=q.answerable, manifest=manifest))
+                                       error=err, gold=gold, answerable=q.answerable, index=index))
         append(records, out)
         ok = [r for r in records if r["status"] == "ok"]
         scored = [r for r in records if r.get("hit5") is not None]
@@ -93,6 +105,22 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
     return summaries
 
 
+def verified_index(runtime, *, official: bool, allow_unverified: bool) -> dict:
+    """manifest를 실제 로드된 색인과 대조해 로그용 색인 정보를 돌려준다. 허용되지 않는 실패면 ManifestError."""
+    from src.retrieval.embedding import model_name
+
+    try:
+        m = verify_manifest(search_log.MANIFEST_PATH, bm25_fingerprint=runtime.bm25().fingerprint,
+                            vector_fingerprint=runtime.vector().fingerprint, embedding_model=model_name(),
+                            chunk_count=len(runtime.store()))
+        return index_info(m, verified=True)
+    except ManifestError as e:
+        if official or not allow_unverified:
+            raise
+        print(f"[경고] 미검증 색인으로 scratch 실험을 진행합니다 (로그에 verified=false): {e}", file=sys.stderr)
+        return index_info(None, verified=False, problem=str(e))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="검색 구성 일괄 실행 + 로그")
     p.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
@@ -100,21 +128,32 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, default=None,
                    help="기본: data/questions.json이면 results/retrieval_results.jsonl, 아니면 results/scratch/")
     p.add_argument("--strict", action="store_true", help="검색 오류가 하나라도 있으면 종료 코드 1 (자동 검증용)")
+    p.add_argument("--allow-unverified-index", action="store_true",
+                   help="개발용: scratch 로그에 한해 manifest 검증 실패를 경고로 낮춤 (공식 로그에서는 거부)")
     args = p.parse_args(argv)
     out = args.out or default_out(args.questions)
+    official = is_official(out)
+    if official and args.allow_unverified_index:
+        print("[실패] --allow-unverified-index는 공식 로그(results/retrieval_results.jsonl)에 쓸 수 없습니다", file=sys.stderr)
+        return 1
     logging.basicConfig(level=logging.WARNING)
     try:
         from src.retrieval import runtime
         from src.retrieval.base import retrieve
 
         questions = load_questions(args.questions)
-        runtime.warmup()
+        runtime.warmup()  # 생성 잠금·색인 일관성 확인 (실패 시 RetrievalError)
+        index = verified_index(runtime, official=official, allow_unverified=args.allow_unverified_index)
         summaries = run(questions, args.methods, lambda q, m: retrieve(q, method=m), runtime.store(), out,
-                        runtime.bm25().fingerprint, index_manifest())
+                        runtime.bm25().fingerprint, index)
+    except ManifestError as e:
+        where = "공식 로그" if official else "scratch (개발 중이면 --allow-unverified-index로 실행 가능)"
+        print(f"[실패] 색인 검증 실패로 시작하지 않음 — {where}: {e}", file=sys.stderr)
+        return 1
     except (RetrievalError, ValueError, OSError) as e:
         print(f"[실패] {e}", file=sys.stderr)
         return 1
-    print(f"→ {out} (질문 {len(questions)}개 × 구성 {len(args.methods)}개)")
+    print(f"→ {out} (질문 {len(questions)}개 × 구성 {len(args.methods)}개, 색인 검증 {'OK' if index['verified'] else '안 됨'})")
     for s in summaries:
         hit = f"{s['hit5']}/{s['scored']}" if s["scored"] else "정답 쪽 없음"
         print(f"  {s['run_id']}: Hit@5 {hit} · MRR@20 {s['mrr20']} · 검색 오류 {s['errors']}{s['error_ids'] or ''} · "
