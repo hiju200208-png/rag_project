@@ -86,9 +86,12 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
         lists = [_search_one(query, base, g, store, bm25, vector, embed) for g in groups]
         if method == "C_rerank":
+            b_order = _b_final_order(lists)  # 재정렬 전 B의 실제 최종 순서 (k로 자르기 전 전체)
             lists, outcome = rerank_lists(query, filter_models, lists, store, llm_fn)
             usage, rerank_info = outcome.usage, outcome.info()
-            before_rank = {cid: r for cid, (r, _) in outcome.before.items()}
+            # before_rank·로그의 재정렬 전 순위는 모델별 지역 순위가 아니라 B 최종 순위 (k보다 클 수 있음 = B top-k 밖)
+            before_rank = {cid: r for r, (cid, _) in enumerate(b_order, 1)}
+            rerank_info["before"] = {cid: {"rank": r, "score": round(s, 6)} for r, (cid, s) in enumerate(b_order, 1)}
         hits = interleave(lists, k) if len(lists) > 1 else lists[0][:k]
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
@@ -97,6 +100,18 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
     return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
+
+
+def _b_final_order(lists: list[Hits]) -> Hits:
+    """B_hybrid가 돌려줄 순서 그대로 (재정렬 후보 수로 자른 뒤, 비교 질문이면 모델별 번갈아 섞기). k로 자르지 않는다.
+
+    B_hybrid 결과의 앞 k개와 같다 → C의 before_rank가 k 이하면 'B에서 그 순위', k보다 크면 'B top-k 밖'이다.
+    """
+    cut = int(RETRIEVAL["C_rerank"]["candidates"])
+    cut_lists = [h[:cut] for h in lists]
+    if len(cut_lists) > 1:
+        return interleave(cut_lists, sum(len(h) for h in cut_lists))
+    return list(cut_lists[0])
 
 
 def _search_one(query: str, method: str, models: list[str], store: ChunkStore, bm25: BM25Index,

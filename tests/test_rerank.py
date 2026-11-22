@@ -9,10 +9,12 @@ import pytest
 from openai import OpenAI
 
 from src.common import config
+from src.common.schemas import GoldEvidence
 from src.retrieval import rerank
 from src.retrieval.base import search_with
 from src.retrieval.rerank import LlmReply, RerankFailed, build_prompt, openai_llm, order, parse_scores
 from src.retrieval.run_search import DEFAULT_METHODS, run
+from src.retrieval.search_log import make_record
 from tests.test_retrieve import env  # noqa: F401  (모듈 fixture 재사용)
 from tests.test_search_log import QS, read
 
@@ -263,3 +265,85 @@ def test_run_search_logs_rerank_usage_and_before(env, tmp_path):  # noqa: F811
 
 def test_run_search_default_excludes_c():
     assert "C_rerank" not in DEFAULT_METHODS
+
+
+# --- before_rank = B 최종 순위 / gold_rank_before = 재정렬 전 B 결과 기준 (PR #7 리뷰) ---
+CMP = "MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이"
+
+
+def page_of(env, cid):  # noqa: F811
+    c = env["store"].get(cid)
+    return GoldEvidence(document_id=c.document_id, pdf_page=c.pdf_page)
+
+
+def B_k(env, q, k):  # noqa: F811
+    return search_with(q, method="B_hybrid", k=k, models=None, **env)
+
+
+def test_comparison_before_rank_is_b_final_rank(env):  # noqa: F811
+    """비교 질문: before_rank는 모델별 목록 안의 지역 순위가 아니라 B가 실제로 돌려준 최종 순위."""
+    b = ids(B_k(env, CMP, 20))
+    out = C(env, CMP, FakeLlm({b[-1]: 10}))
+    assert out.result.filter_models == ["MFC-L2805DW", "MFC-L2885DW"]
+    for c in out.result.candidates:
+        assert c.before_rank == b.index(c.chunk_id) + 1
+    # 모델별 목록을 번갈아 섞으므로 지역 순위로는 2번째 모델의 1위도 1이 된다 → 최종 순위로는 1과 2가 각각 하나씩
+    assert sorted(c.before_rank for c in out.result.candidates)[:2] == [1, 2]
+    assert out.rerank["before"][b[0]]["rank"] == 1 and out.rerank["before"][b[1]]["rank"] == 2
+
+
+def test_single_model_before_rank_is_b_final_rank(env):  # noqa: F811
+    q = "MFC-L2805DW 팩스 사양"
+    b = ids(B_k(env, q, 20))
+    out = C(env, q, FakeLlm({b[-1]: 10}))
+    assert [c.before_rank for c in out.result.candidates] == [b.index(c) + 1 for c in ids(out)]
+
+
+@pytest.mark.parametrize("q", ["DCP-T830DW 용지 걸림", CMP])
+def test_top_k_truncation(env, q):  # noqa: F811
+    """k로 자를 때: C top-k에 B top-k 밖 후보가 올라오면 before_rank > k, B top-k와 같은 집합일 필요 없음."""
+    k = 3
+    b_full = ids(B_k(env, q, 20))
+    b_top = ids(B_k(env, q, k))
+    assert b_top == b_full[:k]  # B 결과 앞 k개 = B 최종 순서 앞 k개
+    target = b_full[-1]
+    assert b_full.index(target) + 1 > k
+    out = search_with(q, method="C_rerank", k=k, models=None, llm_fn=FakeLlm({target: 10}), **env)
+    assert len(out.result.candidates) == k
+    # 단일 질문은 1위, 비교 질문은 모델별로 번갈아 섞으므로 그 모델 차례(1~2위)에 올라온다
+    hit = next(c for c in out.result.candidates if c.chunk_id == target)
+    assert hit.rank <= len(out.result.filter_models or [None])
+    assert hit.before_rank == b_full.index(target) + 1 > k
+    for c in out.result.candidates:
+        assert c.before_rank == b_full.index(c.chunk_id) + 1
+    assert len(out.rerank["before"]) == len(b_full)  # 재정렬 전 B 전체 순서 기록
+
+
+def test_gold_rank_before_uses_b_result_not_reversed_c(env):  # noqa: F811
+    """gold_rank_before = 재정렬 전 B 결과(같은 k개)에서의 정답 순위.
+    C가 B top-k 밖 후보를 끌어올려 B 1위를 top-k 밖으로 밀어내도, B 기준 순위(1)가 남아야 한다."""
+    q, k = "DCP-T830DW 용지 걸림", 3
+    b_full = ids(B_k(env, q, 20))
+    target, b_first = b_full[-1], b_full[0]
+    llm = FakeLlm({target: 10, **{cid: 0 for cid in b_full[:-1]}})
+    out = search_with(q, method="C_rerank", k=k, models=None, llm_fn=llm, **env)
+
+    def rec(gold):
+        return make_record(run_id="r", query=q, method="C_rerank", result=out.result, store=env["store"],
+                           gold=[gold], answerable=True, rerank=out.rerank, llm_usage=out.llm_usage.as_dict())
+
+    r1 = rec(page_of(env, b_first))  # B 1위 쪽
+    assert r1["gold_rank_before"] == 1
+    r2 = rec(page_of(env, target))  # B top-k 밖이었다가 C 1위
+    assert r2["gold_rank"] == 1 and r2["gold_rank_before"] is None
+    assert "before" not in r2["rerank"]  # 전체 B 순서는 로그 줄에 넣지 않음 (후보별 before_rank·before_score로 충분)
+
+
+def test_gold_rank_before_on_fallback_equals_gold_rank(env):  # noqa: F811
+    """재정렬 실패면 B 순서 그대로이므로 두 값이 같다."""
+    q = "DCP-T830DW 용지 걸림"
+    out = C(env, q, FakeLlm(fail=RerankFailed("timeout")))
+    gold = page_of(env, ids(out)[2])
+    r = make_record(run_id="r", query=q, method="C_rerank", result=out.result, store=env["store"], gold=[gold],
+                    answerable=True, rerank=out.rerank)
+    assert r["gold_rank"] == r["gold_rank_before"]

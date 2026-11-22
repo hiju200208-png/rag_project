@@ -162,9 +162,14 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
         r = gold_rank(ranked, gold)
         rec.update(answerable=answerable, gold_evidence=[g.model_dump() for g in gold], gold_rank=r,
                    hit5=None if not gold else bool(r and r <= 5))
-        if rerank is not None and gold:  # C: 재정렬 전(B 순서)에서의 정답 순위 → 재정렬 효과를 문항별로 비교
-            by_before = sorted(rec.get("candidates", []), key=lambda c: (c["before_rank"] is None, c["before_rank"] or 0))
-            rec["gold_rank_before"] = gold_rank([(c.get("document_id"), c.get("pdf_page")) for c in by_before], gold)
+        if rerank is not None and gold and store is not None:
+            # C: 재정렬 전 B 검색 결과(같은 k개)에서의 정답 순위. C 결과를 거꾸로 정렬해 추정하지 않고,
+            # 재정렬 전에 기록한 B 최종 순서를 그대로 쓴다 → C top-k 밖으로 밀려난 B 후보도 반영된다.
+            n = len(rec.get("candidates", []))
+            b_ids = [cid for cid, _ in sorted(before.items(), key=lambda kv: kv[1]["rank"])][:n]
+            b_ranked = [(store.get(cid).document_id, store.get(cid).pdf_page) if cid in store else (None, None)
+                        for cid in b_ids]
+            rec["gold_rank_before"] = gold_rank(b_ranked, gold)
     return rec
 
 
