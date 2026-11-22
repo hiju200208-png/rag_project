@@ -18,10 +18,11 @@ python -m pytest -q                 # 청크 회귀 테스트 (chunks.jsonl이 �
 | 항목 | 결정 | 근거 |
 |---|---|---|
 | 문서 ID | `MAN-INKJET-CVT830`, `MAN-LASER-CVL2508` | 운영 공지 |
-| 해시·쪽수·버전 | `data/metadata.json` (둘 다 `KOR 버전 0`, 466 / 633쪽) | 2026-11-20 공식 URL 재다운로드, 레이저는 공지 해시와 일치 |
+| 해시·쪽수·버전 | `data/metadata.json` (둘 다 `KOR 버전 0`, 466 / 633쪽) | 2026-11-20 공식 URL 재다운로드. 두 파일 모두 Portal 공지(529번) SHA-256과 일치 |
 | 쪽 번호 | `pdf_page` = PDF 파일 첫 장부터 1로 센 번호 (채점 기준). 인쇄 쪽은 `printed_page`로 보조 | 기획안 7장, Runner 형식 |
 | 범위 밖 모델 | 잉크젯 4종, 레이저 7종 → `metadata.json`의 `out_of_scope_models`. 이 모델에만 해당하는 내용은 청크로 만들지 않음 | PDF 표지(1~2쪽) 추출 |
 | 청크 형식 | `src/common/schemas.py`의 `Chunk` (①). `chunk_type`: `text` / `procedure` / `table_row` | 팀 작업공간 6쪽 |
+| chunk_id | `문서ID#p시작쪽#그 쪽 안 순번` (예: `MAN-LASER-CVL2508#p622#02`). 한 쪽의 규칙이 바뀌어도 다른 쪽 ID는 그대로 | Portal API 규격 v2 `retrieved_chunk_ids` 예시 |
 | 청크 단위 | 쪽 제목·모델군 제목·소제목·쪽이 바뀌면 자름. 단계마다 실제 쪽을 근거로 대기 위해 쪽 단위 분할 유지 | 기획안 7장 "개별 단계에는 실제 쪽" |
 
 ## 문서 구조 규칙 (2026-11-21~22 조사)
@@ -58,30 +59,31 @@ python -m pytest -q                 # 청크 회귀 테스트 (chunks.jsonl이 �
 | 11-22 | 표가 다음 쪽으로 넘어가면 모델 목록이 끊김 (잉크젯 459→460쪽) | 표를 쪽 경계 너머로 이어 읽음 | 수동 급지 슬롯에 DCP-T730DW 포함 |
 | 11-22 | 팩스 사양이 DCP 모델에도 붙음 | "이 기능은 … 사용할 수 있습니다" 문장을 범위로 사용 | 팩스 사양은 MFC 모델만 |
 | 11-22 | "참고"·"경고" 상자 제목(잉크젯 37곳, 레이저 89곳)을 쪽 제목으로 읽어 절 구조가 끊김 | 크기 14.5만 쪽 제목 | 상자는 `[참고]` 표시로 남김 |
+| 11-22 | chunk_id가 문서 전체 일련번호(`laser_0933`)라 규칙이 바뀌면 전부 밀리고, Portal 예시 형식과 다름 | `문서ID#p시작쪽#순번`으로 변경 | 청크 수·내용은 그대로(1,779), 형식 테스트 추가 |
 
 청크 수: 1,432 (11-21) → 1,779 (11-22, 잉크젯 762 · 레이저 1,017).
 
 ## 원문 대조 기록
 
-`tests/test_chunks.py`가 아래 사례를 자동으로 확인한다. chunk_id는 2026-11-22 기준이며 청킹 규칙이 바뀌면 달라진다(테스트는 문장으로 찾음).
+`tests/test_chunks.py`가 아래 사례를 자동으로 확인한다. chunk_id는 2026-11-22 기준이며 그 쪽의 청킹 규칙이 바뀌면 순번이 달라진다(테스트는 문장으로 찾음).
 
 | 문서 | PDF 쪽 | 내용 | 적용 모델 | chunk_id | 확인 |
 |---|---|---|---|---|---|
-| 잉크젯 | 14 | "인쇄할 수 있습니다" 공백 보존 | 5개 공통 | inkjet_0011 | ✅ |
-| 잉크젯 | 320 하단 | 용지함 Paper Jam 조건 | DCP-T830DW, DCP-T835DW | inkjet_0435 | ✅ |
-| 잉크젯 | 321 | 용지 걸림 1단계 | DCP-T830DW, DCP-T835DW | inkjet_0436 | ✅ |
-| 잉크젯 | 337 | 다용도(MP) 용지함 조건 | DCP-T830DW, DCP-T835DW | inkjet_0450 | ✅ |
-| 잉크젯 | 337 | 내부/MP 용지걸림 조건 | MFC-T930DW | inkjet_0451 | ✅ |
-| 잉크젯 | 337 | 1단계 (공통) | DCP-T830DW, DCP-T835DW, MFC-T930DW | inkjet_0452 | ✅ |
-| 잉크젯 | 337 | [중요] 팩스 보존 경고 | MFC-T930DW | inkjet_0453 | ✅ |
-| 잉크젯 | 460 | 팩스 사양 | MFC-T930DW | inkjet_0734 | ✅ |
-| 레이저 | 278 | 제어판 무선 설정 | HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW | laser_0383 | ✅ |
-| 레이저 | 279 상단 | [연결됨] 완료 확인 | 위와 같음 | laser_0384 | ✅ |
-| 레이저 | 279 중간~ | 다른 모델군 절차 | MFC-L2885DW | laser_0385 | ✅ |
-| 레이저 | 622 | 메모리 128 MB | HL-L2464DW | laser_0933 | ✅ |
-| 레이저 | 622 | 메모리 256 MB | DCP-L2605DW, DCP-L2640DW, MFC-L2805DW, MFC-L2885DW | laser_0934 | ✅ |
-| 레이저 | 622 | LCD 2줄 문자 | HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW | laser_0935 | ✅ |
-| 레이저 | 622 | LCD 2.7인치 터치스크린 | MFC-L2885DW | laser_0936 | ✅ |
+| 잉크젯 | 14 | "인쇄할 수 있습니다" 공백 보존 | 5개 공통 | MAN-INKJET-CVT830#p14#03 | ✅ |
+| 잉크젯 | 320 하단 | 용지함 Paper Jam 조건 | DCP-T830DW, DCP-T835DW | MAN-INKJET-CVT830#p320#02 | ✅ |
+| 잉크젯 | 321 | 용지 걸림 1단계 | DCP-T830DW, DCP-T835DW | MAN-INKJET-CVT830#p321#01 | ✅ |
+| 잉크젯 | 337 | 다용도(MP) 용지함 조건 | DCP-T830DW, DCP-T835DW | MAN-INKJET-CVT830#p337#01 | ✅ |
+| 잉크젯 | 337 | 내부/MP 용지걸림 조건 | MFC-T930DW | MAN-INKJET-CVT830#p337#02 | ✅ |
+| 잉크젯 | 337 | 1단계 (공통) | DCP-T830DW, DCP-T835DW, MFC-T930DW | MAN-INKJET-CVT830#p337#03 | ✅ |
+| 잉크젯 | 337 | [중요] 팩스 보존 경고 | MFC-T930DW | MAN-INKJET-CVT830#p337#04 | ✅ |
+| 잉크젯 | 460 | 팩스 사양 | MFC-T930DW | MAN-INKJET-CVT830#p460#05 | ✅ |
+| 레이저 | 278 | 제어판 무선 설정 | HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW | MAN-LASER-CVL2508#p278#01 | ✅ |
+| 레이저 | 279 상단 | [연결됨] 완료 확인 | 위와 같음 | MAN-LASER-CVL2508#p279#01 | ✅ |
+| 레이저 | 279 중간~ | 다른 모델군 절차 | MFC-L2885DW | MAN-LASER-CVL2508#p279#02 | ✅ |
+| 레이저 | 622 | 메모리 128 MB | HL-L2464DW | MAN-LASER-CVL2508#p622#02 | ✅ |
+| 레이저 | 622 | 메모리 256 MB | DCP-L2605DW, DCP-L2640DW, MFC-L2805DW, MFC-L2885DW | MAN-LASER-CVL2508#p622#03 | ✅ |
+| 레이저 | 622 | LCD 2줄 문자 | HL-L2464DW, DCP-L2605DW, DCP-L2640DW, MFC-L2805DW | MAN-LASER-CVL2508#p622#04 | ✅ |
+| 레이저 | 622 | LCD 2.7인치 터치스크린 | MFC-L2885DW | MAN-LASER-CVL2508#p622#05 | ✅ |
 
 ## 남은 한계
 

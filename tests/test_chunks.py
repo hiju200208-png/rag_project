@@ -4,6 +4,7 @@ data/processed/chunks.jsonl이 있어야 돈다. PDF·청크는 저장소에 없
 만드는 법: python -m src.data.parse_pdf && python -m src.data.chunk
 """
 import json
+import re
 
 import pytest
 
@@ -42,6 +43,14 @@ def test_every_chunk_has_valid_models_and_page(chunks):
 def test_chunk_ids_unique(chunks):
     ids = [c["chunk_id"] for c in chunks]
     assert len(ids) == len(set(ids))
+
+
+def test_chunk_id_format_matches_portal_example(chunks):
+    # 포털 API 규격 v2 예시: "MAN-LASER-CVL2508#p622#01" (문서#p시작 쪽#순번)
+    for c in chunks:
+        m = re.fullmatch(r"(MAN-[A-Z]+-[A-Z0-9]+)#p(\d+)#(\d{2,})", c["chunk_id"])
+        assert m, c["chunk_id"]
+        assert m.group(1) == c["document_id"] and int(m.group(2)) == c["pdf_page"], c["chunk_id"]
 
 
 # ---- 한국어 공백 보존 (리뷰 3번)

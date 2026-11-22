@@ -142,7 +142,13 @@ def segments(lines: list[dict]) -> list[tuple[bool, list[dict]]]:
 
 def build(doc_meta: dict) -> list[Chunk]:
     doc_id = doc_meta["document_id"]
-    prefix = "inkjet" if doc_meta["product_line"] == "inkjet" else "laser"
+    per_page: dict[int, int] = {}  # 시작 쪽별 청크 수 → chunk_id 순번
+
+    def chunk_id(document_id: str, pdf_page: int) -> str:
+        """포털 API 규격 예시 형식: MAN-LASER-CVL2508#p622#01 (문서·시작 쪽·그 쪽 안 순번)."""
+        per_page[pdf_page] = per_page.get(pdf_page, 0) + 1
+        return f"{document_id}#p{pdf_page}#{per_page[pdf_page]:02d}"
+
     doc_dir = PROCESSED_DIR / doc_id
     toc = json.loads((doc_dir / "toc.json").read_text(encoding="utf-8"))
     start = first_content_page(toc)
@@ -177,7 +183,7 @@ def build(doc_meta: dict) -> list[Chunk]:
             if len(re.sub(r"[\W\d_]", "", text)) < MIN_LETTERS:  # "c.", "1 1 2 2" 같은 조각은 버린다
                 return
             chunks.append(Chunk(
-                chunk_id=f"{prefix}_{len(chunks) + 1:04d}",
+                chunk_id=chunk_id(doc_id, first["pdf_page"]),
                 document_id=doc_id,
                 applicable_models=chunk_models,
                 source_url=doc_meta["source_url"],
