@@ -34,7 +34,26 @@ for c in context:
  "latency_ms": 41.2}
 ```
 
-진행 상태 (11/22): `retrieve()`(A_vector, B_hybrid)·`get_chunks()` 구현 완료. `C_rerank`는 아직 없음 → `ValueError`.
+진행 상태 (11/22): `retrieve()`(A_vector, B_hybrid, C_rerank)·`retrieve_detailed()`·`get_chunks()` 구현 완료.
+공식 경로 기본값은 **B_hybrid**. C는 DEV 비교 결과를 보고 팀이 합의한 뒤 켠다.
+
+### C_rerank를 쓸 때 (gpt-6-luna 재정렬)
+
+```python
+from src.retrieval.base import retrieve_detailed
+out = retrieve_detailed(question, method="C_rerank")
+out.result            # RetrievalResult — retrieve()와 같음 (candidates.score=재정렬 점수, before_rank=B 순위)
+out.llm_usage         # 검색 중 실제로 쓴 gpt-6-luna 토큰 (SDK 값). as_dict() → model·input/output/total_tokens·calls
+out.rerank            # fallback(실패 이유 또는 None)·latency_ms·prompt_version
+```
+
+| 항목 | 약속 |
+|---|---|
+| usage 합산 | `/agent/invoke`의 `usage.input_tokens`·`output_tokens`에 `out.llm_usage` 값을 **더해야** 한다 (공지: 한 요청의 모든 LLM 호출 토큰 합산, 추정 금지). A·B는 0 |
+| 호출 수 | 질문당 gpt-6-luna 1회 (비교 질문도 1회) |
+| 실패 | 타임아웃(10초, 재시도 없음)·API 오류·응답 해석 실패 → **B 순서 그대로** 돌려주고 `out.rerank["fallback"]`에 이유. 오류로 올리지 않는다. 해석 실패라도 실제로 쓴 토큰은 `llm_usage`에 남는다 |
+| 시간 | 질문 임베딩 최악 ~17초 + 재정렬 최악 10초 → 생성에 30초 이상 남김 |
+| 필터 | 재정렬은 순서만 바꾼다. 모델 필터 밖 청크가 새로 들어오지 않는다 |
 
 색인 준비 (서버 PC):
 

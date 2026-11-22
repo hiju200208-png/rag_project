@@ -124,7 +124,8 @@ def gold_rank(ranked: list[tuple[str, int]], gold: Iterable[GoldEvidence]) -> in
 def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult | None, store: ChunkStore | None,
                 query_id: str | None = None, commit: str | None = None, index_fingerprint: str | None = None,
                 error: Exception | None = None, gold: list[GoldEvidence] | None = None,
-                answerable: bool | None = None, index: dict | None = None) -> dict:
+                answerable: bool | None = None, index: dict | None = None, llm_usage: dict | None = None,
+                rerank: dict | None = None) -> dict:
     rec: dict = {
         "run_id": run_id,
         "logged_at": datetime.now(KST).isoformat(timespec="seconds"),
@@ -139,21 +140,31 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
         "status": "ok" if error is None else "retrieval_error",
         "error": None if error is None else redact(f"{type(error).__name__}: {error}"),
     }
+    before = (rerank or {}).get("before", {})
     if result is not None:
         cands = []
         for c in result.candidates:
             row = {"chunk_id": c.chunk_id, "rank": c.rank, "score": c.score, "before_rank": c.before_rank}
+            if c.chunk_id in before:  # C: 재정렬 전(B) 점수도 남긴다 (계약 변경 없이 로그에만)
+                row["before_score"] = before[c.chunk_id]["score"]
             if store is not None and c.chunk_id in store:
                 ch = store.get(c.chunk_id)
                 row.update(document_id=ch.document_id, pdf_page=ch.pdf_page)
             cands.append(row)
         rec.update(rewritten=result.rewritten, filter_models=result.filter_models, latency_ms=result.latency_ms,
                    candidates=cands)
+    if llm_usage is not None:
+        rec["llm_usage"] = llm_usage  # SDK가 돌려준 실제 토큰 (C만)
+    if rerank is not None:
+        rec["rerank"] = {k: v for k, v in rerank.items() if k != "before"}  # fallback·지연·프롬프트 버전
     if gold is not None:
         ranked = [(c.get("document_id"), c.get("pdf_page")) for c in rec.get("candidates", [])]
         r = gold_rank(ranked, gold)
         rec.update(answerable=answerable, gold_evidence=[g.model_dump() for g in gold], gold_rank=r,
                    hit5=None if not gold else bool(r and r <= 5))
+        if rerank is not None and gold:  # C: 재정렬 전(B 순서)에서의 정답 순위 → 재정렬 효과를 문항별로 비교
+            by_before = sorted(rec.get("candidates", []), key=lambda c: (c["before_rank"] is None, c["before_rank"] or 0))
+            rec["gold_rank_before"] = gold_rank([(c.get("document_id"), c.get("pdf_page")) for c in by_before], gold)
     return rec
 
 

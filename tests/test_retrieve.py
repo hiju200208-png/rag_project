@@ -152,4 +152,4 @@ def test_a_vector_uses_its_own_config(env, monkeypatch):
 
 def test_unknown_method_rejected(env):
     with pytest.raises(ValueError):
-        run(env, "용지", method="C_rerank")
+        run(env, "용지", method="D_unknown")

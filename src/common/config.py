@@ -69,7 +69,12 @@ RETRIEVAL = {
     # - rrf_k 60 → 20: 상위 순위 차이를 더 크게 반영
     "B_hybrid": {"vector_k": 20, "bm25_k": 20, "rrf_k": 20, "top_k": 20, "vector_strip_model_codes": True,
                  "bm25_family_token": True},
-    "C_rerank": {"base": "B_hybrid", "reranker": "BAAI/bge-reranker-v2-m3", "candidates": 20, "top_k": 5},
+    # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
+    # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
+    # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.
+    "C_rerank": {"base": "B_hybrid", "reranker": "llm", "llm_model": "gpt-6-luna", "candidates": 20,
+                 "max_chars_per_candidate": 300, "timeout_s": 10.0, "max_retries": 0,
+                 "prompt_version": "rerank_v1", "temperature": 0},
 }
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 

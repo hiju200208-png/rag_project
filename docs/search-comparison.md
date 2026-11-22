@@ -8,6 +8,7 @@ A Vector / B Hybrid / C Re-ranking 비교표, 탈락 단계 분석.
 uv run python -m src.retrieval.run_search                          # data/questions.json × A·B → results/retrieval_results.jsonl (공식 로그)
 uv run python -m src.retrieval.run_search --questions <다른 파일>   # → results/scratch/retrieval_results.jsonl (커밋 안 됨)
 uv run python -m src.retrieval.run_search --methods B_hybrid --strict   # 검색 오류가 있으면 종료 코드 1
+uv run python -m src.retrieval.run_search --methods B_hybrid C_rerank   # C는 직접 지정할 때만 (질문당 gpt-6-luna 1회)
 ```
 
 - 한 줄 = 한 질문 × 한 구성. run_id(`YYYYMMDD-HHMMSSKST_<구성>_search_<16진 12자리 난수>`, 실행마다 고유)·커밋·색인 manifest·

@@ -1,13 +1,15 @@
 """검색 공통 입구. A/B/C 모두 schemas.RetrievalResult(②)를 돌려준다.
 
-생성 담당이 쓰는 함수는 두 개다 (docs/retrieval-interface.md):
+생성 담당이 쓰는 함수 (docs/retrieval-interface.md):
     retrieve(query, method="B_hybrid", k=20, models=None) → RetrievalResult
+    retrieve_detailed(...) → SearchOutcome(result, llm_usage, rerank)   C처럼 LLM을 부르는 구성의 실제 토큰 포함
     get_chunks(chunk_ids) → list[Chunk]   본문·문서 ID·PDF 쪽·적용 모델
 """
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -17,10 +19,20 @@ from src.common.schemas import Candidate, Chunk, RetrievalResult
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
+from src.retrieval.rerank import LlmFn, LlmUsage, rerank_lists
 from src.retrieval.tokenizer import family_tokens, strip_model_codes
 from src.retrieval.vector import VectorIndex
 
-METHODS = ("A_vector", "B_hybrid")
+METHODS = ("A_vector", "B_hybrid", "C_rerank")
+
+
+@dataclass
+class SearchOutcome:
+    """검색 결과 + 이 검색에서 쓴 생성형 LLM 토큰(C만, A·B는 0) + 재정렬 기록(C만)."""
+
+    result: RetrievalResult
+    llm_usage: LlmUsage = field(default_factory=LlmUsage)
+    rerank: dict | None = None  # fallback 이유·지연·재정렬 전 순위/점수
 
 
 def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
@@ -31,21 +43,37 @@ def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
     - models=None이면 질문에서 지정 10개 모델 코드를 찾아 그 모델에 적용되는 청크 안에서만 찾는다.
       모델이 없으면 필터 없이 두 설명서 전체. 모델이 2개 이상이면 모델별 후보를 번갈아 섞는다.
     - 색인 없음·임베딩 실패는 RetrievalError. 후보 0개는 오류가 아니라 빈 candidates.
+    - method="C_rerank"는 gpt-6-luna를 부른다. 토큰을 usage에 합산하려면 retrieve_detailed()를 쓴다.
     """
+    return retrieve_detailed(query, method=method, k=k, models=models).result
+
+
+def retrieve_detailed(query: str, method: str = "B_hybrid", k: int = 20, models: list[str] | None = None,
+                      llm_fn: LlmFn | None = None) -> SearchOutcome:
     from src.retrieval import runtime
 
-    return retrieve_with(query, method=method, k=k, models=models,
-                         store=runtime.store(), bm25=runtime.bm25(), vector=runtime.vector())
+    return search_with(query, method=method, k=k, models=models, store=runtime.store(), bm25=runtime.bm25(),
+                       vector=runtime.vector(), llm_fn=llm_fn)
 
 
 def retrieve_with(query: str, *, method: str, k: int, models: list[str] | None,
-                  store: ChunkStore, bm25: BM25Index, vector: VectorIndex) -> RetrievalResult:
+                  store: ChunkStore, bm25: BM25Index, vector: VectorIndex,
+                  llm_fn: LlmFn | None = None) -> RetrievalResult:
     """retrieve()의 본체. 테스트에서 가짜 색인을 넣을 수 있게 분리."""
+    return search_with(query, method=method, k=k, models=models, store=store, bm25=bm25, vector=vector,
+                       llm_fn=llm_fn).result
+
+
+def search_with(query: str, *, method: str, k: int, models: list[str] | None,
+                store: ChunkStore, bm25: BM25Index, vector: VectorIndex,
+                llm_fn: LlmFn | None = None) -> SearchOutcome:
     if method not in METHODS:
         raise ValueError(f"아직 없는 검색 구성: {method} (가능: {METHODS})")
     t0 = time.perf_counter()
     filter_models = extract(query) if models is None else list(models)
     hits: Hits = []
+    before_rank: dict[str, int] = {}
+    usage, rerank_info = LlmUsage(), None
     if query.strip() and k > 0:
         qvecs: dict[str, np.ndarray] = {}  # 같은 질문 글은 임베딩 API를 한 번만 (비교 질문에서 모델별로 재사용)
 
@@ -54,16 +82,21 @@ def retrieve_with(query: str, *, method: str, k: int, models: list[str] | None,
                 qvecs[text] = vector.embed(text)
             return qvecs[text]
 
-        if len(filter_models) >= 2:
-            per_model = [_search_one(query, method, [m], store, bm25, vector, embed) for m in filter_models]
-            hits = interleave(per_model, k)
-        else:
-            hits = _search_one(query, method, filter_models, store, bm25, vector, embed)[:k]
-    return RetrievalResult(
+        base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
+        groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
+        lists = [_search_one(query, base, g, store, bm25, vector, embed) for g in groups]
+        if method == "C_rerank":
+            lists, outcome = rerank_lists(query, filter_models, lists, store, llm_fn)
+            usage, rerank_info = outcome.usage, outcome.info()
+            before_rank = {cid: r for cid, (r, _) in outcome.before.items()}
+        hits = interleave(lists, k) if len(lists) > 1 else lists[0][:k]
+    result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
-        candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6)) for r, (cid, s) in enumerate(hits, 1)],
+        candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))
+                    for r, (cid, s) in enumerate(hits, 1)],
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
+    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
 
 
 def _search_one(query: str, method: str, models: list[str], store: ChunkStore, bm25: BM25Index,

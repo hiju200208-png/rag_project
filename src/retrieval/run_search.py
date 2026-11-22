@@ -34,7 +34,7 @@ from src.common.config import QUESTIONS_PATH
 from src.common.errors import RetrievalError
 from src.common.schemas import Question, RetrievalResult
 from src.retrieval import search_log
-from src.retrieval.base import METHODS
+from src.retrieval.base import METHODS, SearchOutcome
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.search_log import (
     LOG_PATH,
@@ -48,7 +48,8 @@ from src.retrieval.search_log import (
     verify_manifest,
 )
 
-RetrieveFn = Callable[[str, str], RetrievalResult]  # (question, method) → 결과
+DEFAULT_METHODS = ("A_vector", "B_hybrid")  # C_rerank는 LLM 비용이 들어 기본 실행에서 뺀다
+RetrieveFn = Callable[[str, str], "RetrievalResult | SearchOutcome"]  # (question, method) → 결과
 
 
 def load_questions(path: Path) -> list[Question]:
@@ -97,15 +98,20 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
         run_id = new_run_id(method)
         records = []
         for q in questions:
-            result, err = None, None
+            result, err, llm_usage, rerank = None, None, None, None
             try:
-                result = retrieve_fn(q.question, method)
+                out_ = retrieve_fn(q.question, method)
+                if isinstance(out_, SearchOutcome):  # C처럼 LLM을 부르는 구성: 실제 토큰·재정렬 기록
+                    result, llm_usage, rerank = out_.result, out_.llm_usage.as_dict(), out_.rerank
+                else:
+                    result = out_
             except RetrievalError as e:
                 err = e
             gold = q.gold_evidence if q.answerable else []
             records.append(make_record(run_id=run_id, query=q.question, method=method, result=result, store=store,
                                        query_id=q.query_id, commit=commit, index_fingerprint=index_fingerprint,
-                                       error=err, gold=gold, answerable=q.answerable, index=index))
+                                       error=err, gold=gold, answerable=q.answerable, index=index,
+                                       llm_usage=llm_usage, rerank=rerank))
         append(records, out)
         ok = [r for r in records if r["status"] == "ok"]
         scored = [r for r in records if r.get("hit5") is not None]
@@ -117,6 +123,9 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             "error_ids": [r["query_id"] for r in records if r["status"] != "ok"],
             "latency_p95_ok_ms": p95([r["latency_ms"] for r in ok if r.get("latency_ms") is not None]),
             "misses": [r["query_id"] for r in scored if not r["hit5"]],
+            # 생성형 LLM 사용량(C만). 재정렬 실패로 B 순서를 그대로 쓴 문항 수도 따로 센다
+            "llm_tokens": sum((r.get("llm_usage") or {}).get("total_tokens", 0) for r in records),
+            "rerank_fallbacks": [r["query_id"] for r in records if (r.get("rerank") or {}).get("fallback")],
         })
     return summaries
 
@@ -140,7 +149,8 @@ def verified_index(runtime, *, official: bool, allow_unverified: bool) -> dict:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="검색 구성 일괄 실행 + 로그")
     p.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
-    p.add_argument("--methods", nargs="+", default=list(METHODS), choices=METHODS)
+    p.add_argument("--methods", nargs="+", default=list(DEFAULT_METHODS), choices=METHODS,
+                   help="기본 A_vector B_hybrid. C_rerank는 gpt-6-luna를 질문마다 1회 호출하므로 직접 지정할 때만 실행")
     p.add_argument("--out", type=Path, default=None,
                    help="기본: data/questions.json이면 results/retrieval_results.jsonl, 아니면 results/scratch/")
     p.add_argument("--strict", action="store_true", help="검색 오류가 하나라도 있으면 종료 코드 1 (자동 검증용)")
@@ -159,12 +169,12 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING)
     try:
         from src.retrieval import runtime
-        from src.retrieval.base import retrieve
+        from src.retrieval.base import retrieve_detailed
 
         questions = load_questions(args.questions)
         runtime.warmup()  # 생성 잠금·색인 일관성 확인 (실패 시 RetrievalError)
         index = verified_index(runtime, official=official, allow_unverified=args.allow_unverified_index)
-        summaries = run(questions, args.methods, lambda q, m: retrieve(q, method=m), runtime.store(), out,
+        summaries = run(questions, args.methods, lambda q, m: retrieve_detailed(q, method=m), runtime.store(), out,
                         runtime.bm25().fingerprint, index)
     except ManifestError as e:
         where = "공식 로그" if official else "scratch (개발 중이면 --allow-unverified-index로 실행 가능)"
@@ -176,8 +186,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"→ {out} (질문 {len(questions)}개 × 구성 {len(args.methods)}개, 색인 검증 {'OK' if index['verified'] else '안 됨'})")
     for s in summaries:
         hit = f"{s['hit5']}/{s['scored']}" if s["scored"] else "정답 쪽 없음"
+        llm = (f" · LLM 토큰 {s['llm_tokens']} · 재정렬 실패(B 순서 사용) {s['rerank_fallbacks'] or '-'}"
+               if s["method"] == "C_rerank" else "")
         print(f"  {s['run_id']}: Hit@5 {hit} · MRR@20 {s['mrr20']} · 검색 오류 {s['errors']}{s['error_ids'] or ''} · "
-              f"성공 검색 P95 {s['latency_p95_ok_ms']}ms · 놓친 문항 {s['misses'] or '-'}")
+              f"성공 검색 P95 {s['latency_p95_ok_ms']}ms · 놓친 문항 {s['misses'] or '-'}{llm}")
     if args.strict and any(s["errors"] for s in summaries):
         print("[실패] --strict: 검색 오류가 있음", file=sys.stderr)
         return 1
