@@ -11,15 +11,18 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import uuid
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
-from src.common.config import RESULTS_DIR, RETRIEVAL
+from src.common.config import BM25, EMBEDDING, INDEX_DIR, RESULTS_DIR, RETRIEVAL
 from src.common.schemas import GoldEvidence, RetrievalResult
 from src.retrieval.corpus import ChunkStore
 
-LOG_PATH = RESULTS_DIR / "retrieval_results.jsonl"
+LOG_PATH = RESULTS_DIR / "retrieval_results.jsonl"  # 공식 로그 (커밋 대상, 공개 DEV 문항만)
+SCRATCH_LOG_PATH = RESULTS_DIR / "scratch" / "retrieval_results.jsonl"  # 개인 실험 (gitignore)
+KST = timezone(timedelta(hours=9), "KST")  # Windows에는 tz 데이터가 없을 수 있어 고정 오프셋 사용
 _SECRET = re.compile(r"(sk-[A-Za-z0-9_\-*]{4,}|Bearer\s+\S+)")
 
 
@@ -36,9 +39,29 @@ def git_commit() -> str | None:
 
 
 def new_run_id(method: str, now: datetime | None = None) -> str:
-    """results/README.md 형식: <YYYYMMDD-HHMM>_<검색구성>_<옵션>. 시각은 실행 PC의 로컬 시각(KST)."""
-    now = now or datetime.now()
-    return f"{now:%Y%m%d-%H%M}_{method}_search"
+    """실행마다 고유한 ID. 형식: <YYYYMMDD-HHMMSS>KST_<검색구성>_search_<6자리 난수>
+
+    results/README.md의 <YYYYMMDD-HHMM>_<검색구성>_<옵션> 앞부분을 지키면서, 같은 초에 반복 실행해도
+    충돌하지 않도록 끝에 난수를 붙인다. 시각은 PC 시간대와 상관없이 KST(UTC+9)로 바꿔 적는다.
+    """
+    now = (now or datetime.now(UTC)).astimezone(KST)
+    return f"{now:%Y%m%d-%H%M%S}KST_{method}_search_{uuid.uuid4().hex[:6]}"
+
+
+def index_manifest(path: Path = INDEX_DIR / "manifest.json") -> dict | None:
+    """build_index가 남긴 manifest (fingerprint·청크 수·임베딩 모델·만든 시각·커밋). 없으면 None."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def search_settings(method: str) -> dict:
+    """결과를 재현하는 데 필요한 검색 설정 전부 (구성 설정 + BM25 + 임베딩)."""
+    def plain(d: dict) -> dict:
+        return {k: (str(v) if isinstance(v, Path) else v) for k, v in d.items() if k != "path"}
+
+    return {"retrieval": plain(RETRIEVAL.get(method, {})), "bm25": plain(BM25), "embedding": plain(EMBEDDING)}
 
 
 def gold_rank(ranked: list[tuple[str, int]], gold: Iterable[GoldEvidence]) -> int | None:
@@ -53,15 +76,18 @@ def gold_rank(ranked: list[tuple[str, int]], gold: Iterable[GoldEvidence]) -> in
 def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult | None, store: ChunkStore | None,
                 query_id: str | None = None, commit: str | None = None, index_fingerprint: str | None = None,
                 error: Exception | None = None, gold: list[GoldEvidence] | None = None,
-                answerable: bool | None = None) -> dict:
+                answerable: bool | None = None, manifest: dict | None = None) -> dict:
     rec: dict = {
         "run_id": run_id,
-        "logged_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "logged_at": datetime.now(KST).isoformat(timespec="seconds"),
         "commit": commit,
         "index_fingerprint": index_fingerprint,
+        # 어떤 색인으로 검색했는지 (build_index manifest). 색인을 만든 커밋·시각·청크 수
+        "index": None if manifest is None else {k: manifest.get(k) for k in
+                                                 ("fingerprint", "chunks", "embedding_model", "built_at", "git_commit")},
         "query_id": query_id,
         "method": method,
-        "config": {k: (str(v) if isinstance(v, Path) else v) for k, v in RETRIEVAL.get(method, {}).items()},
+        "config": search_settings(method),
         "query": query,
         "status": "ok" if error is None else "retrieval_error",
         "error": None if error is None else redact(f"{type(error).__name__}: {error}"),

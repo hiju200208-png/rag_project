@@ -5,11 +5,22 @@ import json
 
 import pytest
 
+from src.common.config import QUESTIONS_PATH
 from src.common.errors import RetrievalError
 from src.common.schemas import GoldEvidence, Question
+from src.retrieval import run_search
 from src.retrieval.base import retrieve_with
-from src.retrieval.run_search import load_questions, p95, run
-from src.retrieval.search_log import gold_rank, make_record, redact
+from src.retrieval.run_search import default_out, load_questions, p95, run
+from src.retrieval.search_log import (
+    LOG_PATH,
+    SCRATCH_LOG_PATH,
+    gold_rank,
+    index_manifest,
+    make_record,
+    new_run_id,
+    redact,
+    search_settings,
+)
 from tests.test_retrieve import env  # noqa: F401  (모듈 fixture 재사용)
 
 I = "MAN-INKJET-CVT830"
@@ -45,7 +56,7 @@ def test_log_has_no_chunk_text_but_has_page(env, tmp_path):  # noqa: F811
     out = tmp_path / "r.jsonl"
     run(QS[:1], ["B_hybrid"], fn(env), env["store"], out, "fp")
     row = read(out)[0]
-    assert row["index_fingerprint"] == "fp" and row["config"]["rrf_k"] == 20
+    assert row["index_fingerprint"] == "fp" and row["config"]["retrieval"]["rrf_k"] == 20
     c = row["candidates"][0]
     assert set(c) == {"chunk_id", "rank", "score", "before_rank", "document_id", "pdf_page"}
     assert "[fixture]" not in out.read_text(encoding="utf-8")  # 본문 문자열이 없어야 함
@@ -106,3 +117,90 @@ def test_questions_extra_keys_ok(tmp_path):
     p.write_text(json.dumps([{"query_id": "X", "question": "q", "type": "spec", "key_facts": ["a"], "note": "n"}]),
                  encoding="utf-8")
     assert load_questions(p)[0].query_id == "X"
+
+
+# --- PR #6 리뷰 반영 ---
+def test_run_id_unique_even_at_same_instant():
+    """P0: 같은 시각(같은 초)에 여러 번 실행해도 run_id가 겹치지 않는다."""
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 11, 22, 13, 15, 0, tzinfo=UTC)
+    ids = {new_run_id("B_hybrid", now) for _ in range(200)}
+    assert len(ids) == 200
+    one = ids.pop()
+    assert one.startswith("20261122-221500KST_B_hybrid_search_")  # UTC 13:15 → KST 22:15
+
+
+def test_run_id_converts_naive_or_other_timezone_to_kst():
+    from datetime import datetime, timedelta, timezone
+
+    la = datetime(2026, 11, 22, 5, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    assert new_run_id("A_vector", la).startswith("20261122-220000KST_A_vector_search_")
+
+
+def test_two_runs_same_minute_are_distinguishable(env, tmp_path):  # noqa: F811
+    out = tmp_path / "r.jsonl"
+    run(QS[:1], ["B_hybrid"], fn(env), env["store"], out)
+    run(QS[:1], ["B_hybrid"], fn(env), env["store"], out)
+    assert len({r["run_id"] for r in read(out)}) == 2
+
+
+def test_record_has_full_settings_and_index_manifest(env, tmp_path):  # noqa: F811
+    """P1-3: 구성 설정 + BM25 + 임베딩 설정 + 색인 manifest를 함께 남긴다."""
+    out = tmp_path / "r.jsonl"
+    manifest = {"fingerprint": "fp", "chunks": 20, "embedding_model": "text-embedding-3-small",
+                "built_at": "2026-11-22T13:02:34+00:00", "git_commit": "abc", "by_document": {"x": 1}}
+    run(QS[:1], ["B_hybrid"], fn(env), env["store"], out, "fp", manifest)
+    row = read(out)[0]
+    assert set(row["config"]) == {"retrieval", "bm25", "embedding"}
+    assert row["config"]["bm25"]["k1"] == 1.5 and "path" not in row["config"]["bm25"]
+    assert row["config"]["embedding"]["model"] == "text-embedding-3-small"
+    assert row["index"] == {k: manifest[k] for k in ("fingerprint", "chunks", "embedding_model", "built_at", "git_commit")}
+    assert row["logged_at"].endswith("+09:00")
+
+
+def test_search_settings_per_method():
+    assert search_settings("A_vector")["retrieval"] == {"top_k": 20, "vector_strip_model_codes": True}
+    assert "rrf_k" in search_settings("B_hybrid")["retrieval"]
+
+
+def test_index_manifest_missing_or_broken(tmp_path):
+    assert index_manifest(tmp_path / "none.json") is None
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+    assert index_manifest(tmp_path / "bad.json") is None
+
+
+def test_default_out_protects_official_log(tmp_path):
+    """P1-4: 공개 DEV 파일만 공식 로그, 다른 질문 파일은 scratch."""
+    assert default_out(QUESTIONS_PATH) == LOG_PATH
+    assert default_out(tmp_path / "my_questions.json") == SCRATCH_LOG_PATH
+    assert "scratch" in SCRATCH_LOG_PATH.parts
+
+
+def test_p95_counts_only_successful_searches(env, tmp_path):  # noqa: F811
+    """P1-6: 실패한 검색은 지연 P95에서 빼고 오류 수로 따로 센다."""
+    def broken(q, m):
+        if "얼마" in q:
+            raise RetrievalError("x")
+        return fn(env)(q, m)
+
+    s = run(QS, ["B_hybrid"], broken, env["store"], tmp_path / "r.jsonl")[0]
+    assert s["errors"] == 1 and s["error_ids"] == ["T2"]
+    assert s["latency_p95_ok_ms"] is not None
+
+
+@pytest.mark.parametrize(("errors", "strict", "code"), [(0, True, 0), (1, False, 0), (1, True, 1)])
+def test_strict_exit_code(monkeypatch, tmp_path, errors, strict, code):
+    """P1-2: 문항별 오류는 기록하고 계속 가되, --strict면 오류가 있을 때 종료 코드 1."""
+    from src.retrieval import runtime
+
+    q = tmp_path / "q.json"
+    q.write_text(json.dumps([{"query_id": "X", "question": "q", "type": "spec"}]), encoding="utf-8")
+    monkeypatch.setattr(runtime, "warmup", lambda: None)
+    monkeypatch.setattr(runtime, "store", lambda: None)
+    monkeypatch.setattr(runtime, "bm25", lambda: type("B", (), {"fingerprint": "fp"})())
+    summary = {"run_id": "r", "method": "B_hybrid", "questions": 1, "scored": 0, "hit5": 0, "mrr20": None,
+               "errors": errors, "error_ids": ["X"] if errors else [], "latency_p95_ok_ms": None, "misses": []}
+    monkeypatch.setattr(run_search, "run", lambda *a, **k: [summary])
+    argv = ["--questions", str(q), "--methods", "B_hybrid", "--out", str(tmp_path / "o.jsonl")]
+    assert run_search.main(argv + (["--strict"] if strict else [])) == code
