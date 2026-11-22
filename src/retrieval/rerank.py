@@ -99,10 +99,14 @@ def _client():
 def openai_llm(prompt: str, client=None) -> LlmReply:
     """gpt-6-luna 1회 호출. 토큰은 SDK usage 그대로 (없으면 0이 아니라 실패로 본다)."""
     client = client or _client()
+    extra = {}
+    if cfg().get("temperature") is not None:  # gpt-6-luna는 기본값만 허용 → 설정이 없으면 보내지 않는다
+        extra["temperature"] = cfg()["temperature"]
+    if cfg().get("max_output_tokens"):
+        extra["max_completion_tokens"] = int(cfg()["max_output_tokens"])
     try:
         resp = client.chat.completions.create(
-            model=llm_model(), temperature=cfg()["temperature"],
-            messages=[{"role": "user", "content": prompt}])
+            model=llm_model(), messages=[{"role": "user", "content": prompt}], **extra)
     except Exception as e:  # 타임아웃·연결·4xx/5xx
         name = type(e).__name__
         raise RerankFailed("timeout" if "Timeout" in name else f"api_error:{name}") from e

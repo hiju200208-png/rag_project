@@ -194,8 +194,33 @@ def test_openai_llm_uses_official_model_and_sdk_tokens():
         return httpx.Response(200, json=chat_body('{"scores": {"1": 3}}'))
 
     r = openai_llm("프롬프트", client=sdk_client(handler))
-    assert seen["model"] == "gpt-6-luna" and seen["temperature"] == 0
+    assert seen["model"] == "gpt-6-luna"
+    assert "temperature" not in seen  # gpt-6-luna는 기본값만 허용 (0을 보내면 400, 11/22 실호출 확인)
+    assert seen["max_completion_tokens"] == 2000
     assert (r.input_tokens, r.output_tokens) == (321, 12)
+
+
+def test_temperature_sent_only_when_configured(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json=chat_body("{}"))
+
+    monkeypatch.setitem(config.RETRIEVAL["C_rerank"], "temperature", 0.2)
+    openai_llm("프롬프트", client=sdk_client(handler))
+    assert seen["temperature"] == 0.2
+
+
+def test_rerank_time_budget():
+    """질문 임베딩 최악 + 재정렬 타임아웃이 60초의 절반 남짓 안에 들어야 생성 시간이 남는다."""
+    from src.retrieval.embedding import client_settings
+
+    t, r = client_settings("query")
+    worst_embed = t * (1 + r) + 1
+    c = config.RETRIEVAL["C_rerank"]
+    assert c["max_retries"] == 0
+    assert worst_embed + c["timeout_s"] <= 35
 
 
 def test_openai_llm_timeout_is_fast_rerank_failure():

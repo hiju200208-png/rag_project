@@ -72,9 +72,12 @@ RETRIEVAL = {
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.
+    # 11/22 실호출 2건: 지연 7~8.5초, 출력 ~800토큰(대부분 추론 토큰, 보이는 JSON은 ~100) →
+    # timeout 15초(최악: 임베딩 17 + 재정렬 15 = 32초, 생성에 28초), 출력 상한 2000(추론이 길어질 때 비용·시간 상한)
     "C_rerank": {"base": "B_hybrid", "reranker": "llm", "llm_model": "gpt-6-luna", "candidates": 20,
-                 "max_chars_per_candidate": 300, "timeout_s": 10.0, "max_retries": 0,
-                 "prompt_version": "rerank_v1", "temperature": 0},
+                 "max_chars_per_candidate": 300, "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
+                 # gpt-6-luna는 temperature 기본값(1)만 허용(0을 보내면 400) → None이면 보내지 않는다 (11/22 실호출 확인)
+                 "prompt_version": "rerank_v1", "temperature": None},
 }
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 
