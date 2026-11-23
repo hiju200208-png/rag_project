@@ -797,3 +797,25 @@ def test_temperature_is_not_sent():
     assert "temperature" not in captured
     assert reply.input_tokens == 3
     assert reply.output_tokens == 2
+
+
+def test_both_models_common_conclusion_grounding():
+    """'두 모델 모두 ~' 공통 결론: 근거가 두 모델 모두에 적용되면 인정, 네트워크 지원은 모델별 직접 근거 없으면 거부 (예외 없이)."""
+    from src.common.schemas import Chunk
+    from src.generation.answer import _claims_are_grounded
+
+    def chunk(cid, text, models):
+        return Chunk(chunk_id=cid, document_id="MAN-LASER-CVL2508", title="t", source_url="u", section="부록 > 사양",
+                     pdf_page=627, printed_page=None, text=text, applicable_models=models, chunk_type="table_row",
+                     version="test", collected_at="2026-11-23")
+
+    speed = chunk("MAN-LASER-CVL2508#p627#09", "인쇄 속도 (DCP-L2640DW, MFC-L2805DW): 분당 최대 34페이지(A4 크기)",
+                  ["DCP-L2640DW", "MFC-L2805DW"])
+    ok = "네, 두 모델 모두 인쇄 속도는 A4 기준 분당 최대 34페이지입니다. [MAN-LASER-CVL2508#p627#09]"
+    assert _claims_are_grounded(ok, ["DCP-L2640DW", "MFC-L2805DW"], [speed])
+    proto = chunk("MAN-LASER-CVL2508#p628#03", "지원되는 프로토콜은 모델에 따라 다릅니다. Ethernet (이더넷) 10Base-T/100Base-TX",
+                  ["HL-L2464DW", "MFC-L2805DW"])
+    bad = "두 모델 모두 유선 LAN을 지원합니다. [MAN-LASER-CVL2508#p628#03]"
+    assert not _claims_are_grounded(bad, ["HL-L2464DW", "MFC-L2805DW"], [proto])
+    one = chunk("MAN-LASER-CVL2508#p622#02", "메모리 용량 › 표준 (HL-L2464DW): 128 MB", ["HL-L2464DW"])
+    assert not _claims_are_grounded("두 모델 모두 128 MB입니다. [MAN-LASER-CVL2508#p622#02]", ["HL-L2464DW", "MFC-L2805DW"], [one])

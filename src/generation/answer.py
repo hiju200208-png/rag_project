@@ -205,7 +205,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 if _is_network_support_claim(plain_claim) and not any(
                     marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS
                 ) and not all(
-                    any(_directly_supports_network_model(c.text, m) for c in cited if m in c.applicable_models)
+                    any(_directly_supports_network_model(c.text, m, plain_claim) for c in cited if m in c.applicable_models)
                     for m in requested_models
                 ):
                     return False
@@ -330,11 +330,14 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
                 if value_match.group("number") != number:
                     continue
                 cited_unit = _normalize_unit(value_match.group("unit"))
-                if unit and cited_unit != unit:
+                # 근거 값에 단위가 없으면(크기 표 "* : 410"처럼 단위를 따로 적은 표) 숫자만 맞추고, 다른 단위가 적혀 있으면 거부
+                if unit and cited_unit and cited_unit != unit:
                     continue
                 cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start(), CITED_CLAUSE_SEPARATORS))
                 label_score = len(answer_tokens & cited_tokens)
-                label_match = not answer_tokens or (label_score > 0 and label_score == best_label_score)
+                # 근거 쪽 숫자 주변에 비교할 항목명이 전혀 없으면(예: 크기 표 "* : 410 ** : 272") 숫자 일치만 본다
+                label_match = (not answer_tokens or best_label_score == 0
+                               or (label_score > 0 and label_score == best_label_score))
                 if label_match:
                     supported = True
                     break
@@ -354,7 +357,8 @@ def _as_float(text: str) -> float | None:
 
 
 DERIVED_VALUE_MARKERS = ("차이", "더 ", "더많", "더 많", "더 적", "더 무겁", "더 가볍", "더 크", "더 작", "더 빠르", "더 느리",
-                         "많습니다", "적습니다", "무겁습니다", "가볍습니다", "빠릅니다", "느립니다", "합계", "합쳐", "총 ")
+                         "많습니다", "적습니다", "무겁습니다", "가볍습니다", "빠릅니다", "느립니다", "큽니다", "작습니다",
+                         "깁니다", "짧습니다", "넓습니다", "좁습니다", "높습니다", "낮습니다", "더 큽", "더 깁", "합계", "합쳐", "총 ")
 
 
 def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], clause: str) -> bool:
@@ -371,7 +375,8 @@ def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], cla
     values = []
     for cited_text in cited_texts:
         for m in NUMBER_RE.finditer(cited_text):
-            if unit and _normalize_unit(m.group("unit")) != unit:
+            cited_unit = _normalize_unit(m.group("unit"))
+            if unit and cited_unit and cited_unit != unit:
                 continue
             v = _as_float(m.group("number"))
             if v is not None and v != 0:
