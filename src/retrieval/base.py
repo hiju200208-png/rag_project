@@ -1,12 +1,86 @@
 """검색 공통 입구. A/B/C 모두 schemas.RetrievalResult(②)를 돌려준다.
 
-retrieve(query, method, k, models) → RetrievalResult
+생성 담당이 쓰는 함수는 두 개다 (docs/retrieval-interface.md):
+    retrieve(query, method="B_hybrid", k=20, models=None) → RetrievalResult
+    get_chunks(chunk_ids) → list[Chunk]   본문·문서 ID·PDF 쪽·적용 모델
 """
 from __future__ import annotations
 
-from src.common.schemas import RetrievalResult
+import time
+from collections.abc import Callable, Iterable
+
+import numpy as np
+
+from src.common.config import RETRIEVAL
+from src.common.model_codes import extract
+from src.common.schemas import Candidate, Chunk, RetrievalResult
+from src.retrieval.bm25 import BM25Index
+from src.retrieval.corpus import ChunkStore
+from src.retrieval.hybrid import Hits, interleave, rrf
+from src.retrieval.tokenizer import family_tokens, strip_model_codes
+from src.retrieval.vector import VectorIndex
+
+METHODS = ("A_vector", "B_hybrid")
 
 
-def retrieve(query: str, method: str = "C_rerank", k: int = 5,
+def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
              models: list[str] | None = None) -> RetrievalResult:
-    raise NotImplementedError("2일차: A vector / B hybrid, 3일차: C rerank")
+    """후보를 순위대로 최대 k개 (기본 20 = Runner retrieved_chunk_ids 한도).
+
+    - 생성에는 앞의 GENERATION["max_context_chunks"]개(5)만 넘긴다.
+    - models=None이면 질문에서 지정 10개 모델 코드를 찾아 그 모델에 적용되는 청크 안에서만 찾는다.
+      모델이 없으면 필터 없이 두 설명서 전체. 모델이 2개 이상이면 모델별 후보를 번갈아 섞는다.
+    - 색인 없음·임베딩 실패는 RetrievalError. 후보 0개는 오류가 아니라 빈 candidates.
+    """
+    from src.retrieval import runtime
+
+    return retrieve_with(query, method=method, k=k, models=models,
+                         store=runtime.store(), bm25=runtime.bm25(), vector=runtime.vector())
+
+
+def retrieve_with(query: str, *, method: str, k: int, models: list[str] | None,
+                  store: ChunkStore, bm25: BM25Index, vector: VectorIndex) -> RetrievalResult:
+    """retrieve()의 본체. 테스트에서 가짜 색인을 넣을 수 있게 분리."""
+    if method not in METHODS:
+        raise ValueError(f"아직 없는 검색 구성: {method} (가능: {METHODS})")
+    t0 = time.perf_counter()
+    filter_models = extract(query) if models is None else list(models)
+    hits: Hits = []
+    if query.strip() and k > 0:
+        qvecs: dict[str, np.ndarray] = {}  # 같은 질문 글은 임베딩 API를 한 번만 (비교 질문에서 모델별로 재사용)
+
+        def embed(text: str) -> np.ndarray:
+            if text not in qvecs:
+                qvecs[text] = vector.embed(text)
+            return qvecs[text]
+
+        if len(filter_models) >= 2:
+            per_model = [_search_one(query, method, [m], store, bm25, vector, embed) for m in filter_models]
+            hits = interleave(per_model, k)
+        else:
+            hits = _search_one(query, method, filter_models, store, bm25, vector, embed)[:k]
+    return RetrievalResult(
+        method=method, query=query, filter_models=filter_models,
+        candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6)) for r, (cid, s) in enumerate(hits, 1)],
+        latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+    )
+
+
+def _search_one(query: str, method: str, models: list[str], store: ChunkStore, bm25: BM25Index,
+                vector: VectorIndex, embed: Callable[[str], np.ndarray]) -> Hits:
+    cfg = RETRIEVAL[method]  # 구성마다 자기 설정만 읽는다 (A/B/C 독립 비교)
+    vq = strip_model_codes(query) if models and cfg["vector_strip_model_codes"] else query
+    if method == "A_vector":
+        return vector.search_vector(embed(vq), k=cfg["top_k"], models=models or None)
+    allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
+    extra = family_tokens(models) if cfg["bm25_family_token"] else []
+    lexical = bm25.search(query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
+    semantic = vector.search_vector(embed(vq), k=cfg["vector_k"], models=models or None)
+    return rrf([lexical, semantic], rrf_k=cfg["rrf_k"])
+
+
+def get_chunks(chunk_ids: Iterable[str]) -> list[Chunk]:
+    """chunk_id 순서 그대로 청크를 돌려준다. 없는 ID면 RetrievalError (색인·청크 불일치)."""
+    from src.retrieval import runtime
+
+    return runtime.store().get_many(chunk_ids)
