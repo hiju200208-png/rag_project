@@ -67,7 +67,7 @@ uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-fre
 3. 리전 자리가 없다고 나오면("Out of capacity") 시간을 두고 다시 시도하거나 다른 가용 도메인(AD)을 고른다.
 4. 만든 뒤 VCN의 **Security List 인바운드 규칙에 22번만 남아 있는지** 확인한다. 8000 등 다른 포트는 열지 않는다.
 
-### 2-2. 접속과 기본 설치 (노트북 → VM)
+### 2-2. 접속 (노트북 → VM)
 
 ```powershell
 ssh -i C:\Users\<나>\.ssh\oracle_rag.key ubuntu@<VM 공인 IP>
@@ -76,10 +76,7 @@ ssh -i C:\Users\<나>\.ssh\oracle_rag.key ubuntu@<VM 공인 IP>
 이후는 VM 안(bash)에서 실행한다.
 
 ```bash
-sudo timedatectl set-timezone Asia/Seoul          # 로그 시간을 제출 시간(KST)과 맞춘다
 sudo apt update && sudo apt install -y git
-curl -LsSf https://astral.sh/uv/install.sh | sh   # uv (Python 3.13은 uv sync가 알아서 받는다)
-source ~/.bashrc
 ```
 
 ### 2-3. 저장소 받기 (비공개 저장소 → 읽기 전용 Deploy key)
@@ -102,84 +99,62 @@ Host github.com
 EOF
 git clone git@github.com:hiju200208-png/rag_project.git ~/rag_project
 cd ~/rag_project
-uv sync
-cp .env.example .env && chmod 600 .env && nano .env   # OPENAI_API_KEY=... 입력 (커밋 금지)
+```
+
+### 2-4. 설치 스크립트 (`deploy/setup_vm.sh`)
+
+시간대(KST), uv, ngrok 설치, `uv sync --frozen`, `.env` 권한 600, systemd 서비스 설치를 한 번에 한다. 여러 번 실행해도 된다.
+`deploy/`는 이 PR이 main에 머지된 뒤에 생긴다. 머지 전에는 `git checkout ops/server-setup` 상태에서 `setup_vm.sh`만 먼저 돌릴 수 있다. `deploy.sh`는 main을 배포하므로 머지 후에 쓴다.
+
+```bash
+bash deploy/setup_vm.sh https://<우리 고정 주소>.ngrok-free.app
+```
+
+비밀값은 스크립트가 넣지 않는다. 끝에 `[할 일]`이 나오면 직접 넣고 스크립트를 한 번 더 돌린다.
+
+```bash
+nano .env                              # OPENAI_API_KEY=... (커밋 금지, 권한 600)
+ngrok config add-authtoken <토큰>       # ngrok 대시보드에서. 저장소·Slack·Q&A에 올리지 않는다
 ```
 
 - `uv sync`에서 ARM용 패키지가 없어 실패하면 오류 줄을 팀에 공유한다. kiwipiepy, chromadb, torch 등이 대상이다.
 
-### 2-4. ngrok 설치
-
-```bash
-curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
-echo "deb https://ngrok-agent.s3.amazonaws.com bookworm main" | sudo tee /etc/apt/sources.list.d/ngrok.list
-sudo apt update && sudo apt install -y ngrok
-ngrok config add-authtoken <토큰>       # 토큰은 ngrok 대시보드에서. 저장소·Slack·Q&A에 올리지 않는다
-which ngrok uv                          # 아래 서비스 파일의 경로와 같은지 확인
-```
-
 ### 2-5. 상시 실행 (systemd)
 
-SSH 창을 닫아도, VM이 재부팅돼도 서버와 ngrok이 다시 켜지도록 서비스로 등록한다.
-경로(`/home/ubuntu/...`, `/usr/local/bin/ngrok`)는 2-4절에서 `which`로 본 값으로 맞춘다.
+`setup_vm.sh`가 `deploy/*.service.template`의 사용자·경로·고정 주소를 채워 `/etc/systemd/system/`에 설치한다.
+서비스 파일을 VM에서 직접 고치지 말고, 템플릿을 고쳐 커밋한 뒤 `setup_vm.sh`를 다시 실행한다.
 
-```bash
-sudo tee /etc/systemd/system/rag-agent.service >/dev/null <<'EOF'
-[Unit]
-Description=RAG Team Agent (uvicorn)
-After=network-online.target
-Wants=network-online.target
+| 서비스 | 하는 일 | 부팅 자동 시작 |
+|---|---|---|
+| `rag-agent` | `uv run --frozen uvicorn src.api:app --host 127.0.0.1 --port 8000` | `setup_vm.sh`가 등록 |
+| `rag-ngrok` | `ngrok http 127.0.0.1:8000 --url=<고정 주소>` | **전환할 때 `deploy.sh`가 등록** |
 
-[Service]
-User=ubuntu
-WorkingDirectory=/home/ubuntu/rag_project
-EnvironmentFile=/home/ubuntu/rag_project/.env
-ExecStart=/home/ubuntu/.local/bin/uv run --frozen uvicorn src.api:app --host 127.0.0.1 --port 8000
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo tee /etc/systemd/system/rag-ngrok.service >/dev/null <<'EOF'
-[Unit]
-Description=ngrok tunnel for RAG Team Agent
-After=network-online.target rag-agent.service
-Wants=network-online.target
-
-[Service]
-User=ubuntu
-ExecStart=/usr/local/bin/ngrok http 127.0.0.1:8000 --url=https://<우리 고정 주소>.ngrok-free.app --log=stdout
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl daemon-reload
-sudo systemctl enable rag-agent rag-ngrok    # 재부팅 후 자동 시작 (아직 켜지는 않음, 3절 순서대로 켠다)
-```
-
+- `rag-ngrok`의 자동 시작을 처음부터 켜지 않는 이유: 노트북이 같은 고정 주소로 서비스하는 동안 VM이 재부팅되면 VM이 주소를 가져가 노트북 연결이 끊긴다.
 - uvicorn을 `127.0.0.1`에만 묶어서, ngrok을 거치지 않고는 밖에서 접근할 수 없게 한다.
 - `.env`를 `EnvironmentFile`로 읽어서 `OPENAI_API_KEY`가 프로세스 환경변수로만 들어간다.
 - 로그를 볼 때는 `journalctl -u rag-agent -f`, `journalctl -u rag-ngrok -f`. **로그에 키나 요청 헤더가 찍히지 않는지** 한 번 확인한다. 공지상 키는 로그에도 넣으면 안 된다.
 
+### 2-6. 노트북 → VM 전환 (한 번만)
+
+노트북이 고정 주소로 서비스하는 동안에도 VM을 미리 준비할 수 있다. 주소를 넘기는 순간만 짧게 끊긴다.
+
+1. **미리 준비 (노트북 서비스 유지):** VM에서 `bash deploy/deploy.sh --no-ngrok`. ngrok은 건드리지 않고 VM 안의 `/health`까지만 확인한다.
+2. **전환 시점:** 그날 마지막 제출 결과가 FINALIZED된 뒤, 다음 제출 전. 평가 중에는 전환하지 않는다.
+3. 노트북에서 ngrok 창을 끈다 (`Ctrl+C`). 노트북 uvicorn도 끈다.
+4. VM에서 `bash deploy/deploy.sh`. `rag-ngrok`이 켜지고 부팅 자동 시작도 등록된다.
+5. 노트북(KANT_16F)에서 `check_endpoint`를 PASS시키고 포털 **[사전 테스트]**를 다시 돌린다. 주소는 같으므로 Endpoint는 바꾸지 않는다.
+6. VM에서 `sudo reboot` → 1~2분 뒤 다시 `check_endpoint`. 두 서비스가 저절로 켜지는지 확인한다.
+7. 이후 노트북에서는 같은 고정 주소로 ngrok을 띄우지 않는다 (3절 예비 상황 제외).
+
 ## 3. 배포하고 제출할 때마다
 
-**순서: 노트북에서 main 머지 → VM에서 서버 중지 → 준비(build_index → --check OK) → 서버 시작 → 노트북에서 검증 → 제출.**
-서버가 켜진 채로 `build_index`를 돌리지 않는다. 색인을 다시 쓰는 중에 요청이 들어오면 실패한다.
+**순서: 노트북에서 main 머지 → VM에서 `deploy.sh` → 노트북에서 검증 → 제출.**
+`deploy.sh`가 서버 중지 → `git pull --ff-only` → `uv sync --frozen` → `prepare_server --download` → 서버 시작 → 로컬 `/health` → ngrok 시작을 차례로 한다.
+`prepare_server`가 실패하면 서버를 켜지 않고 멈춘다. 서버가 켜진 채로 `build_index`를 돌리지 않기 위해서다(색인을 다시 쓰는 중에 요청이 들어오면 실패).
 
 ```bash
 # VM (ssh 접속 후)
-cd ~/rag_project
-sudo systemctl stop rag-agent                          # ngrok은 켜 둬도 된다 (서버가 없으면 502를 돌려줄 뿐)
-git checkout main && git pull
-uv sync --frozen
-uv run python -m src.ops.prepare_server --download     # PDF 확인 → 쪽 추출 → 청크 → build_index → --check → 커밋 확인
-sudo systemctl start rag-agent rag-ngrok
-systemctl status rag-agent rag-ngrok --no-pager        # 둘 다 active (running)
+cd ~/rag_project && bash deploy/deploy.sh
 ```
 
 ```powershell
@@ -202,7 +177,7 @@ uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-fre
 VM 장애로 그날 제출을 놓칠 것 같을 때만 쓴다. **같은 고정 주소를 쓰므로 VM의 ngrok부터 끈다.**
 
 ```bash
-sudo systemctl stop rag-ngrok   # VM (접속할 수 있으면)
+sudo systemctl disable --now rag-ngrok   # VM (접속할 수 있으면). disable까지 해야 VM 재부팅 때 주소를 다시 가져가지 않는다
 ```
 
 ```powershell
@@ -214,7 +189,7 @@ uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-fre
 ```
 
 - 평가 중에는 노트북을 옮기거나 덮거나 와이파이를 바꾸지 않는다. 끊기면 그 문항부터 실패하고, 제출 횟수는 돌려받지 못한다.
-- VM이 복구되면 노트북 ngrok을 끄고 `sudo systemctl start rag-ngrok`으로 되돌린다.
+- VM이 복구되면 노트북 ngrok을 끄고 VM에서 `bash deploy/deploy.sh`로 되돌린다 (ngrok 자동 시작도 다시 등록된다).
 
 ## 4. 문제가 생기면
 

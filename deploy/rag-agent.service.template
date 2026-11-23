@@ -1,0 +1,18 @@
+# setup_vm.sh가 __로 감싼 값을 채워 /etc/systemd/system/rag-agent.service로 설치한다. 직접 고치지 말 것.
+[Unit]
+Description=RAG Team Agent (uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__REPO__
+# OPENAI_API_KEY는 .env(chmod 600)에서 프로세스 환경변수로만 들어간다
+EnvironmentFile=__REPO__/.env
+# 127.0.0.1에만 묶는다: ngrok을 거치지 않고는 밖에서 접근할 수 없다 (포트도 열지 않음)
+ExecStart=__UV__ run --frozen uvicorn src.api:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
