@@ -152,4 +152,109 @@ def test_a_vector_uses_its_own_config(env, monkeypatch):
 
 def test_unknown_method_rejected(env):
     with pytest.raises(ValueError):
-        run(env, "용지", method="C_rerank")
+        run(env, "용지", method="D_unknown")
+
+
+# --- E1: 비교 질문 모델별 BM25 질의에서 다른 비교 모델 코드 제거 (기본 끔) ---
+def test_remove_model_codes_only_listed_and_variants():
+    from src.retrieval.tokenizer import remove_model_codes
+
+    q = "MFC-L2805DW랑 mfc l2885dw 화면 차이"
+    assert remove_model_codes(q, ["MFC-L2885DW"]) == "MFC-L2805DW랑 화면 차이"
+    assert remove_model_codes(q, ["MFC-L2805DW"]) == "랑 mfc l2885dw 화면 차이"
+    assert remove_model_codes(q, []) == q
+    assert remove_model_codes("MFC-L2880DWXL 토너", ["MFC-L2880DW"]) == "MFC-L2880DWXL 토너"  # 긴 코드 일부와 혼동 안 함
+
+
+def _spy_bm25(env, monkeypatch):
+    seen = []
+    orig = env["bm25"].search
+
+    def spy(query, *a, **kw):
+        seen.append(query)
+        return orig(query, *a, **kw)
+
+    monkeypatch.setattr(env["bm25"], "search", spy)
+    return seen
+
+
+CMP_Q = "MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이"
+
+
+def test_e1_off_by_default_keeps_query(env, monkeypatch):
+    from src.common import config
+
+    assert config.RETRIEVAL["B_hybrid"]["comparison_drop_other_codes"] is False
+    seen = _spy_bm25(env, monkeypatch)
+    run(env, CMP_Q)
+    assert seen == [CMP_Q, CMP_Q]  # 모델별 하위 검색 2번 모두 원질문 그대로
+
+
+def test_e1_on_drops_other_model_code_per_group(env, monkeypatch):
+    from src.common import config
+
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
+    seen = _spy_bm25(env, monkeypatch)
+    r = run(env, CMP_Q)
+    assert seen == ["MFC-L2805DW랑 LCD 화면 차이", "랑 MFC-L2885DW LCD 화면 차이"]
+    assert r.filter_models == ["MFC-L2805DW", "MFC-L2885DW"]  # 필터·결과 계약은 그대로
+    for c in r.candidates:
+        assert set(r.filter_models) & set(env["store"].get(c.chunk_id).applicable_models)
+
+
+def test_e1_on_single_model_question_unchanged(env, monkeypatch):
+    from src.common import config
+
+    q = "DCP-T830DW 용지 걸림"
+    off = [c.chunk_id for c in run(env, q).candidates]
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
+    seen = _spy_bm25(env, monkeypatch)
+    on = [c.chunk_id for c in run(env, q).candidates]
+    assert seen == [q] and on == off
+
+
+def test_e1_on_does_not_change_vector_query_or_embed_calls(env, monkeypatch):
+    from src.common import config
+
+    fake = env["vector"]._embed_fn
+    before = fake.calls
+    off_texts = []
+    orig = env["vector"]._embed_fn
+
+    def spy(texts):
+        off_texts.extend(texts)
+        return orig(texts)
+
+    monkeypatch.setattr(env["vector"], "_embed_fn", spy)
+    run(env, CMP_Q)
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
+    run(env, CMP_Q)
+    assert off_texts[0] == off_texts[1] == "랑 LCD 화면 차이"  # Vector 질의는 원래부터 모델 코드를 모두 뺌
+    assert len(off_texts) == 2 and fake.calls == before + 2  # 비교 질문도 실행마다 질문 임베딩 1회 (E1과 무관)
+
+
+def test_e1_on_a_vector_unaffected(env, monkeypatch):
+    from src.common import config
+
+    off = [c.chunk_id for c in run(env, CMP_Q, method="A_vector").candidates]
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
+    on = [c.chunk_id for c in run(env, CMP_Q, method="A_vector").candidates]
+    assert on == off
+
+
+def test_e1_ranks_model_specific_row_over_model_list_note(env, monkeypatch):
+    """두 모델명만 나열한 청크보다 그 모델의 실제 값 행이 BM25에서 앞서는지 (fixture 소규모 확인)."""
+    from src.common import config
+    from src.retrieval.tokenizer import family_tokens
+
+    store, bm25 = env["store"], env["bm25"]
+    q = "MFC-L2805DW랑 MFC-L2885DW 자동 양면 송신"
+    m = "MFC-L2885DW"
+    allowed = store.ids_for_model(m)
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
+    from src.retrieval.base import _group_query
+
+    q_on = _group_query(q, [m], ["MFC-L2805DW", m], "B_hybrid")
+    assert "MFC-L2805DW" not in q_on and m in q_on
+    hits = bm25.search(q_on, k=5, allowed=allowed, extra_tokens=family_tokens([m]))
+    assert hits[0][0] == "MAN-LASER-CVL2508#p625#01"

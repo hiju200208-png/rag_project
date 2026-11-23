@@ -125,7 +125,7 @@ def calls(monkeypatch):
     """run()이 불렸는지와 받은 index 정보를 기록 (실제 검색·API 없음)."""
     seen = []
 
-    def fake_run(questions, methods, retrieve_fn, store, out, fp, index):
+    def fake_run(questions, methods, retrieve_fn, store, out, fp, index, gold_chunks=None):
         seen.append(index)
         search_log.append([{"run_id": "new", "index": index}], out)
         return [{"run_id": "new", "method": m, "questions": 1, "scored": 0, "hit5": 0, "mrr20": None,
