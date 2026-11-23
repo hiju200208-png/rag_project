@@ -35,6 +35,9 @@ NEGATIVE_SUPPORT_MARKERS = (
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
+# 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
+# API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
+GROUNDING_FAILURE_PREFIX = "grounding_failed: "
 GROUNDING_RETRY_INSTRUCTION = """
 
 <검증 실패 답변>
@@ -447,7 +450,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             answer="답변 생성 단계에서 근거 검증에 실패했습니다.",
             retrieved_chunk_ids=ids[:20],
             failed_stage="generation",
-            error=reason,
+            error=GROUNDING_FAILURE_PREFIX + reason,
             metrics=current_metrics(),
         )
 
@@ -509,3 +512,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
+
+
+def is_grounding_failure(result: AgentResult) -> bool:
+    """근거 검증에 실패한 결과인지 (검색·LLM 장애·시간 초과와 구분)."""
+    return result.status == Status.GENERATION_ERROR and (result.error or "").startswith(GROUNDING_FAILURE_PREFIX)

@@ -147,6 +147,7 @@ def test_second_grounding_failure_remains_generation_error(monkeypatch):
     assert result.metrics.retry_count == 1
     assert result.metrics.input_tokens == 40
     assert result.metrics.output_tokens == 14
+    assert module.is_grounding_failure(result)  # API에서 500이 아니라 보류로 바뀐다
 
 
 @pytest.mark.parametrize(
@@ -177,6 +178,7 @@ def test_grounding_retry_failure_keeps_its_error_status(
 
     assert result.status == expected_status
     assert result.failed_stage == failed_stage
+    assert not module.is_grounding_failure(result)  # 교정 호출 자체의 장애는 그대로 오류
     assert result.metrics.retry_count == 1
     assert result.metrics.input_tokens == 20
     assert result.metrics.output_tokens == 7
@@ -202,6 +204,7 @@ def test_grounding_retry_is_skipped_when_time_budget_is_low(monkeypatch):
     assert result.failed_stage == "generation"
     assert result.metrics.retry_count == 0
     assert len(calls) == 1
+    assert module.is_grounding_failure(result)
 
 
 def test_partial_or_unbracketed_chunk_id_is_not_a_valid_citation(monkeypatch):
