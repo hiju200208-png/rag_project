@@ -97,3 +97,39 @@ def test_error_status_becomes_http_error(monkeypatch):
 class SimpleRequest:
     def __init__(self, question):
         self.question = question
+
+
+def test_grounding_failure_becomes_abstention_not_http_error(monkeypatch):
+    """근거 검증 실패는 장애가 아니라 보류: 200, abstained=true, evidence=[], 사용한 토큰은 그대로 보고."""
+    from src.generation import answer as answer_module
+
+    failed = answered().model_copy(update={
+        "status": Status.GENERATION_ERROR,
+        "answer": "답변 생성 단계에서 근거 검증에 실패했습니다.",
+        "failed_stage": "generation",
+        "error": answer_module.GROUNDING_FAILURE_PREFIX + "교정 답변도 근거 검증을 통과하지 못했습니다",
+    })
+    monkeypatch.setattr(answer_module, "answer", lambda question: failed)
+    response = api.invoke(SimpleRequest("질문"))
+    assert response.abstained is True
+    assert response.evidence == []
+    assert "근거를 확인할 수 없습니다" in response.answer
+    assert response.usage.total_tokens == 27
+
+
+def test_llm_generation_error_still_http_500(monkeypatch):
+    from src.generation import answer as answer_module
+
+    monkeypatch.setattr(
+        answer_module,
+        "answer",
+        lambda question: AgentResult(
+            status=Status.GENERATION_ERROR,
+            answer="답변 생성 단계에서 오류가 발생했습니다.",
+            failed_stage="generation",
+            error="APIConnectionError: connection reset",
+        ),
+    )
+    with pytest.raises(HTTPException) as exc:
+        api.invoke(SimpleRequest("질문"))
+    assert exc.value.status_code == 500
