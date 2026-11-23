@@ -22,6 +22,11 @@ def _row(**kw):
     "MFC-L2885DW는 NFC를 지원합니다. DCP-L2640DW는 NFC 적용 모델 목록에 포함돼 있지 않습니다. [c1]",
     "NFC를 지원하는 모델은 MFC-L2885DW입니다. DCP-L2640DW는 해당하지 않습니다.",
     "NFC는 MFC-L2885DW만 지원합니다. [c1]",
+    # 재리뷰 P1: 술어가 모델 앞에 오는 절, "대상이 아닙니다" 부정
+    "NFC를 지원하는 모델은 MFC-L2885DW이고, 지원하지 않는 모델은 DCP-L2640DW입니다.",
+    "MFC-L2885DW는 NFC를 지원하고, DCP-L2640DW는 지원 대상이 아닙니다.",
+    "지원하지 않는 모델은 DCP-L2640DW이며 지원하는 모델은 MFC-L2885DW입니다.",
+    "DCP-L2640DW는 지원 대상이 아니고, MFC-L2885DW는 지원합니다.",
 ])
 def test_model_claims_correct_variants_full_score(answer):
     assert metrics.model_claims_score(answer, NFC) == 1.0
@@ -32,6 +37,8 @@ def test_model_claims_correct_variants_full_score(answer):
     ("- DCP-L2640DW: NFC를 지원합니다.\n- MFC-L2885DW: NFC 목록에 없습니다.", 0.0),
     ("MFC-L2885DW와 DCP-L2640DW 모두 NFC를 지원합니다.", 0.5),  # 둘 다 지원: 미지원 판정 실패
     ("MFC-L2885DW와 DCP-L2640DW를 비교했습니다.", 0.0),  # 모델명만 언급
+    ("NFC를 지원하는 모델은 DCP-L2640DW이고, 지원하지 않는 모델은 MFC-L2885DW입니다.", 0.0),  # 절 단위 뒤바꿈
+    ("MFC-L2885DW, DCP-L2640DW 모두 NFC를 지원합니다.", 0.5),
 ])
 def test_model_claims_wrong_answers_not_full(answer, expected):
     assert metrics.model_claims_score(answer, NFC) == expected
