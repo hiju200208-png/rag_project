@@ -436,7 +436,7 @@ def test_other_model_wired_row_does_not_support_hl_wired_claim(monkeypatch):
 
     result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
 
-    assert result.status == Status.GENERATION_ERROR
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
 
 
 def test_other_model_negative_row_does_not_block_mfc_wired_claim(monkeypatch):
