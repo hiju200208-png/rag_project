@@ -184,6 +184,7 @@ CMP_Q = "MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이"
 def test_e1_off_by_default_keeps_query(env, monkeypatch):
     from src.common import config
 
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 0})  # E1만 본다 (BM25 호출 수)
     assert config.RETRIEVAL["B_hybrid"]["comparison_drop_other_codes"] is False
     seen = _spy_bm25(env, monkeypatch)
     run(env, CMP_Q)
@@ -193,6 +194,7 @@ def test_e1_off_by_default_keeps_query(env, monkeypatch):
 def test_e1_on_drops_other_model_code_per_group(env, monkeypatch):
     from src.common import config
 
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 0})  # E1만 본다 (BM25 호출 수)
     monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
     seen = _spy_bm25(env, monkeypatch)
     r = run(env, CMP_Q)
@@ -205,6 +207,7 @@ def test_e1_on_drops_other_model_code_per_group(env, monkeypatch):
 def test_e1_on_single_model_question_unchanged(env, monkeypatch):
     from src.common import config
 
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 0})  # E1만 본다 (BM25 호출 수)
     q = "DCP-T830DW 용지 걸림"
     off = [c.chunk_id for c in run(env, q).candidates]
     monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "comparison_drop_other_codes", True)
@@ -258,3 +261,52 @@ def test_e1_ranks_model_specific_row_over_model_list_note(env, monkeypatch):
     assert "MFC-L2805DW" not in q_on and m in q_on
     hits = bm25.search(q_on, k=5, allowed=allowed, extra_tokens=family_tokens([m]))
     assert hits[0][0] == "MAN-LASER-CVL2508#p625#01"
+
+
+# --- 사양 절 BM25 목록을 RRF 세 번째 입력으로 (spec_section) ---
+def test_ids_in_section_only_spec_chunks(env):
+    spec = env["store"].ids_in_section("부록 > 사양")
+    assert spec and all(env["store"].get(i).section.startswith("부록 > 사양") for i in spec)
+    assert "MAN-LASER-CVL2508#p278#01" not in spec
+
+
+def _scores(r):
+    return {c.chunk_id: c.score for c in r.candidates}
+
+
+def test_spec_section_off_is_previous_behavior(env, monkeypatch):
+    from src.common import config
+
+    q = "HL-L2464DW 메모리 용량"
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 0})
+    off = _scores(run(env, q))
+    monkeypatch.delitem(config.RETRIEVAL["B_hybrid"], "spec_section")
+    assert _scores(run(env, q)) == off  # 설정이 없을 때와 k=0이 같다
+
+
+def test_spec_section_only_raises_spec_chunks_within_filter(env, monkeypatch):
+    from src.common import config
+
+    q = "HL-L2464DW 메모리 용량"
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 0})
+    off = _scores(run(env, q))
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 3})
+    r = run(env, q)
+    on = _scores(r)
+    spec = env["store"].ids_in_section("부록 > 사양")
+    for cid, s in on.items():
+        assert "HL-L2464DW" in env["store"].get(cid).applicable_models  # 모델 필터 유지
+        if cid in spec:
+            assert s >= off.get(cid, 0.0)  # 사양 행만 점수가 오를 수 있다
+        else:
+            assert s == off[cid]  # 사양 밖 청크 점수는 그대로
+    assert ids(r)[0] == "MAN-LASER-CVL2508#p622#01"
+
+
+def test_spec_section_does_not_change_a_vector(env, monkeypatch):
+    from src.common import config
+
+    q = "HL-L2464DW 메모리 용량"
+    off = ids(run(env, q, method="A_vector"))
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 3})
+    assert ids(run(env, q, method="A_vector")) == off
