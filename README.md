@@ -66,12 +66,16 @@ Copy-Item .env.example .env        # 본인 OPENAI_API_KEY만 입력. 키는 커
 uv run python -m src.data.verify_sources        # [일치]가 문서 수만큼 나와야 함
 ```
 
-**2. 색인** — 저장소에 없으므로 각자 만듭니다. 처음 만들 때 임베딩 API 비용이 듭니다.
+**2. 청크·색인** — 저장소에 없으므로 각자 만듭니다. 순서: 파싱 → 청킹 → 색인. 색인을 처음 만들 때만 임베딩 API 비용이 듭니다.
 
 ```powershell
-uv run python -m src.data.build_index --check   # 이미 있으면 검증만 ([OK] 청크 수 · fingerprint)
-uv run python -m src.data.build_index           # 없거나 FAIL이면 생성
+uv run python -m src.data.parse_pdf             # PDF → data/processed/<문서ID>/pages.jsonl (API 호출 없음)
+uv run python -m src.data.chunk                 # → data/processed/chunks.jsonl (API 호출 없음)
+uv run python -m src.data.build_index           # → index/ (BM25 + Vector, 임베딩 API 호출)
+uv run python -m src.data.build_index --check   # 검증만: [OK] 청크 수 · fingerprint
 ```
+
+`--check`의 청크 수·fingerprint가 팀원과 같으면 같은 색인입니다. 다르면 PDF·커밋부터 맞춰 주세요.
 
 **3. 로컬 API** (터미널 1, 켜 둔 채로)
 
