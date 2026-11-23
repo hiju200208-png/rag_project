@@ -421,6 +421,42 @@ def test_wireless_positive_and_wired_negative_is_not_wired_support(monkeypatch):
     assert result.status == Status.INSUFFICIENT_EVIDENCE
 
 
+def test_other_model_wired_row_does_not_support_hl_wired_claim(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["HL-L2464DW", "MFC-L2805DW"]
+    c.text = "HL-L2464DW: 무선 LAN 지원\nMFC-L2805DW: 유선 LAN 지원"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"HL-L2464DW는 유선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_other_model_negative_row_does_not_block_mfc_wired_claim(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["HL-L2464DW", "MFC-L2805DW"]
+    c.text = "HL-L2464DW: 유선 LAN 미지원\nMFC-L2805DW: 유선 LAN 지원"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("MFC-L2805DW는 유선 LAN을 지원합니까?")
+
+    assert result.status == Status.ANSWERED
+
+
 def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p625#01")
     c.text = "팩스 스캔 너비 최대 208 mm, 인쇄 너비 최대 207.4 mm"

@@ -225,31 +225,30 @@ def _is_network_support_claim(claim: str) -> bool:
 
 def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     """Require a positive model-specific wired/wireless LAN specification."""
-    if CONDITIONAL_NETWORK_MODEL_RE.search(text):
-        return False
-    compact = re.sub(r"\s+", "", text).lower()
-    if model.lower() not in compact:
-        return False
-
     claim_compact = re.sub(r"\s+", "", claim).lower()
     kind = "wired" if "유선lan" in claim_compact else "wireless"
     label = "유선" if kind == "wired" else "무선"
-    negative = re.search(
-        rf"{label}\s*LAN.{{0,40}}(?:지원하지\s*않|지원하지\s*못|지원되지|미지원|불가)",
-        text,
-        re.IGNORECASE,
-    )
-    if negative:
-        return False
-    positive = re.search(
-        rf"{label}\s*LAN.{{0,40}}(?:지원(?!하지|되지)|사용\s*가능|이용\s*가능|적용)",
-        text,
-        re.IGNORECASE,
-    )
-    if positive:
-        return True
     indicators = ("10base", "100base", "ethernet") if kind == "wired" else ("802.11", "wi-fi", "wifi")
-    return any(indicator in compact for indicator in indicators)
+    rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text) if model.lower() in row.lower()]
+    for row in rows:
+        if CONDITIONAL_NETWORK_MODEL_RE.search(row):
+            continue
+        negative = re.search(
+            rf"{label}\s*LAN.{{0,40}}(?:지원하지\s*않|지원하지\s*못|지원되지|미지원|불가)",
+            row,
+            re.IGNORECASE,
+        )
+        if negative:
+            continue
+        positive = re.search(
+            rf"{label}\s*LAN.{{0,40}}(?:지원(?!하지|되지)|사용\s*가능|이용\s*가능|적용)",
+            row,
+            re.IGNORECASE,
+        )
+        compact_row = re.sub(r"\s+", "", row).lower()
+        if positive or any(indicator in compact_row for indicator in indicators):
+            return True
+    return False
 
 
 def _word_tokens(text: str) -> set[str]:
