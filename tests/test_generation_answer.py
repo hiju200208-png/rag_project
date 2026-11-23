@@ -207,6 +207,78 @@ def test_partial_numeric_match_is_rejected(monkeypatch):
     assert result.status == Status.GENERATION_ERROR
 
 
+@pytest.mark.parametrize(
+    ("answer_value", "chunk_value"),
+    [
+        ("10.1kg", "10.1 kg"),
+        ("207.4mm", "207.4 mm"),
+        ("920W", "920 W"),
+        ("280W", "280 W"),
+        ("20mm", "20 mm"),
+    ],
+)
+def test_number_with_attached_unit_matches_spaced_source(monkeypatch, answer_value, chunk_value):
+    c = chunk("MAN-LASER-CVL2508#p623#01")
+    c.text = f"본체 사양 값: {chunk_value}"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"본체 사양 값은 {answer_value}입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+
+
+@pytest.mark.parametrize(("wrong_value", "chunk_value"), [("920W", "470 W"), ("280W", "270 W"), ("20mm", "207.4 mm")])
+def test_wrong_integer_with_attached_unit_is_rejected(monkeypatch, wrong_value, chunk_value):
+    c = chunk("MAN-LASER-CVL2508#p622#01")
+    c.text = f"본체 사양 값: {chunk_value}"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"본체 사양 값은 {wrong_value}입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_korean_attributive_form_matches_source_label(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.text = "환경 사양: 보관 0°C~40°C / ADF 사용 20°C~30°C"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"0~40°C에서 보관할 수 있습니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 보관 온도 범위는 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_model_not_in_list_natural_wording_is_allowed(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]\n"
+        f"HL-L2464DW는 적용 모델 목록에 포함되어 있지 않아 지원하지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.ANSWERED
+
+
 def test_numeric_item_and_value_must_match_within_the_cited_chunk(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p625#07")
     c.text = "팩스 스캔 너비 최대 208 mm / 팩스 인쇄 너비 최대 207.4 mm"

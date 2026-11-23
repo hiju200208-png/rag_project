@@ -18,9 +18,15 @@ from src.common.schemas import AgentResult, Citation, Metrics, Status
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
-NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d[\d,.]*(?![A-Za-z0-9])")
+NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9.])\d+(?:[.,]\d+)*(?![\d.])"
+    r"(?=\s*(?:°\s*[CF]|kg|g|mm|cm|dpi|W|MB|GB|bps|ppm|ipm|초|분|시간|쪽|매|대|개|%|\b))",
+    re.IGNORECASE,
+)
 WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
-NEGATIVE_SUPPORT_MARKERS = ("지원하지", "지원되지", "미지원", "포함되지 않", "없습니다", "불가")
+NEGATIVE_SUPPORT_MARKERS = (
+    "지원하지", "지원되지", "미지원", "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
+)
 LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
     "얼마", "무엇", "최대", "최소", "이하", "이상", "정도", "약", "the",
@@ -171,6 +177,7 @@ def _word_tokens(text: str) -> set[str]:
         token = raw.lower()
         for suffix in (
             "입니다", "합니다", "에서는", "으로는", "에게는", "부터는", "까지는", "이라는",
+            "하는", "하여", "하고", "할", "되는", "되어", "되고", "된", "될",
             "은", "는", "이", "가", "을", "를", "의",
         ):
             if token.endswith(suffix) and len(token) > len(suffix) + 1:
