@@ -20,7 +20,7 @@ INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9.])\d+(?:[.,]\d+)*(?![\d.])"
-    r"(?=\s*(?:°\s*[CF]|kg|g|mm|cm|dpi|W|MB|GB|bps|ppm|ipm|초|분|시간|쪽|매|대|개|%|\b))",
+    r"(?=\s*(?:°\s*[CF]|kg|g|mm|cm|인치|dpi|W|MB|GB|bps|ppm|ipm|초|분|시간|쪽|매|대|개|%|\b))",
     re.IGNORECASE,
 )
 WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
@@ -29,6 +29,18 @@ NEGATIVE_SUPPORT_MARKERS = (
 )
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
+GROUNDING_RETRY_START_DEADLINE_S = 25.0
+GROUNDING_RETRY_INSTRUCTION = """
+
+<검증 실패 답변>
+{invalid_answer}
+</검증 실패 답변>
+
+위 답변은 출처 ID, 모델 적용 범위, 수치·항목 연결 또는 줄별 근거 검증을 통과하지 못했다.
+제공된 근거만 사용하여 답변 전체를 처음부터 한 번 다시 작성하라.
+각 주장 바로 뒤에 정확한 [chunk_id]를 붙이고, 근거가 충분하지 않으면 다른 설명 없이
+INSUFFICIENT_EVIDENCE만 출력하라.
+""".strip()
 LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
     "얼마", "무엇", "최대", "최소", "이하", "이상", "정도", "약", "the",
@@ -338,32 +350,57 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
         )
 
-    metrics = Metrics(
-        latency_ms=round((time.perf_counter() - started) * 1000, 1),
-        input_tokens=rerank_input_tokens + reply.input_tokens,
-        output_tokens=rerank_output_tokens + reply.output_tokens,
-        cache="off",
-    )
-    if reply.text.strip() == INSUFFICIENT_MARKER:
+    input_tokens = rerank_input_tokens + reply.input_tokens
+    output_tokens = rerank_output_tokens + reply.output_tokens
+    retry_count = 0
+
+    def current_metrics() -> Metrics:
+        return Metrics(
+            latency_ms=round((time.perf_counter() - started) * 1000, 1),
+            retry_count=retry_count,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache="off",
+        )
+
+    def insufficient_result() -> AgentResult:
         return AgentResult(
             status=Status.INSUFFICIENT_EVIDENCE,
             requested_models=requested_models,
             answer="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
             retrieved_chunk_ids=ids[:20],
-            metrics=metrics,
+            metrics=current_metrics(),
         )
+
+    if reply.text.strip() == INSUFFICIENT_MARKER:
+        return insufficient_result()
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
     if not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks):
-        return AgentResult(
-            status=Status.GENERATION_ERROR,
-            requested_models=requested_models,
-            retrieved_chunk_ids=ids[:20],
-            answer="답변 생성 단계에서 출처 표기가 누락되었습니다.",
-            failed_stage="generation",
-            error="생성 답변의 출처가 누락됐거나 비교 모델별 근거가 완전하지 않습니다",
-            metrics=metrics,
+        if time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
+            return insufficient_result()
+        retry_count = 1
+        correction_prompt = (
+            f"{prompt}\n\n"
+            + GROUNDING_RETRY_INSTRUCTION.format(invalid_answer=reply.text)
         )
+        try:
+            corrected = _call_llm(correction_prompt)
+        except (GenerationError, TimeoutError):
+            return insufficient_result()
+        input_tokens += corrected.input_tokens
+        output_tokens += corrected.output_tokens
+        if corrected.text.strip() == INSUFFICIENT_MARKER:
+            return insufficient_result()
+        corrected_evidence = _cited_chunks(corrected.text, chunks)
+        if not corrected_evidence or not _claims_are_grounded(
+            corrected.text, requested_models, chunks
+        ):
+            return insufficient_result()
+        reply = corrected
+        evidence_chunks = corrected_evidence
+
+    metrics = current_metrics()
     evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
     applied_models = sorted(evidence_models & set(requested_models)) if requested_models else sorted(evidence_models)
     return AgentResult(
