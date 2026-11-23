@@ -18,14 +18,19 @@ from src.common.schemas import AgentResult, Citation, Metrics, Status
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
+NUMERIC_UNIT_PATTERN = (
+    r"°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
+    r"초|분|시간|쪽|매|대|개|%"
+)
 NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9.])\d+(?:[.,]\d+)*(?![\d.])"
-    r"(?=\s*(?:°\s*[CF]|kg|g|mm|cm|dpi|W|MB|GB|bps|ppm|ipm|초|분|시간|쪽|매|대|개|%|\b))",
+    rf"(?<![A-Za-z0-9.])(?P<number>\d+(?:[.,]\d+)*)(?![\d.])"
+    rf"(?:\s*(?P<unit>{NUMERIC_UNIT_PATTERN})(?![A-Za-z])|(?=\b|[^A-Za-z가-힣]))",
     re.IGNORECASE,
 )
 WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
 NEGATIVE_SUPPORT_MARKERS = (
-    "지원하지", "지원되지", "미지원", "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
+    "지원하지 않", "지원하지 못", "지원되지", "미지원",
+    "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
 )
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
@@ -156,17 +161,18 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
         plain_claim = INLINE_CITATION_RE.sub("", claim)
         if not _numeric_pairs_are_supported(plain_claim, cited):
             return False
-        positive_support_claim = (
-            any(marker in plain_claim for marker in POSITIVE_SUPPORT_MARKERS)
-            and not any(marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS)
-        )
         for model in requested_models:
             if model not in plain_claim:
                 continue
             mentioned.add(model)
+            model_claim = _model_claim_segment(plain_claim, model, requested_models)
+            positive_support_claim = (
+                any(marker in model_claim for marker in POSITIVE_SUPPORT_MARKERS)
+                and not any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            )
             model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
-            if positive_support_claim and model_chunks and all(
-                CONDITIONAL_NETWORK_MODEL_RE.search(chunk.text) for chunk in model_chunks
+            if positive_support_claim and _is_network_support_claim(model_claim) and not any(
+                _directly_supports_network_model(chunk.text, model) for chunk in model_chunks
             ):
                 return False
             if model_chunks:
@@ -178,6 +184,31 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             if not (negative and other_requested_is_supported):
                 return False
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+
+
+def _model_claim_segment(claim: str, model: str, requested_models: list[str]) -> str:
+    """Return the part of a comparison line that belongs to one requested model."""
+    start = claim.find(model)
+    later_models = [
+        claim.find(other, start + len(model))
+        for other in requested_models
+        if other != model and claim.find(other, start + len(model)) >= 0
+    ]
+    end = min(later_models) if later_models else len(claim)
+    return claim[start:end]
+
+
+def _is_network_support_claim(claim: str) -> bool:
+    compact = re.sub(r"\s+", "", claim).lower()
+    return "유선lan" in compact or "무선lan" in compact
+
+
+def _directly_supports_network_model(text: str, model: str) -> bool:
+    """Require an explicit model-specific LAN specification, not a conditional menu sentence."""
+    if CONDITIONAL_NETWORK_MODEL_RE.search(text):
+        return False
+    compact = re.sub(r"\s+", "", text).lower()
+    return model.lower() in compact and "lan" in compact
 
 
 def _word_tokens(text: str) -> set[str]:
@@ -203,6 +234,10 @@ def _normalize_numeric_text(text: str) -> str:
     return re.sub(r"(?<=\d),(?=\d)", "", text)
 
 
+def _normalize_unit(unit: str | None) -> str:
+    return re.sub(r"\s+", "", unit or "").lower()
+
+
 def _clause_at(text: str, position: int) -> str:
     separators = "/|;•\n\r,"
     start = max(text.rfind(sep, 0, position) for sep in separators) + 1
@@ -222,14 +257,19 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
     cited_texts = [_normalize_numeric_text(chunk.text) for chunk in chunks]
     normalized_claim = _normalize_numeric_text(claim)
     for match in NUMBER_RE.finditer(normalized_claim):
-        number = match.group()
+        number = match.group("number")
+        unit = _normalize_unit(match.group("unit"))
         answer_tokens = _word_tokens(_clause_at(normalized_claim, match.start()))
-        exact_number = re.compile(rf"(?<![\d.]){re.escape(number)}(?![\d.])")
         supported = False
         for cited_text in cited_texts:
             numeric_token_sets = _numeric_clause_token_sets(cited_text)
             best_label_score = max((len(answer_tokens & tokens) for tokens in numeric_token_sets), default=0)
-            for value_match in exact_number.finditer(cited_text):
+            for value_match in NUMBER_RE.finditer(cited_text):
+                if value_match.group("number") != number:
+                    continue
+                cited_unit = _normalize_unit(value_match.group("unit"))
+                if unit and cited_unit != unit:
+                    continue
                 cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start()))
                 label_score = len(answer_tokens & cited_tokens)
                 label_match = not answer_tokens or (label_score > 0 and label_score == best_label_score)
