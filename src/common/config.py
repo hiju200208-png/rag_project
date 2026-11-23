@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
 RAW_DIR = DATA_DIR / "raw"
 PROCESSED_DIR = DATA_DIR / "processed"
+CHUNKS_PATH = PROCESSED_DIR / "chunks.jsonl"  # src.data.chunk가 만들고 검색이 읽는다
 METADATA_PATH = DATA_DIR / "metadata.json"
 QUESTIONS_PATH = DATA_DIR / "questions.json"
 INDEX_DIR = ROOT / "index"
@@ -50,13 +51,37 @@ def document_for_model(code: str) -> str | None:
 
 
 # --- 검색 (고나경) ---  A/B/C 비교 시 생성 모델·프롬프트·질문은 고정
-EMBEDDING = {"provider": "openai", "model": "text-embedding-3-small", "batch_size": 64}  # 미정: 버전 고정
+# 질문 임베딩(실시간)은 공식 60초 안에서 생성 LLM 호출 시간을 남겨야 한다.
+# 최악: query_timeout × (1 + query_max_retries) + 재시도 대기(약 1초) ≈ 17초. 색인용(오프라인)은 넉넉하게.
+EMBEDDING = {"provider": "openai", "model": "text-embedding-3-small", "batch_size": 64,
+             "query_timeout_s": 8.0, "query_max_retries": 1,
+             "build_timeout_s": 60.0, "build_max_retries": 3}
 VECTOR_STORE = {"backend": "chroma", "path": INDEX_DIR / "chroma"}  # 미정: 로컬 실행형
-BM25 = {"tokenizer": "kiwi", "path": INDEX_DIR / "bm25.pkl"}  # 모델 코드가 쪼개지지 않게 사용자 사전
+# 모델 코드는 Kiwi에 넣기 전에 정규식으로 떼어 한 토큰으로 보존한다 (src/retrieval/tokenizer.py)
+BM25 = {"tokenizer": "kiwi", "path": INDEX_DIR / "bm25.pkl", "k1": 1.5, "b": 0.75, "use_section": True}
 RETRIEVAL = {
-    "A_vector": {"top_k": 20},
-    "B_hybrid": {"vector_k": 20, "bm25_k": 20, "rrf_k": 60, "top_k": 20},
-    "C_rerank": {"base": "B_hybrid", "reranker": "BAAI/bge-reranker-v2-m3", "candidates": 20, "top_k": 5},
+    "A_vector": {"top_k": 20, "vector_strip_model_codes": True},
+    # 11/22 실청크 자체 점검 17+5문항(공식 DEV 아님)으로 정한 값. 근거: docs/search-comparison.md
+    # - vector_strip_model_codes: 모델 필터를 이미 걸었으므로 임베딩 질문에서는 모델 코드를 뺀다
+    #   (코드가 남으면 '모델명이 적힌 청크' 쪽으로 끌려감)
+    # - bm25_family_token: 질문에 DCP-T830DW가 있으면 BM25 질문에 'dcp'도 넣는다. 설명서가 "DCP 모델은 …"처럼
+    #   모델군 이름으로 쓰는 문장을 찾기 위해 (예: 팩스 미지원 문장 13위 → 1위)
+    # - rrf_k 60 → 20: 상위 순위 차이를 더 크게 반영
+    "B_hybrid": {"vector_k": 20, "bm25_k": 20, "rrf_k": 20, "top_k": 20, "vector_strip_model_codes": True,
+                 "bm25_family_token": True,
+                 # E1 실험 (11/23): 비교 질문의 모델별 BM25 질의에서 다른 비교 모델 코드 제거. 채택 전 기본 끔
+                 "comparison_drop_other_codes": False},
+    # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
+    # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
+    # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.
+    # 11/22 실호출 2건: 지연 7~8.5초, 출력 ~800토큰(대부분 추론 토큰, 보이는 JSON은 ~100) →
+    # timeout 15초(최악: 임베딩 17 + 재정렬 15 = 32초, 생성에 28초), 출력 상한 2000(추론이 길어질 때 비용·시간 상한)
+    "C_rerank": {"base": "B_hybrid", "reranker": "llm", "llm_model": "gpt-6-luna", "candidates": 20,
+                 # excerpt_mode: head(앞 N자, 기준) | focus(첫 줄 + 질문과 겹치는 줄, 원문 순서). 11/23 H1 실험 중 — 기본 head 유지
+                 "max_chars_per_candidate": 300, "excerpt_mode": "head",
+                 "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
+                 # gpt-6-luna는 temperature 기본값(1)만 허용(0을 보내면 400) → None이면 보내지 않는다 (11/22 실호출 확인)
+                 "prompt_version": "rerank_v1", "temperature": None},
 }
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 

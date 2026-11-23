@@ -1,0 +1,81 @@
+# 검색 → 생성 인터페이스 (고나경 → 황지나)
+
+`answer()`가 부르는 검색 쪽 함수는 두 개다. 계약 타입은 `src/common/schemas.py` 그대로이며 바꾸지 않았다.
+
+```python
+from src.retrieval.base import retrieve, get_chunks
+from src.common.config import GENERATION
+
+r = retrieve(question)                      # method="B_hybrid", k=20, models=None(질문에서 추출)
+ids = [c.chunk_id for c in r.candidates]    # 순위 순서. Runner retrieved_chunk_ids에 그대로 (최대 20)
+context = get_chunks(ids[: GENERATION["max_context_chunks"]])   # 상위 5개 → 프롬프트
+for c in context:
+    c.text, c.section, c.document_id, c.pdf_page, c.applicable_models, c.title, c.source_url
+```
+
+| 항목 | 약속 |
+|---|---|
+| `retrieve()` 반환 | `RetrievalResult`. `candidates`는 `rank` 1부터, 최대 `k`개 |
+| 모델 필터 | `models=None`이면 `model_codes.extract(question)`. 찾은 모델이 `applicable_models`에 있는 청크만 후보. 모델이 없으면 필터 없음. 범위 밖 모델만 있는 질문도 필터 없이 검색하므로 out_of_scope 판정은 생성 쪽에서 `extract_out_of_scope()`로 |
+| 비교 질문 | 모델 2개 이상이면 모델별 후보를 번갈아 섞어 상위 5개에 각 모델 근거가 들어가게 한다 |
+| `filter_models` | 실제로 적용한 모델 목록 (로그·화면용) |
+| 후보 0개 | 오류 아님. `candidates=[]` → 생성 쪽 근거 부족 판단 |
+| 오류 | 색인·청크 파일 없음/손상, 임베딩 API 실패 → `RetrievalError` (`src/common/errors.py`). 근거 부족으로 바꾸지 않는다 |
+| `pdf_page` | PDF 첫 장부터 1로 센 쪽 = Runner `evidence[].pdf_page`. `printed_page`는 화면 보조 |
+| 서버 시작 | `src.retrieval.runtime.warmup()`을 앱 시작 때 한 번 부르면 색인 검증·로딩과 질문 임베딩 클라이언트 준비를 미리 하고, 색인·키가 없으면 서버가 뜰 때 바로 실패한다 |
+| 시간 예산 | 질문 임베딩은 타임아웃 8초 × 최대 2회 시도(약 17초가 최악). 정상은 0.2초 안팎. 나머지 시간은 생성(gpt-6-luna)에 쓴다. 비교 질문도 임베딩은 1회 |
+
+샘플 (fixture 기준, 실제 값 아님):
+
+```json
+{"query_id": null, "method": "B_hybrid", "query": "DCP-T830DW 용지가 걸렸어요", "rewritten": null,
+ "filter_models": ["DCP-T830DW"],
+ "candidates": [{"chunk_id": "MAN-INKJET-CVT830#p321#01", "rank": 1, "score": 0.0325, "before_rank": null}],
+ "latency_ms": 41.2}
+```
+
+진행 상태 (11/22): `retrieve()`(A_vector, B_hybrid, C_rerank)·`retrieve_detailed()`·`get_chunks()` 구현 완료.
+공식 경로 기본값은 **B_hybrid**. C는 DEV 비교 결과를 보고 팀이 합의한 뒤 켠다.
+
+### C_rerank를 쓸 때 (gpt-6-luna 재정렬)
+
+```python
+from src.retrieval.base import retrieve_detailed
+out = retrieve_detailed(question, method="C_rerank")
+out.result            # RetrievalResult — retrieve()와 같음 (candidates.score=재정렬 점수, before_rank=B 순위)
+out.llm_usage         # 검색 중 실제로 쓴 gpt-6-luna 토큰 (SDK 값). as_dict() → model·input/output/total_tokens·calls
+out.rerank            # fallback(실패 이유 또는 None)·latency_ms·prompt_version
+```
+
+| 항목 | 약속 |
+|---|---|
+| usage 합산 | `/agent/invoke`의 `usage.input_tokens`·`output_tokens`에 `out.llm_usage` 값을 **더해야** 한다 (공지: 한 요청의 모든 LLM 호출 토큰 합산, 추정 금지). A·B는 0 |
+| 호출 수 | 질문당 gpt-6-luna 1회 (비교 질문도 1회) |
+| 실패 | 타임아웃(15초, 재시도 없음)·API 오류·응답 해석 실패 → **B 순서 그대로** 돌려주고 `out.rerank["fallback"]`에 이유. 오류로 올리지 않는다. 해석 실패라도 실제로 쓴 토큰은 `llm_usage`에 남는다 |
+| 시간 | 질문 임베딩 최악 ~17초 + 재정렬 최악 15초(=32초) → 생성에 약 28초 남김. 실측 재정렬 지연 중앙 4.8초·최대 9.6초 |
+| before_rank | 재정렬 전 **B_hybrid 최종 순위** (비교 질문도 모델별 지역 순위가 아니라 번갈아 섞은 최종 순위). k보다 크면 B top-k 밖에 있던 후보 |
+| 필터 | 재정렬은 순서만 바꾼다. 모델 필터 밖 청크가 새로 들어오지 않는다 |
+
+색인 준비 (서버 PC):
+
+```powershell
+uv run python -m src.data.build_index          # chunks.jsonl → index/ (처음 1회 임베딩 약 1센트, 이후 캐시)
+uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽기 전용, API 호출 없음), 실패 시 종료 코드 1
+```
+
+**운영 규칙: Team Agent 서버가 켜져 있는 동안(특히 공식 평가 QUEUED·RUNNING 중) `build_index`를 실행하지 않는다.**
+색인을 다시 만들 때는 서버 종료 → `build_index` → `--check` OK → 서버 시작 순서로 한다.
+
+재색인 안전 장치 (`src/retrieval/indexing.py`):
+
+| 상황 | 결과 |
+|---|---|
+| 임베딩 API 실패 | 저장된 색인·manifest 그대로, 잠금도 안 생김 (임베딩을 저장 전에 모두 끝냄) |
+| 저장 도중 실패 (BM25·Chroma 쓰기, 검증 실패) | `index/manifest.json` 없음 + `index/.build.lock` 남음 → `--check`·서버 `warmup()`·공식 실험 모두 FAIL |
+| 잠금이 이미 있음 | `build_index`가 API를 부르기 전에 멈춤 (종료 코드 1) |
+| 정상 완료 | 검증 통과 후에만 manifest 기록 → 잠금 해제 |
+
+잠금이 남았다면: 실행 중인 `build_index`가 없는지 확인 → 원인(출력 메시지) 확인 → `index/.build.lock` 삭제 → `build_index` 다시 실행.
+이미 켜져 있는 서버가 재색인을 자동으로 막지는 못한다 (서버가 매 요청마다 잠금을 확인하려면 API 쪽 변경이 필요해 합의 후 진행).
+
+질문 하나 검색 지연은 실측 약 150~300ms (질문 임베딩 API 1회 포함). 첫 호출은 색인 로딩이 붙으므로 서버 시작 때 `warmup()`.
