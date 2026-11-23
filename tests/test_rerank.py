@@ -373,8 +373,12 @@ def test_single_model_before_rank_is_b_final_rank(env):  # noqa: F811
 
 
 @pytest.mark.parametrize("q", ["DCP-T830DW 용지 걸림", CMP])
-def test_top_k_truncation(env, q):  # noqa: F811
+def test_top_k_truncation(env, q, monkeypatch):  # noqa: F811
     """k로 자를 때: C top-k에 B top-k 밖 후보가 올라오면 before_rank > k, B top-k와 같은 집합일 필요 없음."""
+    from src.common import config
+
+    # 자르기 로직만 본다: fixture B 순서에 기대는 테스트라 질의 재작성(B 순서를 바꿈)은 끈다
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "query_synonyms", False)
     k = 3
     b_full = ids(B_k(env, q, 20))
     b_top = ids(B_k(env, q, k))
