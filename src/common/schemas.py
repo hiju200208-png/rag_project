@@ -23,7 +23,7 @@ class Chunk(BaseModel):
     text가 들어 있으므로 chunks.jsonl은 data/processed/에 두고 저장소에 올리지 않는다.
     """
 
-    chunk_id: str  # 예: inkjet_0412
+    chunk_id: str  # 예: MAN-INKJET-CVT830#p321#01 (문서#p시작쪽#그 쪽 안 순번)
     document_id: str  # MAN-INKJET-CVT830 | MAN-LASER-CVL2508
     applicable_models: list[str]  # 지정 10개 모델 중 적용되는 것만
     document_type: Literal["pdf", "faq"] = "pdf"
