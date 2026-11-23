@@ -1,8 +1,9 @@
-# 서버 PC 준비와 공식 제출 (Team Agent)
+# 서버 준비와 공식 제출 (Team Agent · 오라클 VM)
 
-공식 평가는 주최측 Runner가 우리가 포털에 등록한 주소로 `GET /health`, `POST /agent/invoke`를 직접 부른다.
+공식 평가에서는 주최측 Runner가 우리가 포털에 등록한 주소로 `GET /health`와 `POST /agent/invoke`를 직접 부른다.
 기준 공지: **"[RAG League] 공식 제출 일정 및 최종 평가·순위 산정 안내" (11/22 19:11, 다른 공지보다 우선)**,
 "[필독] Team Agent API 규격 v2 및 공식 제출 준비 안내" (11/22 개정), "[긴급] Team Agent Endpoint 및 사전 테스트 재확인 안내".
+외부 클라우드 VM 사용은 운영진 답변(Q&A, 11/23)으로 허용됐다. 조건은 [5절](#5-운영진-승인-조건과-대회-후-삭제)에 정리했다.
 
 ## 0. 일정과 점수 (최우선 공지 요약)
 
@@ -19,70 +20,201 @@
 
 이 규칙에서 나오는 운영 원칙
 
-- **하루라도 빠지면 그날 0점** → D에서 1/7이 빠진다(최대 8점). 매일 최소 1회는 반드시 낸다. 주말도 마찬가지라 서버를 켤 PC·장소를 미리 정한다.
-- **우리 팀 원인 실패(서버 꺼짐·시간 초과·형식 오류)도 0점, 횟수 차감**. 화려한 기능보다 끝까지 응답하는 안정성이 먼저다.
-- **11/23은 첫 제출만 반영** → 첫 제출은 DEV 질문·`check_endpoint`·사전 테스트까지 통과한 버전으로 낸다. 두 번째는 실험용.
-- **11/24부터는 그날 최고점** → 1차는 검증된 버전, 2차는 새 시도(재순위화 등)를 내도 손해가 없다.
-- **Final은 정오 마감·접수 순서대로 평가** → 11/29 밤까지 Final 커밋을 정하고 11/30 오전 일찍 낸다.
-- Hit@5·P95·Token·비용은 **대회 최종 순위에 들어가지 않는** 참고 지표다 (60초 제한은 그대로). 최종 순위는 위 식(일별 평균 56 + Final 24 + 발표·질의응답 20)으로만 정한다.
-- **Token Usage**: 11/23은 `usage` 미보고가 경고, **11/24 09:00 KST부터 필수 필드 누락·형식 오류가 사전 테스트 FAIL**이다. 보고한 모델이 `gpt-6-luna`/`text-embedding-3-small`과 다르면 FAIL. `check_endpoint`가 같은 날짜 기준으로 판정한다 (`--as-of 2026-11-24T09:00`으로 미리 리허설).
+- **하루라도 빠지면 그날 0점**이다. D에서 1/7이 빠지니 최대 8점 손해다. 주말을 포함해 매일 최소 1회는 반드시 낸다.
+- **우리 팀 원인으로 실패해도(서버 꺼짐·시간 초과·형식 오류) 0점이고 횟수도 차감**된다. 화려한 기능보다 끝까지 응답하는 안정성이 먼저다. 그래서 서버를 노트북이 아니라 VM에 둔다.
+- **11/23은 첫 제출만 반영**된다. 첫 제출은 DEV 질문, `check_endpoint`, 사전 테스트를 모두 통과한 버전으로 낸다. 두 번째는 실험용이다.
+- **11/24부터는 그날 최고점**이 반영된다. 1차는 검증된 버전으로 내고, 2차에 새 시도(재순위화 등)를 내도 손해가 없다.
+- **Final은 정오 마감이고 접수 순서대로 평가**된다. 11/29 밤까지 Final 커밋을 정하고 11/30 오전 일찍 낸다.
+- Hit@5·P95·Token·비용은 **대회 최종 순위에 들어가지 않는** 참고 지표다. 60초 제한은 그대로 적용된다. 최종 순위는 위 식(일별 평균 56 + Final 24 + 발표·질의응답 20)으로만 정한다.
+- **Token Usage**
+  - 11/23까지는 `usage`를 보고하지 않아도 경고만 나온다. **11/24 09:00 KST부터는 필수 필드가 빠지거나 형식이 틀리면 사전 테스트 FAIL**이다.
+  - 보고한 모델이 `gpt-6-luna`/`text-embedding-3-small`과 다르면 FAIL이다.
+  - `check_endpoint`가 같은 날짜 기준으로 판정한다. `--as-of 2026-11-24T09:00`으로 미리 리허설할 수 있다.
 
-## 1. 네트워크: 어떤 주소를 등록하나
+## 1. 구조: 누가 무엇을 하나
 
-포털·Runner 서버는 학원 네트워크(KANT_16F, `10.2.x.x`) 안에 있다. 서버 PC가 어느 와이파이에 있느냐에 따라 닿는 주소가 다르다.
-
-| 서버 PC 위치 | 학원 IP (`http://10.2.x.x:8000`) | ngrok (`https://….ngrok-free.app`) |
+| | 오라클 VM (공식 서버) | 내 노트북 (주 사용 PC) |
 |---|---|---|
-| 학원 KANT_16F | 닿음 (방화벽 허용 필요) | 닿음 |
-| 집·카페 등 다른 와이파이 | **안 닿음** (집 IP는 사설망이라 밖에서 못 들어옴) | 닿음 |
-| 와이파이를 바꾸거나 다시 연결 | IP가 바뀔 수 있음 → 등록 주소 무효 | 고정 주소면 그대로 |
+| 역할 | 공식 평가 서버. 대회 기간 내내 켜 둔다 | 개발, 실험, 속도 검증, VM 관리(SSH) |
+| 돌아가는 것 | `uvicorn`(127.0.0.1:8000) + `ngrok`(고정 주소). 둘 다 systemd로 상시 실행 | 코드 수정, 로컬 `uvicorn`(localhost만), `check_endpoint` |
+| 데이터 | PDF·청크·색인을 `prepare_server`로 VM 안에서 만든다 | 개발용 사본 |
+| 위치 | 상관없음 | 속도를 잴 때는 학원 **KANT_16F** |
 
-**결정: ngrok 고정 주소(무료 계정에 1개 제공) 하나만 등록한다.**
+**등록 주소는 ngrok 고정 주소(무료 계정에 1개 제공) 하나뿐이다.** 포털 Endpoint는 바꾸지 않는다. 바꾸면 사전 테스트가 STALE이 된다.
 
-- 학원·집 어디서 서버를 켜도 같은 주소라 포털 Endpoint를 다시 바꿀 필요가 없다. 주소를 바꾸면 사전 테스트가 "다시 실행 필요"가 된다.
-- 학원 IP는 응답이 조금 빠르지만 와이파이가 바뀌면 끊긴다. 응답 시간 대부분은 LLM 호출이라 차이는 작다. (P95는 **기존 운영 리더보드**의 동점 처리 기준일 뿐, 대회 최종 순위와는 관계없다.)
-- ngrok은 바깥으로 나가는 연결이라 Windows 방화벽 설정이 필요 없다.
+- ngrok은 VM에서 밖으로 나가는 연결이다. 그래서 **오라클 보안 목록(Security List)에 8000 포트를 열지 않는다.** 인바운드는 SSH(22)만 둔다.
+- 외부와의 통신은 ngrok이 HTTPS로 처리하므로 "HTTPS 원칙"을 지킨다.
+- **같은 고정 주소는 한 곳에서만 띄울 수 있다.** VM이 서비스하는 동안 노트북에서 같은 주소로 ngrok을 띄우면 VM 연결이 끊긴다. 노트북 실험은 ngrok 없이 `localhost`로만 한다.
 
-주의
+**속도 검증은 KANT_16F에서 노트북으로 VM 주소를 부른다.**
 
-- **평가 중(QUEUED·RUNNING)에는 서버 PC를 옮기지 않는다.** 학원 → 집 이동, 노트북 덮기, 와이파이 전환 모두 연결이 끊겨 그 문항부터 실패하고, 제출 횟수는 돌려받지 못한다. 결과는 최대 1시간 걸리므로 **제출 후 1시간은 그 자리에서 켜 둔다.**
-- ngrok 무료 안내 화면("You are about to visit…")은 브라우저에만 나오고 Runner 같은 프로그램 호출에는 나오지 않는다. `check_endpoint`가 같은 방식으로 확인한다.
-- ngrok authtoken은 비밀값이다. 저장소·Slack·Q&A에 올리지 않는다.
-
-## 2. 서버 PC 한 번 설정
+- Runner가 학원 네트워크 안에 있어서, 노트북을 KANT_16F에 붙이고 ngrok 주소를 부르면 Runner와 거의 같은 경로를 잴 수 있다.
+- 노트북 로컬 서버로 잰 시간은 실제와 다르니 기준으로 쓰지 않는다.
 
 ```powershell
-git clone https://github.com/hiju200208-png/rag_project.git
-cd rag_project
-uv sync                                  # 이후 명령은 모두 uv run으로 (같은 가상환경)
-copy .env.example .env                   # .env에 OPENAI_API_KEY=... 입력 (커밋 금지)
+uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-free.app
 ```
 
-- ngrok 설치 → `ngrok config add-authtoken <토큰>` → ngrok 대시보드(Domains)에서 무료 고정 주소 확인
-- 절전 끄기: 설정 → 시스템 → 전원 → 화면·절전 "안 함", 노트북은 덮개를 닫아도 "아무것도 안 함"
-- `.env`에 생성 모델 `gpt-6-luna`가 호출되는지 확인
+## 2. 오라클 VM 한 번 설정
 
-## 3. 제출할 때마다
+### 2-1. 인스턴스 만들기 (오라클 콘솔)
 
-**순서: 서버 종료 → 준비(build_index → --check OK) → 서버 시작.** 서버가 켜진 채로 `build_index`를 돌리지 않는다 (색인을 다시 쓰는 중에 요청이 들어오면 실패한다).
+1. **Compute → Instances → Create instance**에서 다음과 같이 고른다.
+   - 이미지: **Canonical Ubuntu 24.04** (aarch64)
+   - Shape: **VM.Standard.A1.Flex** (Always Free, ARM)
+   - OCPU·메모리: 가능하면 4 OCPU / 24GB, 안 되면 2 OCPU / 12GB. 재순위화 모델까지 넉넉하다.
+2. SSH 키는 "Generate a key pair"로 만들어 개인 키를 내려받는다. **개인 키는 팀원끼리만 직접 전달하고, 저장소·Slack에는 올리지 않는다.**
+3. 리전 자리가 없다고 나오면("Out of capacity") 시간을 두고 다시 시도하거나 다른 가용 도메인(AD)을 고른다.
+4. 만든 뒤 VCN의 **Security List 인바운드 규칙에 22번만 남아 있는지** 확인한다. 8000 등 다른 포트는 열지 않는다.
+
+### 2-2. 접속과 기본 설치 (노트북 → VM)
 
 ```powershell
-# 0) 서버(uvicorn) 창이 켜져 있으면 Ctrl+C로 먼저 끈다
-git checkout main
-git pull
-uv run python -m src.ops.prepare_server --download   # PDF 확인 → 쪽 추출 → 청크 → build_index → --check → 커밋 확인
-uv run uvicorn src.api:app --host 0.0.0.0 --port 8000  # 창 1 (끄지 않기)
-ngrok http 8000 --url=https://<우리 고정 주소>.ngrok-free.app   # 창 2 (끄지 않기)
+ssh -i C:\Users\<나>\.ssh\oracle_rag.key ubuntu@<VM 공인 IP>
+```
+
+이후는 VM 안(bash)에서 실행한다.
+
+```bash
+sudo timedatectl set-timezone Asia/Seoul          # 로그 시간을 제출 시간(KST)과 맞춘다
+sudo apt update && sudo apt install -y git
+curl -LsSf https://astral.sh/uv/install.sh | sh   # uv (Python 3.13은 uv sync가 알아서 받는다)
+source ~/.bashrc
+```
+
+### 2-3. 저장소 받기 (비공개 저장소 → 읽기 전용 Deploy key)
+
+저장소가 비공개라 VM에 인증 수단이 필요하다. 개인 토큰(PAT)이나 개인 비밀번호는 VM에 넣지 않는다. **읽기 전용 Deploy key**를 쓴다.
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/rag_deploy -N ""   # VM 전용 키
+cat ~/.ssh/rag_deploy.pub                           # 이 공개 키를 GitHub에 등록
+```
+
+1. GitHub 저장소 **Settings → Deploy keys → Add deploy key**에 위 공개 키를 붙인다. **"Allow write access"는 체크하지 않는다.**
+2. VM이 이 키를 쓰도록 설정하고 저장소를 받는다.
+
+```bash
+cat >> ~/.ssh/config <<'EOF'
+Host github.com
+  IdentityFile ~/.ssh/rag_deploy
+  IdentitiesOnly yes
+EOF
+git clone git@github.com:hiju200208-png/rag_project.git ~/rag_project
+cd ~/rag_project
+uv sync
+cp .env.example .env && chmod 600 .env && nano .env   # OPENAI_API_KEY=... 입력 (커밋 금지)
+```
+
+- `uv sync`에서 ARM용 패키지가 없어 실패하면 오류 줄을 팀에 공유한다. kiwipiepy, chromadb, torch 등이 대상이다.
+
+### 2-4. ngrok 설치
+
+```bash
+curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
+echo "deb https://ngrok-agent.s3.amazonaws.com bookworm main" | sudo tee /etc/apt/sources.list.d/ngrok.list
+sudo apt update && sudo apt install -y ngrok
+ngrok config add-authtoken <토큰>       # 토큰은 ngrok 대시보드에서. 저장소·Slack·Q&A에 올리지 않는다
+which ngrok uv                          # 아래 서비스 파일의 경로와 같은지 확인
+```
+
+### 2-5. 상시 실행 (systemd)
+
+SSH 창을 닫아도, VM이 재부팅돼도 서버와 ngrok이 다시 켜지도록 서비스로 등록한다.
+경로(`/home/ubuntu/...`, `/usr/local/bin/ngrok`)는 2-4절에서 `which`로 본 값으로 맞춘다.
+
+```bash
+sudo tee /etc/systemd/system/rag-agent.service >/dev/null <<'EOF'
+[Unit]
+Description=RAG Team Agent (uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/rag_project
+EnvironmentFile=/home/ubuntu/rag_project/.env
+ExecStart=/home/ubuntu/.local/bin/uv run --frozen uvicorn src.api:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo tee /etc/systemd/system/rag-ngrok.service >/dev/null <<'EOF'
+[Unit]
+Description=ngrok tunnel for RAG Team Agent
+After=network-online.target rag-agent.service
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+ExecStart=/usr/local/bin/ngrok http 127.0.0.1:8000 --url=https://<우리 고정 주소>.ngrok-free.app --log=stdout
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable rag-agent rag-ngrok    # 재부팅 후 자동 시작 (아직 켜지는 않음, 3절 순서대로 켠다)
+```
+
+- uvicorn을 `127.0.0.1`에만 묶어서, ngrok을 거치지 않고는 밖에서 접근할 수 없게 한다.
+- `.env`를 `EnvironmentFile`로 읽어서 `OPENAI_API_KEY`가 프로세스 환경변수로만 들어간다.
+- 로그를 볼 때는 `journalctl -u rag-agent -f`, `journalctl -u rag-ngrok -f`. **로그에 키나 요청 헤더가 찍히지 않는지** 한 번 확인한다. 공지상 키는 로그에도 넣으면 안 된다.
+
+## 3. 배포하고 제출할 때마다
+
+**순서: 노트북에서 main 머지 → VM에서 서버 중지 → 준비(build_index → --check OK) → 서버 시작 → 노트북에서 검증 → 제출.**
+서버가 켜진 채로 `build_index`를 돌리지 않는다. 색인을 다시 쓰는 중에 요청이 들어오면 실패한다.
+
+```bash
+# VM (ssh 접속 후)
+cd ~/rag_project
+sudo systemctl stop rag-agent                          # ngrok은 켜 둬도 된다 (서버가 없으면 502를 돌려줄 뿐)
+git checkout main && git pull
+uv sync --frozen
+uv run python -m src.ops.prepare_server --download     # PDF 확인 → 쪽 추출 → 청크 → build_index → --check → 커밋 확인
+sudo systemctl start rag-agent rag-ngrok
+systemctl status rag-agent rag-ngrok --no-pager        # 둘 다 active (running)
+```
+
+```powershell
+# 노트북 (속도까지 보려면 KANT_16F에서)
+uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-free.app
+```
+
+1. `prepare_server` 요약에 `[실패]`가 없어야 한다.
+   - 기본이 **제출 준비 판정**이라 다음이 모두 `[실패]`다: 색인 입구 없음, `build_index --check` 실패, `index/.build.lock` 남음, HEAD ≠ origin/main, origin/main 조회 실패. 개발 중에는 `--dev`를 붙이면 경고만 나온다.
+   - Git 줄의 커밋이 포털 [공식 제출] 화면의 "main 최신 Commit"과 같아야 한다.
+2. `check_endpoint`가 PASS면 포털 **[사전 테스트]를 실행해 모든 항목이 PASS인지** 확인한다. 주소가 그대로면 Endpoint를 다시 저장할 필요는 없다. Endpoint나 인증 설정을 바꿨다면 사전 테스트가 **STALE(다시 실행 필요)**이 되니 반드시 다시 돌린다.
+3. 포털 [공식 제출]에서 제출한다. 11/23~29는 하루 2회(09:00~22:00), 11/30은 1회(09:00~12:00)다. 22:00 직전 제출은 결과가 늦으니 여유 있게 낸다.
+4. 결과가 FINALIZED될 때까지(최대 1시간) **VM에서 아무것도 하지 않는다.** `git pull`, 서비스 재시작, VM 재부팅, `prepare_server` 모두 금지다.
+
+**평가가 끝날 때까지 VM의 코드와 색인을 바꾸지 않는다** (제출 커밋 == 실행 중인 코드).
+다음 버전은 노트북에서 만든다. VM에는 다음 제출 직전에만 배포한다.
+
+### 예비: VM이 안 될 때 노트북으로 서버 띄우기
+
+VM 장애로 그날 제출을 놓칠 것 같을 때만 쓴다. **같은 고정 주소를 쓰므로 VM의 ngrok부터 끈다.**
+
+```bash
+sudo systemctl stop rag-ngrok   # VM (접속할 수 있으면)
+```
+
+```powershell
+# 노트북: 절전 "안 함", 덮개 닫아도 "아무것도 안 함"으로 바꾼 뒤
+uv run python -m src.ops.prepare_server --download
+uv run uvicorn src.api:app --host 127.0.0.1 --port 8000                  # 창 1 (끄지 않기)
+ngrok http 8000 --url=https://<우리 고정 주소>.ngrok-free.app             # 창 2 (끄지 않기)
 uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-free.app   # 창 3
 ```
 
-1. `prepare_server` 요약에 `[실패]`가 없어야 한다. 기본이 **제출 준비 판정**이라 색인 입구 없음·`build_index --check` 실패·`index/.build.lock` 남음·HEAD ≠ origin/main·origin/main 조회 실패가 모두 `[실패]`다 (개발 중에는 `--dev`로 경고만). Git 줄의 커밋이 포털 [공식 제출] 화면의 "main 최신 Commit"과 같아야 한다.
-2. `check_endpoint`가 PASS면 포털 **[Agent 설정]에서 Endpoint 저장 → [사전 테스트] 실행 → 모든 항목 PASS** 확인. Endpoint를 바꿔 저장하면 사전 테스트가 **STALE(다시 실행 필요)** 상태가 되어 제출할 수 없으니 반드시 다시 돌린다.
-3. 포털 [공식 제출] → 제출 (11/23~29 하루 2회 09:00~22:00, 11/30 1회 09:00~12:00). 22:00 직전 제출은 결과가 늦으니 여유 있게.
-4. 결과가 FINALIZED될 때까지 서버·ngrok·와이파이를 그대로 둔다.
-
-**평가가 끝날 때까지 코드·색인을 바꾸지 않는다** (제출 커밋 == 실행 중인 코드).
-다음 버전을 만들 때는 다른 PC나 다른 폴더에서 작업한다.
+- 평가 중에는 노트북을 옮기거나 덮거나 와이파이를 바꾸지 않는다. 끊기면 그 문항부터 실패하고, 제출 횟수는 돌려받지 못한다.
+- VM이 복구되면 노트북 ngrok을 끄고 `sudo systemctl start rag-ngrok`으로 되돌린다.
 
 ## 4. 문제가 생기면
 
@@ -90,9 +222,34 @@ uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-fre
 |---|---|
 | `prepare_server`: PDF 해시 불일치 | 덮어쓰지 않고 멈춘다. `--redownload`로 기존 파일을 `*.mismatch.pdf`로 백업한 뒤 다시 받는다. 다시 받은 것도 다르면(`*.part`로 남음) 공식 PDF가 바뀐 것일 수 있으니 팀에 공유 |
 | `prepare_server`: `index/.build.lock` 남음 | 다른 `build_index`가 돌고 있지 않은지 확인 → 이전 실패 원인 확인 → 잠금 파일 삭제 → 다시 실행 |
-| 사전 테스트가 STALE | Endpoint를 바꿔 저장했음 → [사전 테스트] 다시 실행 |
-| `check_endpoint`: 연결 실패 | uvicorn·ngrok 창이 켜져 있는지, ngrok 주소가 포털 등록 주소와 같은지 |
-| `/health`는 되는데 `/agent/invoke`가 500 | uvicorn 창의 오류. `.env`의 키, 색인(`index/`) 생성 여부 |
-| 60초에 가까움 | 검색 후보 수·LLM 호출 횟수 줄이기 |
+| 사전 테스트가 STALE | Endpoint나 인증 설정을 바꿔 저장했음 → [사전 테스트] 다시 실행 |
+| `check_endpoint`: 연결 실패·502 | `systemctl status rag-agent rag-ngrok`. ngrok 주소가 포털 등록 주소와 같은지, 노트북에서 같은 주소로 ngrok이 떠 있지 않은지 |
+| ngrok: "already online" / 주소 사용 중 | 같은 고정 주소가 다른 곳(노트북 등)에서 떠 있음 → 그쪽을 끈다 |
+| `/health`는 되는데 `/agent/invoke`가 500 | `journalctl -u rag-agent -n 100`. `.env`의 키, 색인(`index/`) 생성 여부 |
+| 서비스가 계속 재시작됨 | `journalctl -u rag-agent -n 100`으로 첫 오류 확인. `uv`·`ngrok` 경로가 서비스 파일과 같은지 |
+| `uv sync` 실패 (ARM) | 실패한 패키지 이름과 오류 줄을 팀에 공유. 그동안 제출은 3절 예비(노트북)로 |
+| 60초에 가까움 | KANT_16F 노트북에서 잰 값 기준으로 검색 후보 수·LLM 호출 횟수를 줄인다 |
 | `usage.model` FAIL | 생성 모델이 `gpt-6-luna`가 아님 (`src/common/config.py`) |
-| 포털 사전 테스트만 실패 | 다른 네트워크의 PC에서 `check_endpoint`를 돌려 본다. 포털 화면의 오류 문장을 Q&A에 (키·토큰 제외) |
+| 포털 사전 테스트만 실패 | 다른 네트워크의 PC에서 `check_endpoint`를 돌려 본다. 포털 화면의 오류 문장을 Q&A에 올린다 (키·토큰 제외) |
+
+## 5. 운영진 승인 조건과 대회 후 삭제
+
+출처는 운영진 Q&A 답변(11/23)이다. 외부 클라우드 VM과 VM 안의 청크·벡터 색인 저장을 **대회 기간에 한해** 허용한다. 클라우드를 썼다고 감점하지 않는다.
+
+지켜야 할 것
+
+- API 규격 v2 준수, Runner 접근 가능, 사전 테스트 PASS, 평가 기간 중 정상 운영. Endpoint나 인증을 바꾸면 사전 테스트를 다시 돌린다.
+- **HTTPS**로 외부 통신 구간을 보호한다. ngrok 주소를 쓰면 지켜진다.
+- 데이터는 Brother 공식 URL에서 직접 받은 자료만 쓴다(`prepare_server --download`). VM과 저장소에는 팀원만 접근한다.
+- 청크·색인 파일을 외부에서 내려받을 수 없게 한다. 정적 파일 서빙을 켜지 않고, 8000 등 포트를 열지 않는다.
+- PDF 원본과 가공 데이터는 공개 저장소에 올리거나 재배포하지 않는다. 우리 저장소는 비공개이고, `data/raw`·`data/processed`·`index`는 `.gitignore` 대상이다.
+- 비밀값(`OPENAI_API_KEY`, ngrok 토큰, SSH·Deploy 키)은 서버 환경변수와 파일에만 둔다. 응답, `usage`, 로그, Git, README, Slack, Q&A, 스크린샷에 넣지 않는다.
+
+**대회 종료 후(11/30 Final 결과 확정 뒤) 삭제 체크리스트**
+
+- [ ] 오라클 콘솔에서 인스턴스를 **Terminate**한다. 이때 **"Permanently delete the attached boot volume"을 체크**한다.
+- [ ] Storage → **Block Volumes / Boot Volumes**에 남은 볼륨이 없는지 확인한다.
+- [ ] **Boot volume backups / Block volume backups / Custom images**(스냅샷)를 만들었다면 삭제한다.
+- [ ] **Object Storage** 버킷에 올린 파일이 있으면 삭제한다.
+- [ ] GitHub 저장소 **Deploy keys**에서 VM 키를 삭제한다.
+- [ ] 필요하면 ngrok authtoken을 재발급해 기존 토큰을 무효화한다.
