@@ -1,0 +1,15 @@
+# setup_vm.sh가 __로 감싼 값을 채워 /etc/systemd/system/rag-ngrok.service로 설치한다. 직접 고치지 말 것.
+# 같은 고정 주소는 한 곳에서만 띄울 수 있다. 노트북에서 같은 주소로 ngrok이 떠 있으면 먼저 끈다.
+[Unit]
+Description=ngrok tunnel for RAG Team Agent
+After=network-online.target rag-agent.service
+Wants=network-online.target
+
+[Service]
+User=__USER__
+ExecStart=__NGROK__ http 127.0.0.1:8000 --url=__NGROK_URL__ --log=stdout
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
