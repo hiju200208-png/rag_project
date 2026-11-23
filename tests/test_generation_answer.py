@@ -90,12 +90,118 @@ def test_generation_timeout_is_separate(monkeypatch):
     assert result.failed_stage == "timeout"
 
 
-def test_missing_inline_citation_is_generation_error(monkeypatch):
+def test_missing_inline_citation_remains_generation_error(monkeypatch):
     c = chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
     monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply("2.7인치입니다.", 20, 7))
     result = module.answer("MFC-L2885DW LCD 크기는?")
     assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
+    assert result.citations == []
+
+
+def test_grounding_failure_is_corrected_once_and_usage_is_summed(monkeypatch):
+    c = chunk()
+    c.text = "피크 소비 전력: 약 920 W"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    replies = iter(
+        [
+            module.LlmReply(f"피크 소비 전력은 999W입니다. [{c.chunk_id}]", 20, 7),
+            module.LlmReply(f"피크 소비 전력은 920W입니다. [{c.chunk_id}]", 24, 8),
+        ]
+    )
+    prompts = []
+
+    def call(prompt):
+        prompts.append(prompt)
+        return next(replies)
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 44
+    assert result.metrics.output_tokens == 15
+    assert len(prompts) == 2
+    assert "검증 실패 답변" in prompts[1]
+    assert "피크 소비 전력은 999W입니다" in prompts[1]
+
+
+def test_second_grounding_failure_remains_generation_error(monkeypatch):
+    c = chunk()
+    c.text = "피크 소비 전력: 약 920 W"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"피크 소비 전력은 999W입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
+    assert result.citations == []
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 40
+    assert result.metrics.output_tokens == 14
+
+
+@pytest.mark.parametrize(
+    ("retry_error", "expected_status", "failed_stage"),
+    [
+        (GenerationError("retry failed"), Status.GENERATION_ERROR, "generation"),
+        (TimeoutError("retry slow"), Status.TIMEOUT, "timeout"),
+    ],
+)
+def test_grounding_retry_failure_keeps_its_error_status(
+    monkeypatch, retry_error, expected_status, failed_stage
+):
+    c = chunk()
+    c.text = "피크 소비 전력: 약 920 W"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = 0
+
+    def call(prompt):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return module.LlmReply(f"피크 소비 전력은 999W입니다. [{c.chunk_id}]", 20, 7)
+        raise retry_error
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
+
+    assert result.status == expected_status
+    assert result.failed_stage == failed_stage
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 20
+    assert result.metrics.output_tokens == 7
+
+
+def test_grounding_retry_is_skipped_when_time_budget_is_low(monkeypatch):
+    c = chunk()
+    c.text = "피크 소비 전력: 약 920 W"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = []
+
+    def call(prompt):
+        calls.append(prompt)
+        return module.LlmReply(f"피크 소비 전력은 999W입니다. [{c.chunk_id}]", 20, 7)
+
+    clock = iter([0.0, module.GROUNDING_RETRY_START_DEADLINE_S, 25.1])
+    monkeypatch.setattr(module, "_call_llm", call)
+    monkeypatch.setattr(module.time, "perf_counter", lambda: next(clock))
+
+    result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
 
 
 def test_partial_or_unbracketed_chunk_id_is_not_a_valid_citation(monkeypatch):
@@ -392,6 +498,7 @@ def test_partial_numeric_match_is_rejected(monkeypatch):
         ("920W", "920 W"),
         ("280W", "280 W"),
         ("20mm", "20 mm"),
+        ("2.7인치", "2.7 인치"),
         ("220V", "220 V"),
         ("15A", "15 A"),
         ("20kW", "20 kW"),
