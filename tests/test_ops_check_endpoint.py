@@ -24,10 +24,10 @@ def fresh_lists(monkeypatch):
 
 
 def fake_call(monkeypatch, *, health=b'{"status":"ok"}', invoke: bytes | None = None,
-              ctype="application/json"):
+              ctype="application/json", sec: float = 0.1):
     def call(method, url, body, timeout):
         raw = health if url.endswith("/health") else invoke
-        return 200, {"Content-Type": ctype}, raw, 0.1
+        return 200, {"Content-Type": ctype}, raw, sec
     monkeypatch.setattr(ce, "call", call)
 
 
@@ -133,3 +133,96 @@ def test_main_exit_code_and_as_of(monkeypatch):
     with pytest.raises(SystemExit) as e:
         ce.main(["https://abc.ngrok-free.app", "--as-of", "2026-11-24T09:00"])
     assert e.value.code == 1
+
+
+# --- 60초 제한 (전체 응답 시간) ---------------------------------------------------
+@pytest.mark.parametrize("sec, failed, warned", [
+    (1.0, 0, 0),
+    (46.0, 0, 1),     # 45초(75%) 초과: 경고만
+    (60.0, 0, 1),     # 제한 이내 (같으면 통과)
+    (60.5, 1, 0),     # 응답은 왔지만 60초 초과 → FAIL
+])
+def test_invoke_total_time_limit(monkeypatch, sec, failed, warned):
+    fake_call(monkeypatch, invoke=json.dumps(GOOD_BODY).encode(), sec=sec)
+    ce.check_invoke("http://x", "질문", AT)
+    assert (len(ce.problems), len(ce.warnings)) == (failed, warned)
+    if failed:
+        assert "60초" in ce.problems[0]
+
+
+def test_invoke_deadline_exceeded_fails_as_timeout(monkeypatch):
+    def slow(*a, **k):
+        raise ce.DeadlineExceeded("60.0초 동안 응답이 끝나지 않음")
+    monkeypatch.setattr(ce, "call", slow)
+    ce.check_invoke("http://x", "질문", AT)
+    assert len(ce.problems) == 1 and "60초 초과" in ce.problems[0]
+
+
+def test_main_fails_when_invoke_over_limit(monkeypatch):
+    fake_call(monkeypatch, invoke=json.dumps(GOOD_BODY).encode(), sec=61.0)
+    with pytest.raises(SystemExit) as e:
+        ce.main(["https://abc.ngrok-free.app", "--as-of", "2026-11-24T09:00"])
+    assert e.value.code == 1
+
+
+def test_call_enforces_wall_clock_deadline(monkeypatch):
+    import time
+
+    def hang(*a, **k):
+        time.sleep(2)
+        return 200, {}, b"{}", 2.0
+    monkeypatch.setattr(ce, "_request", hang)
+    start = time.monotonic()
+    with pytest.raises(ce.DeadlineExceeded):
+        ce.call("POST", "http://x/agent/invoke", {}, 0.2)
+    assert time.monotonic() - start < 1.5  # 요청이 끝나기를 기다리지 않고 제한 시각에 끊는다
+
+
+def test_call_passes_value_and_error_through(monkeypatch):
+    monkeypatch.setattr(ce, "_request", lambda *a, **k: (200, {"A": "b"}, b"{}", 0.01))
+    assert ce.call("GET", "http://x/health", None, 1) == (200, {"A": "b"}, b"{}", 0.01)
+
+    def boom(*a, **k):
+        raise ConnectionRefusedError("refused")
+    monkeypatch.setattr(ce, "_request", boom)
+    with pytest.raises(ConnectionRefusedError):
+        ce.call("GET", "http://x/health", None, 1)
+
+
+def test_call_cuts_trickling_server():
+    """조금씩 계속 보내는 서버: 소켓 timeout(한 번에 0.3초)으로는 안 끊기지만 전체 0.3초 제한으로 끊는다."""
+    import http.server
+    import threading
+    import time
+
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            for b in body:  # 0.1초마다 1바이트 → 전체 약 1.5초
+                try:
+                    self.wfile.write(bytes([b]))
+                    self.wfile.flush()
+                except OSError:
+                    return
+                time.sleep(0.1)
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/health"
+        with pytest.raises(ce.DeadlineExceeded):
+            ce.call("GET", url, None, 0.3)
+        # 대조: 기존 방식(소켓 timeout만)은 같은 서버에서 끊기지 않고 끝까지 받는다
+        status, _, raw, sec = ce._request("GET", url, None, 0.3)
+        assert status == 200 and raw == b'{"status":"ok"}' and sec > 0.3
+    finally:
+        server.shutdown()
+        server.server_close()

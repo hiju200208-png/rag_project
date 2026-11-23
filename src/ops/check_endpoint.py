@@ -18,6 +18,7 @@ import datetime as dt
 import ipaddress
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -63,7 +64,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
-def call(method: str, url: str, body: dict | None, timeout: float) -> tuple[int, dict, bytes, float]:
+class DeadlineExceeded(Exception):
+    """요청 시작부터 응답 본문을 다 받을 때까지 걸린 전체 시간이 제한을 넘음."""
+
+
+def _request(method: str, url: str, body: dict | None, timeout: float) -> tuple[int, dict, bytes, float]:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json", "User-Agent": "rag-team-check/1"})
@@ -73,6 +78,31 @@ def call(method: str, url: str, body: dict | None, timeout: float) -> tuple[int,
             return r.status, dict(r.headers), r.read(), time.monotonic() - start
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read(), time.monotonic() - start
+
+
+def call(method: str, url: str, body: dict | None, timeout: float) -> tuple[int, dict, bytes, float]:
+    """timeout초 안에 응답 본문까지 다 받지 못하면 DeadlineExceeded.
+
+    urllib의 timeout은 소켓 동작 한 번마다 걸려서, 서버가 조금씩 계속 보내면 전체 시간이 제한을 넘어도
+    끝나지 않는다. Runner는 전체 시간으로 자르므로 여기서도 전체 시간(벽시계)으로 자른다.
+    """
+    result: dict = {}
+
+    def run() -> None:
+        try:
+            result["value"] = _request(method, url, body, timeout)
+        except BaseException as e:  # noqa: BLE001 - 삼키지 않고 호출한 쪽(call)에서 그대로 다시 던진다
+            result["error"] = e
+
+    start = time.monotonic()
+    worker = threading.Thread(target=run, daemon=True)  # 제한을 넘겨 남은 요청은 프로그램 종료를 막지 않는다
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise DeadlineExceeded(f"{time.monotonic() - start:.1f}초 동안 응답이 끝나지 않음")
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
 
 
 def check_address(base: str, local: bool) -> str:
@@ -180,8 +210,14 @@ def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> No
     try:
         status, headers, raw, sec = call("POST", base + "/agent/invoke",
                                          {"question": question, "request_id": "r-local-check"}, INVOKE_TIMEOUT)
+    except DeadlineExceeded as e:
+        fail(f"응답 시간 {INVOKE_TIMEOUT}초 초과 - Runner에서 시간 초과로 실패 처리됩니다 ({e})")
+        return
     except Exception as e:
-        fail(f"연결 실패 또는 {INVOKE_TIMEOUT}초 초과: {type(e).__name__}: {e}")
+        fail(f"연결 실패: {type(e).__name__}: {e}")
+        return
+    if sec > INVOKE_TIMEOUT:  # 응답은 받았지만 전체 시간이 제한을 넘음
+        fail(f"응답 시간 {sec:.1f}초 - {INVOKE_TIMEOUT}초 제한 초과 (Runner에서 시간 초과로 실패)")
         return
     if status != 200:
         fail(f"HTTP {status} - {raw[:200].decode('utf-8', 'replace')}")
