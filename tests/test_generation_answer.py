@@ -90,12 +90,14 @@ def test_generation_timeout_is_separate(monkeypatch):
     assert result.failed_stage == "timeout"
 
 
-def test_missing_inline_citation_falls_back_to_insufficient(monkeypatch):
+def test_missing_inline_citation_remains_generation_error(monkeypatch):
     c = chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
     monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply("2.7인치입니다.", 20, 7))
     result = module.answer("MFC-L2885DW LCD 크기는?")
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
+    assert result.citations == []
 
 
 def test_grounding_failure_is_corrected_once_and_usage_is_summed(monkeypatch):
@@ -127,7 +129,7 @@ def test_grounding_failure_is_corrected_once_and_usage_is_summed(monkeypatch):
     assert "피크 소비 전력은 999W입니다" in prompts[1]
 
 
-def test_second_grounding_failure_returns_normal_abstention(monkeypatch):
+def test_second_grounding_failure_remains_generation_error(monkeypatch):
     c = chunk()
     c.text = "피크 소비 전력: 약 920 W"
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
@@ -139,8 +141,8 @@ def test_second_grounding_failure_returns_normal_abstention(monkeypatch):
 
     result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
-    assert result.failed_stage is None
+    assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
     assert result.citations == []
     assert result.metrics.retry_count == 1
     assert result.metrics.input_tokens == 40
@@ -196,7 +198,8 @@ def test_grounding_retry_is_skipped_when_time_budget_is_low(monkeypatch):
 
     result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
     assert result.metrics.retry_count == 0
     assert len(calls) == 1
 
@@ -212,7 +215,7 @@ def test_partial_or_unbracketed_chunk_id_is_not_a_valid_citation(monkeypatch):
     for text in replies:
         monkeypatch.setattr(module, "_call_llm", lambda prompt, text=text: module.LlmReply(text, 20, 7))
         result = module.answer("MFC-L2885DW LCD 크기는?")
-        assert result.status == Status.INSUFFICIENT_EVIDENCE
+        assert result.status == Status.GENERATION_ERROR
         assert result.citations == []
 
 
@@ -246,7 +249,7 @@ def test_comparison_requires_a_grounded_claim_for_each_model(monkeypatch):
 
     result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
     assert result.citations == []
 
 
@@ -261,7 +264,7 @@ def test_comparison_rejects_unrelated_chunks_even_with_valid_ids(monkeypatch):
 
     result = module.answer("HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch):
@@ -295,7 +298,7 @@ def test_conditional_network_menu_is_not_positive_support_evidence(monkeypatch):
 
     result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_explicit_network_spec_overrides_conditional_menu_evidence(monkeypatch):
@@ -351,7 +354,7 @@ def test_unrelated_second_citation_does_not_bypass_conditional_network_check(mon
 
     result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_positive_and_negative_models_on_one_line_are_checked_separately(monkeypatch):
@@ -372,7 +375,7 @@ def test_positive_and_negative_models_on_one_line_are_checked_separately(monkeyp
 
     result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_shared_positive_predicate_is_checked_for_each_model(monkeypatch):
@@ -400,7 +403,7 @@ def test_shared_positive_predicate_is_checked_for_each_model(monkeypatch):
 
     result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_wireless_positive_and_wired_negative_is_not_wired_support(monkeypatch):
@@ -418,7 +421,7 @@ def test_wireless_positive_and_wired_negative_is_not_wired_support(monkeypatch):
 
     result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_other_model_wired_row_does_not_support_hl_wired_claim(monkeypatch):
@@ -436,7 +439,7 @@ def test_other_model_wired_row_does_not_support_hl_wired_claim(monkeypatch):
 
     result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_other_model_negative_row_does_not_block_mfc_wired_claim(monkeypatch):
@@ -469,7 +472,7 @@ def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
 
     result = module.answer("MFC-L2885DW의 팩스 스캔 너비는 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_partial_numeric_match_is_rejected(monkeypatch):
@@ -484,7 +487,7 @@ def test_partial_numeric_match_is_rejected(monkeypatch):
 
     result = module.answer("MFC-L2885DW의 팩스 인쇄 너비는 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 @pytest.mark.parametrize(
@@ -530,7 +533,7 @@ def test_wrong_integer_with_attached_unit_is_rejected(monkeypatch, wrong_value, 
 
     result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 @pytest.mark.parametrize(
@@ -549,7 +552,7 @@ def test_same_number_with_different_unit_is_rejected(monkeypatch, answer_value, 
 
     result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_korean_attributive_form_matches_source_label(monkeypatch):
@@ -595,7 +598,7 @@ def test_numeric_item_and_value_must_match_within_the_cited_chunk(monkeypatch):
 
     result = module.answer("MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_uncited_additional_claim_is_rejected(monkeypatch):
@@ -606,7 +609,7 @@ def test_uncited_additional_claim_is_rejected(monkeypatch):
 
     result = module.answer("MFC-L2885DW LCD 크기는?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 @pytest.mark.parametrize(
@@ -678,7 +681,7 @@ def test_dev_distractor_values_are_rejected(monkeypatch, question, wrong_answer,
 
     result = module.answer(question)
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_valid_dev_07_two_model_weights_are_not_blocked(monkeypatch):

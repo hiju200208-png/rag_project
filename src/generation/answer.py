@@ -440,13 +440,24 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
+    def grounding_error_result(reason: str) -> AgentResult:
+        return AgentResult(
+            status=Status.GENERATION_ERROR,
+            requested_models=requested_models,
+            answer="답변 생성 단계에서 근거 검증에 실패했습니다.",
+            retrieved_chunk_ids=ids[:20],
+            failed_stage="generation",
+            error=reason,
+            metrics=current_metrics(),
+        )
+
     if reply.text.strip() == INSUFFICIENT_MARKER:
         return insufficient_result()
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
     if not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks):
         if time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
-            return insufficient_result()
+            return grounding_error_result("근거 검증 실패 후 교정 재시도를 시작할 시간이 부족합니다")
         retry_count = 1
         correction_prompt = (
             f"{prompt}\n\n"
@@ -482,7 +493,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if not corrected_evidence or not _claims_are_grounded(
             corrected.text, requested_models, chunks
         ):
-            return insufficient_result()
+            return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
         reply = corrected
         evidence_chunks = corrected_evidence
 
