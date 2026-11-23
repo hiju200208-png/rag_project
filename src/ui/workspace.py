@@ -271,6 +271,18 @@ def load_rows(run_id: str, runs_dir: Path = RUNS_DIR) -> list[dict]:
     return rows
 
 
+def load_question_map(paths: list[Path]) -> dict[str, dict]:
+    """query_id → 질문(정답 라벨 포함). 없는 파일은 건너뛴다."""
+    out: dict[str, dict] = {}
+    for p in paths:
+        try:
+            for q in json.loads(p.read_text(encoding="utf-8")):
+                out[q["query_id"]] = q
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
 def question_set(run: dict) -> str:
     qs = run.get("questions") or []
     if qs and all(q.startswith("DEV-") for q in qs):
@@ -298,7 +310,24 @@ class Finding:
     related: list[str] = field(default_factory=list)
 
 
-def classify(row: dict) -> Finding:
+def _retrieval_hit(row: dict, question: dict | None) -> tuple[bool | None, str, str | None]:
+    """(Top5 적중 여부, 단위 '청크'|'쪽', 청크 라벨 메모).
+
+    정답 청크 라벨(gold_chunk_ids)이 있으면 청크 단위로 본다 — 같은 쪽의 다른 모델·항목 행을 찾은 경우를
+    '적중'으로 잘못 보지 않기 위해. 라벨이 없으면 평가기의 쪽 단위 hit5를 쓴다.
+    """
+    sc = row.get("scores") or {}
+    q = question or {}
+    gold = q.get("gold_chunk_ids")
+    if gold:
+        top5 = (row.get("retrieved_chunk_ids") or [])[:5]
+        return bool(set(gold) & set(top5)), "청크", None
+    if sc.get("hit5_chunk") is not None:
+        return sc["hit5_chunk"], "청크", None
+    return sc.get("hit5"), "쪽", q.get("gold_chunk_note")
+
+
+def classify(row: dict, question: dict | None = None) -> Finding:
     qid = row.get("query_id", "?")
     sc = row.get("scores") or {}
     if row.get("kind") not in (None, "ok") or (row.get("http_status") and row["http_status"] != 200):
@@ -311,17 +340,20 @@ def classify(row: dict) -> Finding:
         return Finding(qid, "미채점", "판정 불가", "점수 없음 (정답 라벨 또는 채점 누락)", "강")
     answerable = row.get("answerable", True)
     abstained = bool(row.get("abstained"))
-    hit5 = sc.get("hit5")
+    hit5, unit, chunk_note = _retrieval_hit(row, question)
+    subj, topic = ("정답 청크가", "정답 청크는") if unit == "청크" else ("정답 쪽이", "정답 쪽은")
     if not answerable:
         if abstained:
             return Finding(qid, "거부 OK", "-", "", None)
         return Finding(qid, "근거 없는 단정", "확인됨", "정보 부족형인데 답변함", "지나", ["강"])
     if abstained:
+        if chunk_note:  # 라벨러가 '정답 행이 청크에 없음'을 확인한 문항
+            return Finding(qid, "부당 거부", "확인됨", f"정답 행 청크 누락 — {chunk_note}", "희주", ["나경"])
         if hit5 is False:
-            return Finding(qid, "부당 거부", "확인됨", "정답 쪽이 검색 Top5에 없음 → 보류. 검색 순위인지 청크 누락인지는 미확정",
-                           "나경", ["희주"])
+            return Finding(qid, "부당 거부", "확인됨",
+                           f"{subj} 검색 Top5에 없음 → 보류. 검색 순위인지 청크 누락인지는 미확정", "나경", ["희주"])
         if hit5 is True:
-            return Finding(qid, "부당 거부", "원인 후보", "정답 쪽이 Top5에 있는데 보류 → 근거 검증 과차단 가능",
+            return Finding(qid, "부당 거부", "원인 후보", f"{subj} Top5에 있는데 보류 → 근거 검증 과차단 가능",
                            "지나", ["나경", "강"])
         return Finding(qid, "부당 거부", "판정 불가", "Hit@5 정보 없음", "강", ["나경", "지나"])
     ans, ev = sc.get("answer"), sc.get("evidence")
@@ -334,9 +366,9 @@ def classify(row: dict) -> Finding:
         return Finding(qid, "정답", "-", "", None)
     label = "부분" if ans > 0 else "오답"
     if hit5 is False:
-        return Finding(qid, label, "확인됨", "정답 쪽이 Top5에 없음 (다른 행·쪽 근거로 답함)", "나경", ["희주", "지나"])
+        return Finding(qid, label, "확인됨", f"{subj} Top5에 없음 (다른 행·쪽 근거로 답함)", "나경", ["희주", "지나"])
     if hit5 is True:
-        return Finding(qid, label, "원인 후보", "정답 쪽은 Top5에 있음 → 생성 누락·다른 행 인용 가능", "지나", ["나경"])
+        return Finding(qid, label, "원인 후보", f"{topic} Top5에 있음 → 생성 누락·다른 행 인용 가능", "지나", ["나경"])
     return Finding(qid, label, "판정 불가", "Hit@5 정보 없음", "강", ["나경", "지나"])
 
 

@@ -259,7 +259,9 @@ def _tab_results(person: str) -> None:
         st.caption(f"응답 상태 · 정상 {s.get('n', 0) - (s.get('errors') or 0)} · 부당 거부 {s.get('unjust_refusals')} · "
                    f"오류 {s.get('errors')} · 타임아웃 {s.get('timeouts')} · 계약 위반 {s.get('contract_fails')}")
 
-    findings = [W.classify(r) for r in rows]
+    # 정답 청크 라벨(gold_chunk_ids)이 있는 문항은 청크 단위로 원인 판정
+    qmap = W.load_question_map([QUESTIONS_PATH, SELF_SPEC, ROOT / "data" / "questions_qsg_draft_v1.json"])
+    findings = [W.classify(r, qmap.get(r.get("query_id"))) for r in rows]
     prev = W.previous_same_set(runs, run)
     diff = W.compare(W.load_rows(prev["run_id"]), rows) if prev else None
     if diff:

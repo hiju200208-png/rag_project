@@ -96,6 +96,17 @@ def test_classify_three_levels_and_owners():
     assert W.classify(_row()).verdict == "-"
 
 
+def test_classify_uses_chunk_labels_over_page_hit():
+    # 쪽(462)은 Top5에 있지만 정답 LAN 행은 18위 → 쪽 기준이면 '과차단 후보(지나)', 청크 기준이면 '검색 누락(나경)'
+    row = _row(abstained=True, scores={"hit5": True}, retrieved_chunk_ids=["X#p462#13", "X#p240#01"])
+    assert W.classify(row).primary == "지나"
+    f = W.classify(row, {"gold_chunk_ids": ["X#p462#04"]})
+    assert (f.verdict, f.primary) == ("확인됨", "나경") and "정답 청크가" in f.cause
+    # 라벨러가 '정답 행이 청크에 없음'을 남긴 문항 → 데이터 담당
+    f = W.classify(_row(abstained=True, scores={"hit5": True}), {"gold_chunk_ids": [], "gold_chunk_note": "행 누락"})
+    assert f.primary == "희주" and "청크 누락" in f.cause
+
+
 def test_compare_and_previous_same_set():
     runs = [{"run_id": "2", "questions": ["A"]}, {"run_id": "1", "questions": ["A"]}, {"run_id": "0", "questions": ["B"]}]
     assert W.previous_same_set(runs, runs[0])["run_id"] == "1"
