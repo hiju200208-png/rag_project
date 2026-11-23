@@ -81,7 +81,12 @@ RETRIEVAL = {
                  "spec_section": {"prefix": "부록 > 사양", "k": 5, "k_comparison": 3, "family_token": False},
                  # 질의 재작성: 일상 표현 → 설명서 용어 토큰을 BM25 질의에 덧붙임 (src/retrieval/rewrite.py).
                  # 11/23: 비교 11 청크 Hit@5 7→10·Recall@20 8→11, 자체 25 MRR 0.68→0.72, 공식 DEV top5 불변
-                 "query_synonyms": True},
+                 "query_synonyms": True,
+                 # 절차 1단계 보장: 상위 window 안에 절차의 중간 단계만 있으면 그 절차의 '1.' 단계를 바로 앞에 넣는다.
+                 # 단일 모델 질문만 (비교 질문은 다른 모델 근거가 밀림: 비교11 CP07 실측). 0이면 끔.
+                 # 11/24: 대표 시나리오 DCP-T830DW 용지 걸림 1단계(321쪽) 9위 → Top5, 다용도 용지함 1단계(337쪽)도 Top5.
+                 # 자체29+DEV10·비교11 지표 불변, 떼어 둔 자체25 쪽 Hit@5 21 → 22 (H5)
+                 "procedure_first_step": {"window": 5}},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.

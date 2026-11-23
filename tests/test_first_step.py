@@ -1,0 +1,46 @@
+"""절차 1단계 보장 (base.ensure_first_step). 색인·API 없이 가짜 청크로."""
+from src.common.schemas import Chunk
+from src.retrieval.base import ensure_first_step
+from src.retrieval.corpus import ChunkStore
+
+
+def _c(cid, page, text, ctype="procedure", section="문제 해결 > 용지 걸림", models=("DCP-T830DW",)):
+    return Chunk(chunk_id=f"D#p{page}#{cid}", document_id="D", applicable_models=list(models), source_url="u",
+                 title="t", section=section, pdf_page=page, version="v", collected_at="c", chunk_type=ctype, text=text)
+
+
+STORE = ChunkStore([
+    _c("01", 320, "용지함에서 인쇄할 경우 LCD에 [Paper Jam]이 표시되면", ctype="text"),
+    _c("01", 321, "1. 전기 콘센트에서 제품의 플러그를 뽑습니다. 2. 용지함을 꺼냅니다."),
+    _c("01", 322, "7. 걸린 용지를 꺼냅니다."),
+    _c("01", 323, "프린트 헤드를 이동합니다."),
+    _c("01", 324, "14. 용지 지지대를 당깁니다. 15. 전원 코드를 연결합니다."),
+    _c("01", 337, "1. 플러그를 뽑습니다.", section="문제 해결 > 다용도 용지함 걸림"),
+    _c("02", 337, "3. 다용도 용지함 커버를 엽니다.", section="문제 해결 > 다용도 용지함 걸림"),
+    _c("01", 458, "무게: 9.6kg", ctype="table_row", section="부록 > 사양"),
+])
+
+
+def ids(hits):
+    return [h[0].split("#", 1)[1] for h in hits]
+
+
+def test_inserts_step_one_before_first_later_step_and_keeps_k():
+    hits = [("D#p323#01", 0.9), ("D#p458#01", 0.8), ("D#p324#01", 0.7), ("D#p320#01", 0.6), ("D#p322#01", 0.5),
+            ("D#p321#01", 0.4)]
+    out = ensure_first_step(hits, STORE, window=5, k=6)
+    assert ids(out) == ["p321#01", "p323#01", "p458#01", "p324#01", "p320#01", "p322#01"]  # 아래에 있던 1단계를 올림
+    assert len(ensure_first_step(hits, STORE, window=5, k=5)) == 5
+
+
+def test_no_change_when_step_one_already_in_window_or_no_procedure():
+    hits = [("D#p321#01", 0.9), ("D#p323#01", 0.8)]
+    assert ensure_first_step(hits, STORE, 5, 5) == hits
+    spec = [("D#p458#01", 0.9), ("D#p320#01", 0.8)]
+    assert ensure_first_step(spec, STORE, 5, 5) == spec
+
+
+def test_each_procedure_gets_its_own_step_one_once():
+    hits = [("D#p323#01", 0.9), ("D#p337#02", 0.8), ("D#p324#01", 0.7)]
+    out = ids(ensure_first_step(hits, STORE, 5, 10))
+    assert out == ["p321#01", "p323#01", "p337#01", "p337#02", "p324#01"]
