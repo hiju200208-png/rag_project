@@ -1,5 +1,204 @@
-"""공개 10문항을 /agent/invoke로 HTTP 호출해 지표 8종 계산 → results/quality_scores.csv. 4일차.
+"""공개 DEV 문항을 /agent/invoke로 HTTP 호출해 지표를 계산한다 (Runner와 같은 조건).
 
-Runner와 같은 조건을 만들려고 함수가 아니라 HTTP로 부른다.
-사용(예정): python -m src.evaluation.run --config C
+사용:
+  python -m src.evaluation.run --endpoint http://127.0.0.1:8000 --config B_hybrid
+  python -m src.evaluation.run --endpoint https://<고정주소>.ngrok-free.app --config C_rerank --llm gpt-6-luna
+  python -m src.evaluation.run --endpoint ... --only Q001,Q003     # 일부 문항만
+  python -m src.evaluation.run --rescore results/eval_runs/<run_id>.jsonl   # questions.json 고친 뒤 다시 채점
+
+남기는 것 (실패·타임아웃도 지우지 않음):
+  results/eval_runs/<run_id>.jsonl          한 줄 = 한 문항 (응답 원본 + 계약 검사 + 점수)
+  results/eval_runs/<run_id>.summary.json   지표 요약
+  results/quality_scores.csv                실행마다 줄 추가
 """
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from src.common.config import QUESTIONS_PATH, RESULTS_DIR
+from src.evaluation import contract, metrics
+from src.evaluation.runner_client import invoke
+
+RUNS_DIR = RESULTS_DIR / "eval_runs"
+SCORES_CSV = RESULTS_DIR / "quality_scores.csv"
+KST = timezone(timedelta(hours=9))
+CSV_COLUMNS = ["run_id", "query_id", "config", "answer", "evidence", "hit5", "abstain_ok", "latency_ms", "cost"]
+REQUIRED_KEYS = {"query_id", "question"}
+
+
+# ------------------------------------------------------------------ 입력
+def load_questions(path: Path, only: set[str] | None = None) -> list[dict]:
+    with open(path, encoding="utf-8") as f:
+        qs = json.load(f)
+    if not isinstance(qs, list) or not qs:
+        sys.exit(f"[실패] {path}에 문항이 없습니다. 공개 DEV 문항을 먼저 넣어 주세요 (data/questions.example.json 참고).")
+    for q in qs:
+        missing = REQUIRED_KEYS - q.keys()
+        if missing:
+            sys.exit(f"[실패] {q.get('query_id', '?')}: 필수 키 없음 {sorted(missing)}")
+        if q.get("answerable", True) and not q.get("gold_evidence"):
+            print(f"[경고] {q['query_id']}: 정답형인데 gold_evidence가 없어 근거·Hit@5를 채점할 수 없습니다")
+    if only:
+        qs = [q for q in qs if q["query_id"] in only]
+    return qs
+
+
+def git_commit() -> str | None:
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                              timeout=5, check=True).stdout.strip()
+    except Exception:  # noqa: BLE001 - git 없는 환경에서도 평가는 돈다
+        return None
+
+
+def make_run_id(config: str, llm: str | None, note: str | None) -> str:
+    parts = [datetime.now(KST).strftime("%Y%m%d-%H%M%S"), config, llm or "llm-unknown"]
+    if note:
+        parts.append(note)
+    return "_".join(p.replace(" ", "-").replace("/", "-") for p in parts)
+
+
+# ------------------------------------------------------------------ 실행
+def run_one(endpoint: str, q: dict, run_id: str, config: str) -> dict:
+    out = invoke(endpoint, q["question"], request_id=f"{run_id}:{q['query_id']}")
+    body = out.body or {}
+    issues = contract.validate(body, out.headers) if out.ok else []
+    return {
+        "run_id": run_id, "config": config, "query_id": q["query_id"], "type": q.get("type"),
+        "question": q["question"], "answerable": q.get("answerable", True),
+        "kind": out.kind, "http_status": out.http_status, "attempts": out.attempts,
+        "latency_ms": out.latency_ms, "size_bytes": out.size_bytes, "error": out.error,
+        "contract_issues": issues, "contract_fail": contract.has_fail(issues),
+        "answer": body.get("answer"), "abstained": body.get("abstained", False),
+        "evidence": body.get("evidence"), "retrieved_chunk_ids": body.get("retrieved_chunk_ids"),
+        "usage": body.get("usage"),
+    }
+
+
+def attach_scores(rows: list[dict], questions: dict[str, dict]) -> None:
+    for r in rows:
+        r["scores"] = metrics.score_item(questions[r["query_id"]], r)
+
+
+def _line(r: dict) -> str:
+    s = r["scores"]
+    if r["kind"] != "ok":
+        status = f"[실패:{r['kind']}] {r['error']}"
+    elif r["contract_fail"]:
+        status = "[계약위반] " + "; ".join(m for lv, m in r["contract_issues"] if lv == "fail")
+    elif s["abstained"]:
+        status = "거부 OK" if s["abstain_ok"] else "부당 거부(오답)"
+    else:
+        ans = "미채점" if s["answer"] is None else f"{s['answer']:.2f}"
+        status = f"answer {ans} · evidence {s['evidence']:.2f} · hit5 {s['hit5']}"
+    retry = f" · 재시도 {r['attempts'] - 1}" if r["attempts"] > 1 else ""
+    return f"  {r['query_id']:<6} {r['latency_ms'] / 1000:5.1f}s{retry}  {status}"
+
+
+def _fmt(v: float | None, pct: bool = True) -> str:
+    if v is None:
+        return "-"
+    return f"{v * 100:.1f}%" if pct else f"{v:.1f}"
+
+
+def print_summary(sm: dict) -> None:
+    lat = sm["latency_ms"]
+    print("\n[요약]")
+    print(f"  추정 공식 점수(Composite) : {_fmt(sm['composite_estimate'], pct=False)}  (= 100×(0.7×Answer+0.3×Evidence), 내부 추정)")
+    print(f"  Answer Accuracy           : {_fmt(sm['answer_accuracy'])}"
+          + (f"  ※ 자동 채점 못 한 문항 {sm['answer_unscored']}개 제외" if sm["answer_unscored"] else ""))
+    print(f"  Evidence Accuracy         : {_fmt(sm['evidence_accuracy'])}  (n={sm['evidence_n']})")
+    print(f"  Hit@5 (참고)              : {_fmt(sm['hit_at_5'])}  (n={sm['hit_n']})")
+    print(f"  Abstention Accuracy       : {_fmt(sm['abstention_accuracy'])}  · 부당 거부 {sm['unjust_refusals']}건")
+    print(f"  Success / Timeout         : {_fmt(sm['success_rate'])} / {_fmt(sm['timeout_rate'])}")
+    print(f"  오류 {sm['errors']} · 계약위반 {sm['contract_fails']} · 타임아웃 {sm['timeouts']} · 재시도 {sm['retries']}")
+    print(f"  Latency ms                : mean {lat['mean']} · p50 {_fmt(lat['p50'], False)} · "
+          f"p95 {_fmt(lat['p95'], False)} · max {lat['max']}")
+    print(f"  Tokens / 문항             : {_fmt(sm['tokens_per_item'], pct=False)}")
+
+
+def save(rows: list[dict], summary: dict, meta: dict) -> Path:
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    run_id = meta["run_id"]
+    log_path = RUNS_DIR / f"{run_id}.jsonl"
+    with open(log_path, "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    with open(RUNS_DIR / f"{run_id}.summary.json", "w", encoding="utf-8") as f:
+        json.dump({**meta, "summary": summary}, f, ensure_ascii=False, indent=2)
+
+    new_file = not SCORES_CSV.exists()
+    with open(SCORES_CSV, "a", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
+        if new_file:
+            w.writeheader()
+        for r in rows:
+            s = r["scores"]
+            w.writerow({"run_id": run_id, "query_id": r["query_id"], "config": r["config"],
+                        "answer": s["answer"], "evidence": s["evidence"], "hit5": s["hit5"],
+                        "abstain_ok": s["abstain_ok"], "latency_ms": r["latency_ms"], "cost": None})
+    return log_path
+
+
+def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None) -> tuple[list, dict, Path]:
+    run_id = make_run_id(config, llm, note)
+    print(f"[실행] {run_id}  →  {endpoint}  ({len(questions)}문항, 문항당 60초·조건부 재시도 1회)")
+    qmap = {q["query_id"]: q for q in questions}
+    rows = []
+    for q in questions:  # Runner처럼 한 문항씩 순서대로
+        r = run_one(endpoint, q, run_id, config)
+        r["scores"] = metrics.score_item(q, r)
+        rows.append(r)
+        print(_line(r), flush=True)
+    summary = metrics.summarize(rows)
+    meta = {"run_id": run_id, "endpoint": endpoint, "config": config, "llm": llm, "note": note,
+            "commit": git_commit(), "started_at": datetime.now(KST).isoformat(timespec="seconds"),
+            "questions": sorted(qmap)}
+    path = save(rows, summary, meta)
+    print_summary(summary)
+    print(f"\n[저장] {path}")
+    return rows, summary, path
+
+
+def read_log(path: Path) -> list[dict]:
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def rescore(log_path: Path, questions_path: Path) -> None:
+    qmap = {q["query_id"]: q for q in load_questions(questions_path)}
+    rows = read_log(log_path)
+    attach_scores(rows, qmap)
+    for r in rows:
+        print(_line(r))
+    print_summary(metrics.summarize(rows))
+
+
+def main() -> None:
+    sys.stdout.reconfigure(errors="replace")  # Windows 콘솔(cp949)
+    p = argparse.ArgumentParser(description="공개 DEV 문항을 Runner 조건으로 평가")
+    p.add_argument("--endpoint", help="경로 없는 기본 주소 (예: http://127.0.0.1:8000)")
+    p.add_argument("--config", default="unknown", help="검색 구성 이름 (A_vector / B_hybrid / C_rerank)")
+    p.add_argument("--llm", default=None, help="생성 모델 이름 (run_id에 기록)")
+    p.add_argument("--note", default=None, help="옵션 표시 (예: cache, rewrite)")
+    p.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
+    p.add_argument("--only", default=None, help="쉼표로 구분한 query_id")
+    p.add_argument("--rescore", type=Path, default=None, help="저장된 로그를 questions.json 기준으로 다시 채점")
+    a = p.parse_args()
+
+    if a.rescore:
+        rescore(a.rescore, a.questions)
+        return
+    if not a.endpoint:
+        p.error("--endpoint가 필요합니다")
+    only = set(a.only.split(",")) if a.only else None
+    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note)
+
+
+if __name__ == "__main__":
+    main()
