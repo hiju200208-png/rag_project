@@ -27,7 +27,8 @@ NUMBER_RE = re.compile(
     rf"(?:\s*(?P<unit>{NUMERIC_UNIT_PATTERN})(?![A-Za-z])|(?=\b|[^A-Za-z가-힣]))",
     re.IGNORECASE,
 )
-WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
+# 한글·영문을 따로 자른다: "MB입니다"가 한 단어가 되면 단위(MB)가 항목명으로 잘못 비교된다
+WORD_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{2,}")
 NEGATIVE_SUPPORT_MARKERS = (
     "지원하지 않", "지원하지 못", "지원되지", "미지원",
     "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
@@ -196,7 +197,23 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             )
             if not (negative and other_requested_is_supported):
                 return False
+        # "두 모델 모두 ~입니다"처럼 모델명을 나열하지 않는 공통 결론: 인용 근거가 질문한 모델 전부에 적용될 때만
+        # 모든 모델에 대한 근거로 인정한다 (11/23 비교 질문 CP10 정답 오차단). 네트워크 지원 주장은 모델별 직접 근거 필요
+        if len(requested_models) >= 2 and any(marker in plain_claim for marker in BOTH_MODELS_MARKERS):
+            covers_all = all(any(m in c.applicable_models for c in cited) for m in requested_models)
+            if covers_all:
+                if _is_network_support_claim(plain_claim) and not any(
+                    marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS
+                ) and not all(
+                    any(_directly_supports_network_model(c.text, m) for c in cited if m in c.applicable_models)
+                    for m in requested_models
+                ):
+                    return False
+                mentioned |= set(requested_models)
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+
+
+BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
 
 
 def _model_claim_segment(claim: str, model: str, requested_models: list[str]) -> str:
@@ -278,8 +295,13 @@ def _normalize_unit(unit: str | None) -> str:
     return re.sub(r"\s+", "", unit or "").lower()
 
 
-def _clause_at(text: str, position: int) -> str:
-    separators = "/|;•\n\r,"
+ANSWER_CLAUSE_SEPARATORS = "/|;•\n\r,"
+# 근거(청크) 쪽은 쉼표로 자르지 않는다: 사양 행 "(DCP-L2605DW, …, MFC-L2805DW): 256 MB"처럼 괄호 안 모델 목록의 쉼표가
+# 항목명("메모리 용량 › 표준")을 값에서 떼어 내 정답도 항목 불일치로 거부됐다 (11/23 비교 질문 CP01·CP10)
+CITED_CLAUSE_SEPARATORS = "/|;•\n\r"
+
+
+def _clause_at(text: str, position: int, separators: str = ANSWER_CLAUSE_SEPARATORS) -> str:
     start = max(text.rfind(sep, 0, position) for sep in separators) + 1
     ends = [text.find(sep, position) for sep in separators]
     valid_ends = [end for end in ends if end >= 0]
@@ -288,7 +310,7 @@ def _clause_at(text: str, position: int) -> str:
 
 
 def _numeric_clause_token_sets(text: str) -> list[set[str]]:
-    clauses = re.split(r"[/|;•\n\r,]+", text)
+    clauses = re.split(r"[/|;•\n\r]+", text)
     return [_word_tokens(clause) for clause in clauses if NUMBER_RE.search(clause)]
 
 
@@ -310,7 +332,7 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
                 cited_unit = _normalize_unit(value_match.group("unit"))
                 if unit and cited_unit != unit:
                     continue
-                cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start()))
+                cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start(), CITED_CLAUSE_SEPARATORS))
                 label_score = len(answer_tokens & cited_tokens)
                 label_match = not answer_tokens or (label_score > 0 and label_score == best_label_score)
                 if label_match:
@@ -318,9 +340,47 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
                     break
             if supported:
                 break
-        if not supported:
+        clause = _clause_at(normalized_claim, match.start())
+        if not supported and not _is_derived_value(number, unit, cited_texts, clause):
             return False
     return True
+
+
+def _as_float(text: str) -> float | None:
+    try:
+        return float(text.replace(",", ""))
+    except ValueError:
+        return None
+
+
+DERIVED_VALUE_MARKERS = ("차이", "더 ", "더많", "더 많", "더 적", "더 무겁", "더 가볍", "더 크", "더 작", "더 빠르", "더 느리",
+                         "많습니다", "적습니다", "무겁습니다", "가볍습니다", "빠릅니다", "느립니다", "합계", "합쳐", "총 ")
+
+
+def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], clause: str) -> bool:
+    """비교 답변의 계산값(두 근거 값의 차이·합, 예: 8.6 kg - 7.2 kg = 1.4 kg)은 근거가 있는 값으로 본다.
+
+    답 문장에 비교·합계 표현이 있고, 같은 단위(답에 단위가 있으면)인 인용 근거의 서로 다른 두 숫자(0 제외)의
+    차이 또는 합과 정확히 같을 때만 인정한다. 근거 값을 다른 항목으로 옮겨 쓰는 오답은 여전히 거부된다.
+    """
+    if not any(marker in clause for marker in DERIVED_VALUE_MARKERS):
+        return False
+    target = _as_float(number)
+    if target is None or target == 0:
+        return False
+    values = []
+    for cited_text in cited_texts:
+        for m in NUMBER_RE.finditer(cited_text):
+            if unit and _normalize_unit(m.group("unit")) != unit:
+                continue
+            v = _as_float(m.group("number"))
+            if v is not None and v != 0:
+                values.append(v)
+    for i, a in enumerate(values):
+        for b in values[i + 1:]:
+            if abs(abs(a - b) - target) < 1e-6 or abs((a + b) - target) < 1e-6:
+                return True
+    return False
 
 
 def _base_result(*, status: Status, answer_text: str, requested_models: list[str]) -> AgentResult:
