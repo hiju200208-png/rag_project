@@ -340,6 +340,64 @@ def classify(row: dict) -> Finding:
     return Finding(qid, label, "판정 불가", "Hit@5 정보 없음", "강", ["나경", "지나"])
 
 
+# ------------------------------------------------------------------ 비교 조건 (같은 문항이어도 조건이 다르면 효과 비교가 아님)
+def sidecar_path(run_id: str, runs_dir: Path = RUNS_DIR) -> Path:
+    """S7에서 실행한 평가에 붙이는 실행 조건 기록. run.py(윤강) 출력은 건드리지 않고 옆에 둔다."""
+    return runs_dir / f"{run_id}.s7.json"
+
+
+def write_sidecar(run_id: str, info: dict, runs_dir: Path = RUNS_DIR) -> None:
+    sidecar_path(run_id, runs_dir).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def run_conditions(run: dict, runs_dir: Path = RUNS_DIR) -> dict:
+    """비교에 쓰는 조건: 커밋 · 구성 이름 · 생성 모델 · 색인 fingerprint · 문제은행 파일 해시.
+    색인·문제은행은 S7에서 실행한 경우에만 기록돼 있다 (없으면 None = 미기록)."""
+    side = {}
+    p = sidecar_path(run.get("run_id", ""), runs_dir)
+    if p.exists():
+        try:
+            side = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            side = {}
+    return {"commit": run.get("commit"), "server_commit": side.get("server_commit"), "config": run.get("config"),
+            "llm": run.get("llm"),
+            "index_fingerprint": side.get("index_fingerprint"), "questions_sha256": side.get("questions_sha256")}
+
+
+CONDITION_LABELS = {"commit": "작업 폴더 커밋", "server_commit": "서버 커밋", "config": "구성 이름", "llm": "생성 모델",
+                    "index_fingerprint": "색인 fingerprint", "questions_sha256": "문제은행 파일"}
+
+
+def comparison_notes(prev: dict, run: dict, runs_dir: Path = RUNS_DIR) -> list[str]:
+    """두 실행의 조건 차이. 커밋이 다른 건 의도된 비교일 수 있어 '다름'으로만 알린다.
+    색인·문제은행이 미기록이면 같은 조건인지 확인할 수 없다고 표시한다 (같다고 가정하지 않음)."""
+    a, b = run_conditions(prev, runs_dir), run_conditions(run, runs_dir)
+    notes = []
+    for k, label in CONDITION_LABELS.items():
+        if a[k] is None or b[k] is None:
+            if k in ("server_commit", "index_fingerprint", "questions_sha256"):
+                notes.append(f"{label} 미기록 — 같은 조건인지 확인 불가")
+        elif a[k] != b[k]:
+            notes.append(f"{label} 다름: {str(a[k])[:12]} → {str(b[k])[:12]}")
+    return notes
+
+
+def request_log_for(request_id: str, path: Path = REQUEST_LOG) -> list[dict]:
+    """평가 문항(request_id = '<run_id>:<query_id>')에 해당하는 서버 요청 기록. 로그가 없으면 []."""
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("request_id") == request_id:
+            out.append(r)
+    return out
+
+
 def compare(prev_rows: list[dict], rows: list[dict]) -> dict[str, list[str]]:
     """같은 문항의 이전 실행 대비 개선·악화 (answer 점수 + 부당 거부 기준)."""
     def score(r):

@@ -105,6 +105,26 @@ def test_compare_and_previous_same_set():
     assert W.compare(prev, now) == {"개선": ["A"], "악화": ["B"]}
 
 
+def test_comparison_notes_and_sidecar(tmp_path):
+    a = {"run_id": "r1", "commit": "aaa", "config": "B_hybrid", "llm": "gpt-6-luna"}
+    b = {"run_id": "r2", "commit": "bbb", "config": "B_hybrid", "llm": "gpt-6-luna"}
+    notes = W.comparison_notes(a, b, tmp_path)
+    assert "작업 폴더 커밋 다름: aaa → bbb" in notes and any("서버 커밋 미기록" in n for n in notes)
+    assert any("색인 fingerprint 미기록" in n for n in notes)  # 기록 없으면 같다고 가정하지 않음
+    W.write_sidecar("r1", {"server_commit": "s1", "index_fingerprint": "f1", "questions_sha256": "q1"}, tmp_path)
+    W.write_sidecar("r2", {"server_commit": "s1", "index_fingerprint": "f2", "questions_sha256": "q1"}, tmp_path)
+    notes = W.comparison_notes(a, b, tmp_path)
+    assert "색인 fingerprint 다름: f1 → f2" in notes and not any("문제은행" in n for n in notes)
+
+
+def test_request_log_for_matches_request_id(tmp_path):
+    p = tmp_path / "agent.jsonl"
+    p.write_text('{"request_id": "run1:DEV-01", "http_status": 500, "failed_stage": "generation"}\n'
+                 'not json\n{"request_id": "run1:DEV-02", "http_status": 200}\n', encoding="utf-8")
+    assert [r["http_status"] for r in W.request_log_for("run1:DEV-01", p)] == [500]
+    assert W.request_log_for("x", tmp_path / "none.jsonl") == []
+
+
 def test_missing_request_log_is_not_zero_errors(tmp_path):
     s = W.request_log_summary(W.ROOT / "logs" / "__none__.jsonl")
     assert s["collected"] is False and "미수집" in s["reason"]

@@ -209,6 +209,24 @@ def _tab_run(endpoint: str) -> None:
                 area.code("\n".join(lines[-40:]))
             code = proc.wait()
             box.update(label=f"완료 (종료 코드 {code})", state="complete" if code == 0 else "error")
+        # 실행 조건(색인 fingerprint · 문제은행 파일 해시)을 결과 옆에 남겨, 나중 비교 때 같은 조건인지 확인
+        run_id = next((ln.split()[1] for ln in lines if ln.startswith("[실행]") and len(ln.split()) > 1), None)
+        if run_id and code == 0:
+            import hashlib
+            try:
+                manifest = json.loads((INDEX_DIR / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                manifest = {}
+            try:  # run.py의 commit은 '작업 폴더' 커밋이라, 실제로 답한 서버 커밋을 따로 남긴다
+                server_commit = requests.get(f"{endpoint}/health", timeout=5).json().get("commit")
+            except (requests.RequestException, ValueError):
+                server_commit = None
+            W.write_sidecar(run_id, {
+                "server_commit": server_commit,
+                "index_fingerprint": manifest.get("fingerprint"), "chunks": manifest.get("chunks"),
+                "questions_file": str(qfile.relative_to(ROOT)),
+                "questions_sha256": hashlib.sha256(qfile.read_bytes()).hexdigest(), "only": only,
+                "endpoint": endpoint, "local_head": _git_head()})
         st.rerun()
 
 
@@ -247,6 +265,10 @@ def _tab_results(person: str) -> None:
     if diff:
         st.markdown(f"**이전 동일 문항 실행 대비** ({prev['run_id']}) · 개선 {', '.join(diff['개선']) or '없음'} · "
                     f"악화 {', '.join(diff['악화']) or '없음'}")
+        notes = W.comparison_notes(prev, run)
+        if notes:
+            st.caption("비교 조건: " + " · ".join(notes)
+                       + ". 생성이 temperature 1이라 1회 비교는 1~2점 흔들릴 수 있어요.")
     only_mine = st.toggle(f"{W.PEOPLE[person]} 관련 문항만 (주담당·연관 포함)", value=False)
     fdf = pd.DataFrame([{
         "문항": f.query_id, "유형": r.get("type"), "결과": f.outcome, "판정": f.verdict, "원인": f.cause,
@@ -262,6 +284,14 @@ def _tab_results(person: str) -> None:
         st.markdown(f"**답변** {row.get('answer')}")
         st.json({"evidence": row.get("evidence"), "scores": row.get("scores"),
                  "retrieved_chunk_ids(top5)": (row.get("retrieved_chunk_ids") or [])[:5], "usage": row.get("usage")})
+        # 같은 request_id의 서버 기록 (실패 단계·근거 검증 실패 여부). 이 PC의 로컬 서버 로그만
+        logs = W.request_log_for(f"{run['run_id']}:{pick}")
+        st.markdown("**서버 요청 기록** (`logs/agent.jsonl`, request_id로 연결)")
+        if logs:
+            st.json([{k: lg.get(k) for k in ("ts", "http_status", "status", "failed_stage", "error",
+                                             "grounding_failure", "latency_ms", "retry_count")} for lg in logs])
+        else:
+            st.caption("이 문항의 서버 기록이 없어요 — 다른 PC·서버에서 실행했거나 로그가 남지 않은 경우예요 (오류 0건이라는 뜻 아님).")
     md = W.report_markdown(run, findings, diff, prev)
     st.download_button("자동 보고서 내려받기 (.md)", md, file_name=f"{run['run_id']}.report.md")
     with st.expander("보고서 미리보기"):
