@@ -68,7 +68,9 @@ RETRIEVAL = {
     #   모델군 이름으로 쓰는 문장을 찾기 위해 (예: 팩스 미지원 문장 13위 → 1위)
     # - rrf_k 60 → 20: 상위 순위 차이를 더 크게 반영
     "B_hybrid": {"vector_k": 20, "bm25_k": 20, "rrf_k": 20, "top_k": 20, "vector_strip_model_codes": True,
-                 "bm25_family_token": True},
+                 "bm25_family_token": True,
+                 # E1 실험 (11/23): 비교 질문의 모델별 BM25 질의에서 다른 비교 모델 코드 제거. 채택 전 기본 끔
+                 "comparison_drop_other_codes": False},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.

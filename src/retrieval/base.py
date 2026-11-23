@@ -20,7 +20,7 @@ from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
 from src.retrieval.rerank import LlmFn, LlmUsage, rerank_lists
-from src.retrieval.tokenizer import family_tokens, strip_model_codes
+from src.retrieval.tokenizer import family_tokens, remove_model_codes, strip_model_codes
 from src.retrieval.vector import VectorIndex
 
 METHODS = ("A_vector", "B_hybrid", "C_rerank")
@@ -84,7 +84,8 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
 
         base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
-        lists = [_search_one(query, base, g, store, bm25, vector, embed) for g in groups]
+        lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed)
+                 for g in groups]
         if method == "C_rerank":
             b_order = _b_final_order(lists)  # 재정렬 전 B의 실제 최종 순서 (k로 자르기 전 전체)
             lists, outcome = rerank_lists(query, filter_models, lists, store, llm_fn)
@@ -100,6 +101,18 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
     return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
+
+
+def _group_query(query: str, group: list[str], filter_models: list[str], method: str) -> str:
+    """비교 질문(모델 2개 이상)의 모델별 하위 검색 질의.
+
+    comparison_drop_other_codes가 켜져 있으면 이 하위 검색의 대상이 아닌 *다른 비교 모델* 코드를 질의에서 뺀다.
+    두 모델 코드가 모두 남아 있으면 BM25에서 '두 모델명만 나열한 청크'가 두 토큰을 다 맞춰 실제 값 행보다 앞서기 때문이다
+    (11/23 STEP 0 진단). 단일 모델 질문·A_vector에는 영향이 없다 (Vector 질의는 이미 모델 코드를 모두 뺀다).
+    """
+    if len(filter_models) < 2 or not RETRIEVAL.get(method, {}).get("comparison_drop_other_codes", False):
+        return query
+    return remove_model_codes(query, [m for m in filter_models if m not in group])
 
 
 def _b_final_order(lists: list[Hits]) -> Hits:
