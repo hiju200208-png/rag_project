@@ -215,6 +215,34 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
 
 
 BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
+PARTIAL_KEEP_FAST = 0.8  # 첫 답에서 이 비율 이상의 사실 줄이 근거를 통과하면 재생성 없이 그 줄들로 답한다
+PARTIAL_KEEP_MIN = 0.5  # 교정 답변까지 실패했을 때 부분 답변으로 내보낼 최소 비율
+
+
+def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio: float) -> str | None:
+    """근거 검증을 통과한 줄만 남긴 답변. 사실 줄의 keep_ratio 이상이 남고, 남긴 답 전체가 다시 검증을 통과할 때만.
+
+    통과하지 못한 줄(근거 없는 수치·항목 불일치·인용 없음)은 버린다 → 근거 없는 주장은 답에 남지 않는다.
+    """
+    lines = [line for line in re.split(r"\r?\n+", text) if line.strip()]
+    kept, factual, passed = [], 0, 0
+    for line in lines:
+        if _is_heading_line(line, requested_models):
+            kept.append(line)
+            continue
+        factual += 1
+        line_models = [m for m in requested_models if m in line]
+        if not line_models and any(marker in line for marker in BOTH_MODELS_MARKERS):
+            line_models = list(requested_models)
+        if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks):
+            kept.append(line)
+            passed += 1
+    if not factual or passed == factual or passed / factual < keep_ratio:
+        return None
+    subset = "\n".join(kept)
+    if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks):
+        return None
+    return subset
 HEADING_MAX_CHARS = 30
 
 
@@ -537,9 +565,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return insufficient_result()
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    if not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks):
-        if time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
+    first_failed = not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks)
+    if first_failed:
+        # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
+        subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_FAST)
+        if subset:
+            reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
+            evidence_chunks = _cited_chunks(subset, chunks)
+            first_failed = False
+    if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
+        subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+        if not subset:
             return grounding_error_result("근거 검증 실패 후 교정 재시도를 시작할 시간이 부족합니다")
+        reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
+        first_failed = False
+    if first_failed:
         retry_count = 1
         correction_prompt = (
             f"{prompt}\n\n"
@@ -575,9 +615,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if not corrected_evidence or not _claims_are_grounded(
             corrected.text, requested_models, chunks
         ):
-            return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
+            # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
+            subset = (_grounded_subset(corrected.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+                      or _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN))
+            if not subset:
+                return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
+            corrected = LlmReply(text=subset, input_tokens=corrected.input_tokens,
+                                 output_tokens=corrected.output_tokens)
+            corrected_evidence = _cited_chunks(subset, chunks)
         reply = corrected
         evidence_chunks = corrected_evidence
+    evidence_chunks = _cited_chunks(reply.text, chunks)
 
     metrics = current_metrics()
     evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}

@@ -609,7 +609,9 @@ def test_uncited_additional_claim_is_rejected(monkeypatch):
 
     result = module.answer("MFC-L2885DW LCD 크기는?")
 
-    assert result.status == Status.GENERATION_ERROR
+    # 인용 없는 추가 주장은 답에 남지 않는다: 그 줄만 버리고 근거 있는 줄로 답한다 (부분 답변)
+    assert result.status == Status.ANSWERED
+    assert "팩스" not in result.answer and "2.7인치" in result.answer
 
 
 @pytest.mark.parametrize(
@@ -831,3 +833,20 @@ def test_heading_lines_do_not_need_citation_but_facts_do():
     assert not _is_heading_line("**DCP-T830DW는 잉크젯입니다**", ms)  # 모델 코드 = 사실 주장
     assert not _is_heading_line("**최대 920 W**", ms)  # 숫자 = 사실 주장
     assert not _is_heading_line("용지를 넣고 시작 버튼을 누릅니다.", ms)  # 일반 문장
+
+
+def test_grounded_subset_drops_only_unsupported_lines():
+    from src.common.schemas import Chunk
+    from src.generation.answer import _grounded_subset
+
+    c = Chunk(chunk_id="MAN-LASER-CVL2508#p622#06", document_id="MAN-LASER-CVL2508", title="t", source_url="u",
+              section="부록 > 사양", pdf_page=622, text="전원: 220 V~240 V AC 50/60 Hz\n소비 전력 (평균) › 피크: 약 920 W",
+              applicable_models=["MFC-L2805DW"], chunk_type="table_row", version="test", collected_at="2026-11-23")
+    good = "MFC-L2805DW의 피크 소비 전력은 약 920 W입니다. [MAN-LASER-CVL2508#p622#06]"
+    bad = "MFC-L2805DW의 대기 전력은 약 7 W입니다. [MAN-LASER-CVL2508#p622#06]"
+    ms = ["MFC-L2805DW"]
+    # 절반만 근거 통과: 0.5 기준이면 근거 있는 줄만 남기고, 0.8 기준이면 부분 답변을 만들지 않는다
+    assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.5) == good
+    assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.8) is None
+    assert _grounded_subset(good, ms, [c], 0.5) is None  # 이미 전부 통과하면 부분 답변이 아니다
+    assert _grounded_subset(bad, ms, [c], 0.5) is None  # 남는 줄이 없으면 만들지 않는다
