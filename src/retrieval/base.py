@@ -145,7 +145,10 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         # 상위 k개를 세 번째 목록으로 RRF에 넣는다. 추가 API 호출 없음. 근거: docs/search-comparison.md "DEV-2"절
         spec_ids = store.ids_in_section(spec["prefix"])
         spec_allowed = spec_ids & allowed if allowed is not None else spec_ids
-        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=extra))
+        # 사양 목록에는 모델군 토큰('mfc')을 붙이지 않는다: 모델 필터로 이미 범위가 정해졌고, 붙이면 "이 기능은 MFC 모델에서
+        # 사용할 수 있습니다" 같은 짧은 각주가 사양 행보다 앞선다 (DEV-02 사양 목록 2위 → 1위)
+        spec_extra = extra if spec.get("family_token", False) else []
+        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=spec_extra))
     return rrf(lists, rrf_k=cfg["rrf_k"])
 
 
