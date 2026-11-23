@@ -272,6 +272,52 @@ def test_positive_and_negative_models_on_one_line_are_checked_separately(monkeyp
     assert result.status == Status.GENERATION_ERROR
 
 
+def test_shared_positive_predicate_is_checked_for_each_model(monkeypatch):
+    conditional = chunk("MAN-LASER-CVL2508#p581#01")
+    conditional.applicable_models = ["HL-L2464DW"]
+    conditional.text = "[유선 LAN] (유선 네트워크 모델의 경우): 네트워크 설정 메뉴입니다."
+    specification = chunk("MAN-LASER-CVL2508#p627#15")
+    specification.applicable_models = ["MFC-L2805DW"]
+    specification.text = "LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(
+        monkeypatch,
+        [conditional.chunk_id, specification.chunk_id],
+        [conditional, specification],
+    )
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            "HL-L2464DW와 MFC-L2805DW 모두 유선 LAN을 지원합니다. "
+            f"[{conditional.chunk_id}] [{specification.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_wireless_positive_and_wired_negative_is_not_wired_support(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["HL-L2464DW"]
+    c.text = "HL-L2464DW는 무선 LAN을 지원합니다. 유선 LAN은 지원하지 않습니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"HL-L2464DW는 유선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p625#01")
     c.text = "팩스 스캔 너비 최대 208 mm, 인쇄 너비 최대 207.4 mm"

@@ -172,7 +172,8 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             )
             model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
             if positive_support_claim and _is_network_support_claim(model_claim) and not any(
-                _directly_supports_network_model(chunk.text, model) for chunk in model_chunks
+                _directly_supports_network_model(chunk.text, model, model_claim)
+                for chunk in model_chunks
             ):
                 return False
             if model_chunks:
@@ -195,7 +196,14 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
         if other != model and claim.find(other, start + len(model)) >= 0
     ]
     end = min(later_models) if later_models else len(claim)
-    return claim[start:end]
+    segment = claim[start:end]
+    has_own_predicate = any(
+        marker in segment for marker in POSITIVE_SUPPORT_MARKERS + NEGATIVE_SUPPORT_MARKERS
+    )
+    if later_models and not has_own_predicate:
+        last_model_end = max(claim.rfind(item) + len(item) for item in requested_models if item in claim)
+        segment += claim[last_model_end:]
+    return segment
 
 
 def _is_network_support_claim(claim: str) -> bool:
@@ -203,12 +211,33 @@ def _is_network_support_claim(claim: str) -> bool:
     return "유선lan" in compact or "무선lan" in compact
 
 
-def _directly_supports_network_model(text: str, model: str) -> bool:
-    """Require an explicit model-specific LAN specification, not a conditional menu sentence."""
+def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
+    """Require a positive model-specific wired/wireless LAN specification."""
     if CONDITIONAL_NETWORK_MODEL_RE.search(text):
         return False
     compact = re.sub(r"\s+", "", text).lower()
-    return model.lower() in compact and "lan" in compact
+    if model.lower() not in compact:
+        return False
+
+    claim_compact = re.sub(r"\s+", "", claim).lower()
+    kind = "wired" if "유선lan" in claim_compact else "wireless"
+    label = "유선" if kind == "wired" else "무선"
+    negative = re.search(
+        rf"{label}\s*LAN.{{0,40}}(?:지원하지\s*않|지원하지\s*못|지원되지|미지원|불가)",
+        text,
+        re.IGNORECASE,
+    )
+    if negative:
+        return False
+    positive = re.search(
+        rf"{label}\s*LAN.{{0,40}}(?:지원(?!하지|되지)|사용\s*가능|이용\s*가능|적용)",
+        text,
+        re.IGNORECASE,
+    )
+    if positive:
+        return True
+    indicators = ("10base", "100base", "ethernet") if kind == "wired" else ("802.11", "wi-fi", "wifi")
+    return any(indicator in compact for indicator in indicators)
 
 
 def _word_tokens(text: str) -> set[str]:
