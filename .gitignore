@@ -34,3 +34,6 @@ venv/
 Thumbs.db
 .vscode/
 .idea/
+
+# --- 서버 요청 기록 (질문 해시·상태·지연. Hidden 문항 관련이라 커밋 금지) ---
+logs/
