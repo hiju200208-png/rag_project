@@ -44,6 +44,27 @@ def test_abstention_is_explicit_and_has_no_evidence():
     assert response.evidence == []
 
 
+def test_invoke_returns_normal_response_for_insufficient_evidence(monkeypatch):
+    from src.generation import answer as answer_module
+
+    monkeypatch.setattr(
+        answer_module,
+        "answer",
+        lambda question: AgentResult(
+            status=Status.INSUFFICIENT_EVIDENCE,
+            answer="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            retrieved_chunk_ids=["MAN-LASER-CVL2508#p622#02"],
+            metrics=Metrics(input_tokens=20, output_tokens=7),
+        ),
+    )
+
+    response = api.invoke(SimpleRequest("MFC-L2805DW의 누적 국내 판매량은 몇 대입니까?"))
+
+    assert response.abstained is True
+    assert response.evidence == []
+    assert response.usage.total_tokens == 27
+
+
 def test_health_is_json_object_with_commit(monkeypatch):
     api.git_short_sha.cache_clear()
     monkeypatch.setenv("GIT_COMMIT_SHA", "abcdef123456")

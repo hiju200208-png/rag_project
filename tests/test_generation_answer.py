@@ -116,6 +116,8 @@ def test_partial_or_unbracketed_chunk_id_is_not_a_valid_citation(monkeypatch):
 def test_exact_citations_are_deduplicated_in_first_mention_order(monkeypatch):
     first = chunk("MAN-LASER-CVL2508#p623#01")
     second = chunk("MAN-LASER-CVL2508#p623#02")
+    first.applicable_models = ["DCP-L2640DW"]
+    second.applicable_models = ["HL-L2464DW"]
     patch_retrieval(monkeypatch, [first.chunk_id, second.chunk_id], [first, second])
     text = (
         f"HL-L2464DW는 A입니다. [{second.chunk_id}] "
@@ -142,6 +144,66 @@ def test_comparison_requires_a_grounded_claim_for_each_model(monkeypatch):
     result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
 
     assert result.status == Status.GENERATION_ERROR
+    assert result.citations == []
+
+
+def test_comparison_rejects_unrelated_chunks_even_with_valid_ids(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p622#04")
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"HL-L2464DW는 10.1 kg입니다. [{c.chunk_id}]\n"
+        f"DCP-L2640DW는 11.4 kg입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN (MFC-L2805DW): 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]\n"
+        f"HL-L2464DW는 적용 모델 목록에 포함되지 않아 지원하지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p625#01")
+    c.text = "팩스 스캔 너비 최대 208 mm, 인쇄 너비 최대 207.4 mm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"스캔 너비는 209 mm입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 팩스 스캔 너비는 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(module.INSUFFICIENT_MARKER, 20, 7),
+    )
+
+    result = module.answer("MFC-L2805DW의 누적 국내 판매량은 몇 대입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
     assert result.citations == []
 
 

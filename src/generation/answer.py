@@ -18,6 +18,8 @@ from src.common.schemas import AgentResult, Citation, Metrics, Status
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
+NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d[\d,.]*(?![A-Za-z0-9])")
+NEGATIVE_SUPPORT_MARKERS = ("지원하지", "지원되지", "미지원", "포함되지 않", "없습니다", "불가")
 
 
 @dataclass(frozen=True)
@@ -122,21 +124,38 @@ def _cited_chunks(text: str, chunks) -> list:
     return cited
 
 
-def _comparison_is_grounded(text: str, requested_models: list[str], chunks) -> bool:
-    """Require every compared model to occur in a claim carrying an exact valid citation."""
-    if len(requested_models) < 2:
-        return True
-    valid_ids = {chunk.chunk_id for chunk in chunks}
+def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
+    """Reject claims whose cited chunks cannot support their model scope or numeric values.
+
+    A model absent from an applicability list may only be used for an explicit negative-support
+    conclusion when the same cited list applies to another requested model (for example DEV-06).
+    """
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
     # A comparison row may contain several short sentences followed by one or more citations.
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
-    claims = re.split(r"\r?\n+", text)
-    for model in requested_models:
-        if not any(
-            model in claim and any(cited_id in valid_ids for cited_id in INLINE_CITATION_RE.findall(claim))
-            for claim in claims
-        ):
-            return False
-    return True
+    claims = [claim for claim in re.split(r"\r?\n+", text) if claim.strip()]
+    mentioned = set()
+    for claim in claims:
+        cited = [by_id[cid] for cid in INLINE_CITATION_RE.findall(claim) if cid in by_id]
+        if not cited:
+            continue
+        cited_text = " ".join(chunk.text for chunk in cited).replace(",", "")
+        for number in NUMBER_RE.findall(INLINE_CITATION_RE.sub("", claim)):
+            if number.replace(",", "") not in cited_text:
+                return False
+        for model in requested_models:
+            if model not in claim:
+                continue
+            mentioned.add(model)
+            if any(model in chunk.applicable_models for chunk in cited):
+                continue
+            negative = any(marker in claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            other_requested_is_supported = any(
+                set(chunk.applicable_models) & (set(requested_models) - {model}) for chunk in cited
+            )
+            if not (negative and other_requested_is_supported):
+                return False
+    return not (len(requested_models) >= 2 and mentioned != set(requested_models))
 
 
 def _base_result(*, status: Status, answer_text: str, requested_models: list[str]) -> AgentResult:
@@ -250,7 +269,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    if not evidence_chunks or not _comparison_is_grounded(reply.text, requested_models, chunks):
+    if not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks):
         return AgentResult(
             status=Status.GENERATION_ERROR,
             requested_models=requested_models,
