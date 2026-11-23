@@ -1,0 +1,47 @@
+{
+  "run_id": "20261123-172508_B_hybrid_gpt-6-luna_local-84b65ad",
+  "endpoint": "http://127.0.0.1:8000",
+  "config": "B_hybrid",
+  "llm": "gpt-6-luna",
+  "note": "local-84b65ad",
+  "commit": "84b65ad",
+  "started_at": "2026-11-23T17:25:34+09:00",
+  "questions": [
+    "DEV-01",
+    "DEV-02",
+    "DEV-03",
+    "DEV-04",
+    "DEV-05",
+    "DEV-06",
+    "DEV-07",
+    "DEV-08",
+    "DEV-09",
+    "DEV-10"
+  ],
+  "summary": {
+    "n": 10,
+    "answer_accuracy": 0.6666666666666666,
+    "answer_unscored": 7,
+    "evidence_accuracy": 0.7142857142857143,
+    "evidence_n": 7,
+    "hit_at_5": 0.625,
+    "hit_n": 8,
+    "abstention_accuracy": 0.9,
+    "unjust_refusals": 1,
+    "success_rate": 1.0,
+    "timeout_rate": 0.0,
+    "errors": 0,
+    "contract_fails": 0,
+    "timeouts": 0,
+    "retries": 0,
+    "latency_ms": {
+      "completed_n": 10,
+      "mean": 2560.1,
+      "p50": 1988.15,
+      "p95": 5635.085,
+      "max": 5794.7
+    },
+    "tokens_per_item": 1569.3,
+    "composite_estimate": 68.09523809523809
+  }
+}
