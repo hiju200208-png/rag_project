@@ -1,1 +1,72 @@
-[]
+[
+  {
+    "query_id": "DEV-01",
+    "question": "DCP-T830DW는 어떤 방식의 프린터입니까?",
+    "type": "spec",
+    "gold_evidence": [{"document_id": "MAN-INKJET-CVT830", "pdf_page": 456}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-02",
+    "question": "MFC-L2885DW의 인쇄 방법은 무엇입니까?",
+    "type": "spec",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-03",
+    "question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?",
+    "type": "spec",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-04",
+    "question": "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
+    "type": "spec",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 624}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-05",
+    "question": "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
+    "type": "spec",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-06",
+    "question": "HL-L2464DW와 MFC-L2805DW 중 유선 LAN(이더넷)을 지원하는 모델은 무엇입니까?",
+    "type": "model_distinction",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 627}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-07",
+    "question": "HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?",
+    "type": "model_distinction",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 623}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-08",
+    "question": "MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?",
+    "type": "compound",
+    "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 625}],
+    "answerable": true
+  },
+  {
+    "query_id": "DEV-09",
+    "question": "DCP-T830DW의 공식 A/S 센터 운영 시간은 몇 시부터 몇 시까지입니까?",
+    "type": "insufficient_info",
+    "gold_evidence": [],
+    "answerable": false
+  },
+  {
+    "query_id": "DEV-10",
+    "question": "MFC-L2805DW의 누적 국내 판매량은 몇 대입니까?",
+    "type": "insufficient_info",
+    "gold_evidence": [],
+    "answerable": false
+  }
+]
