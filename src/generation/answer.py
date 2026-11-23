@@ -27,6 +27,8 @@ WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
 NEGATIVE_SUPPORT_MARKERS = (
     "지원하지", "지원되지", "미지원", "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
 )
+POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
+CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
 LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
     "얼마", "무엇", "최대", "최소", "이하", "이상", "정도", "약", "the",
@@ -154,11 +156,20 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
         plain_claim = INLINE_CITATION_RE.sub("", claim)
         if not _numeric_pairs_are_supported(plain_claim, cited):
             return False
+        positive_support_claim = (
+            any(marker in plain_claim for marker in POSITIVE_SUPPORT_MARKERS)
+            and not any(marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+        )
         for model in requested_models:
             if model not in plain_claim:
                 continue
             mentioned.add(model)
-            if any(model in chunk.applicable_models for chunk in cited):
+            model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
+            if positive_support_claim and model_chunks and all(
+                CONDITIONAL_NETWORK_MODEL_RE.search(chunk.text) for chunk in model_chunks
+            ):
+                return False
+            if model_chunks:
                 continue
             negative = any(marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS)
             other_requested_is_supported = any(
