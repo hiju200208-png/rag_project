@@ -94,6 +94,8 @@ def _line(r: dict) -> str:
         status = "[계약위반] " + "; ".join(m for lv, m in r["contract_issues"] if lv == "fail")
     elif s["abstained"]:
         status = "거부 OK" if s["abstain_ok"] else "부당 거부(오답)"
+    elif not r.get("answerable", True):  # 정보 부족형인데 답함 — evidence·hit5는 채점 대상 아님(None)
+        status = "[근거 없는 단정] 정보 부족형인데 답변(오답)"
     else:
         ans = "미채점" if s["answer"] is None else f"{s['answer']:.2f}"
         status = f"answer {ans} · evidence {s['evidence']:.2f} · hit5 {s['hit5']}"

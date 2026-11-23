@@ -146,3 +146,14 @@ def test_failure_scores_zero_but_stays_in_denominator():
     assert sm["timeout_rate"] == 0.5
     assert sm["latency_ms"]["completed_n"] == 1
     assert sm["composite_estimate"] == pytest.approx(100 * (0.7 * 0.5 + 0.3 * 0.5))
+
+
+def test_unanswerable_answered_line_does_not_crash():
+    """정보 부족형에 서버가 거부하지 않고 답하면(근거 없는 단정) 채점은 0점, 출력 줄은 죽지 않고 그 사실을 표시."""
+    from src.evaluation.run import _line
+
+    row = _row(answerable=False, abstained=False, answer="평일 9시~18시입니다.", query_id="DEV-09")
+    row["scores"] = metrics.score_item({"answerable": False}, row)
+    assert row["scores"]["answer"] == 0.0 and row["scores"]["evidence"] is None
+    line = _line(row)
+    assert "DEV-09" in line and "근거 없는 단정" in line
