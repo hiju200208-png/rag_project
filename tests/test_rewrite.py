@@ -59,3 +59,10 @@ def test_retrieve_uses_synonyms_only_when_enabled(monkeypatch):
     monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "query_synonyms", True)
     retrieve_with(q, method="B_hybrid", k=5, models=None, store=store, bm25=bm25, vector=NoVec())
     assert seen and all("lcd" in e for e in seen)  # 본 BM25·사양 목록 모두
+
+
+def test_wired_lan_in_latin_letters_adds_ethernet():
+    # 11/24: '유선 LAN'(영문)은 이전 규칙('유선 랜')에 안 걸려 'LAN: 이더넷 UTP…' 행이 BM25 88위였음
+    assert set(tokenize("이더넷")) <= set(expansion_tokens("DCP-T830DW 유선 LAN 지원되나요?"))
+    assert set(tokenize("이더넷")) <= set(expansion_tokens("유선랜 되나요"))
+    assert set(tokenize("Wi-Fi")) <= set(expansion_tokens("무선 LAN 설정"))
