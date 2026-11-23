@@ -2,6 +2,23 @@
 
 A Vector / B Hybrid / C Re-ranking 비교표, 탈락 단계 분석.
 
+## 실행 방법
+
+```powershell
+uv run python -m src.retrieval.run_search                          # data/questions.json × A·B → results/retrieval_results.jsonl (공식 로그)
+uv run python -m src.retrieval.run_search --questions <다른 파일>   # → results/scratch/retrieval_results.jsonl (커밋 안 됨)
+uv run python -m src.retrieval.run_search --methods B_hybrid --strict   # 검색 오류가 있으면 종료 코드 1
+```
+
+- 한 줄 = 한 질문 × 한 구성. run_id(`YYYYMMDD-HHMMSSKST_<구성>_search_<16진 12자리 난수>`, 실행마다 고유)·커밋·색인 manifest·
+  검색 설정(구성 + BM25 + 임베딩)·후보(chunk_id·순위·점수·문서·PDF 쪽)·정답 순위·지연·오류를 남기고 청크 본문은 넣지 않는다.
+- 공식 로그에는 공개 DEV 문항(data/questions.json)만 들어간다. 다른 질문 파일은 `--out`을 직접 주지 않으면 scratch로 간다.
+- 시작 전에 `index/manifest.json`을 실제 로드한 색인(fingerprint·임베딩 모델·청크 수)과 대조한다. 공식 로그는 누락·손상·불일치면
+  검색을 시작하지 않고 종료 코드 1(기존 로그 변경 없음). scratch는 기본 실패, 개발 중에만 `--allow-unverified-index`로 실행
+  가능하며 각 줄에 `index.verified=false`와 이유가 남는다 (공식 로그에서는 이 옵션 거부).
+- 정답 쪽(gold_evidence)이 있는 질문만 Hit@5 분모. 지연 P95는 성공한 검색만, 검색 오류는 따로 센다.
+- API 호출: 생성은 부르지 않는다. 질문 임베딩만 구성마다 질문당 1회 (A·B를 함께 돌리면 질문당 2회). 비교 질문도 구성 안에서는 1회.
+
 ## 0. 11/22 v0 튜닝 기록 (자체 점검 — 공식 DEV 아님)
 
 **주의:** 아래 질문과 정답 쪽은 검색 담당이 실제 `chunks.jsonl` 원문을 보고 직접 정한 것이다. 공식 DEV 10문항·비공개 문항과 다르며,
