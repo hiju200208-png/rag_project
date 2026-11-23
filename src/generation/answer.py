@@ -6,6 +6,7 @@ RetrievalError / GenerationError / 시간 초과를 상태로 바꾸는 곳은 �
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -16,6 +17,7 @@ from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
+INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,35 @@ def _citation(chunk, number: int) -> Citation:
     )
 
 
+def _cited_chunks(text: str, chunks) -> list:
+    """Return cited chunks in first-mention order using exact ``[chunk_id]`` matches only."""
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    cited = []
+    seen = set()
+    for cited_id in INLINE_CITATION_RE.findall(text):
+        if cited_id in by_id and cited_id not in seen:
+            cited.append(by_id[cited_id])
+            seen.add(cited_id)
+    return cited
+
+
+def _comparison_is_grounded(text: str, requested_models: list[str], chunks) -> bool:
+    """Require every compared model to occur in a claim carrying an exact valid citation."""
+    if len(requested_models) < 2:
+        return True
+    valid_ids = {chunk.chunk_id for chunk in chunks}
+    # A comparison row may contain several short sentences followed by one or more citations.
+    # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
+    claims = re.split(r"\r?\n+", text)
+    for model in requested_models:
+        if not any(
+            model in claim and any(cited_id in valid_ids for cited_id in INLINE_CITATION_RE.findall(claim))
+            for claim in claims
+        ):
+            return False
+    return True
+
+
 def _base_result(*, status: Status, answer_text: str, requested_models: list[str]) -> AgentResult:
     return AgentResult(
         status=status,
@@ -132,10 +163,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             requested_models=outside,
         )
 
-    from src.retrieval.base import get_chunks, retrieve
+    from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
     try:
-        retrieval = retrieve(question, method=config, models=requested_models or None)
+        rerank_input_tokens = 0
+        rerank_output_tokens = 0
+        if config == "C_rerank":
+            search = retrieve_detailed(question, method=config, models=requested_models or None)
+            retrieval = search.result
+            rerank_input_tokens = search.llm_usage.input_tokens
+            rerank_output_tokens = search.llm_usage.output_tokens
+        else:
+            retrieval = retrieve(question, method=config, models=requested_models or None)
     except RetrievalError as exc:
         return AgentResult(
             status=Status.RETRIEVAL_ERROR,
@@ -197,8 +236,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     metrics = Metrics(
         latency_ms=round((time.perf_counter() - started) * 1000, 1),
-        input_tokens=reply.input_tokens,
-        output_tokens=reply.output_tokens,
+        input_tokens=rerank_input_tokens + reply.input_tokens,
+        output_tokens=rerank_output_tokens + reply.output_tokens,
         cache="off",
     )
     if reply.text.strip() == INSUFFICIENT_MARKER:
@@ -210,18 +249,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=metrics,
         )
 
-    evidence_chunks = [chunk for chunk in chunks if chunk.chunk_id in reply.text]
-    if not evidence_chunks:
+    evidence_chunks = _cited_chunks(reply.text, chunks)
+    if not evidence_chunks or not _comparison_is_grounded(reply.text, requested_models, chunks):
         return AgentResult(
             status=Status.GENERATION_ERROR,
             requested_models=requested_models,
             retrieved_chunk_ids=ids[:20],
             answer="답변 생성 단계에서 출처 표기가 누락되었습니다.",
             failed_stage="generation",
-            error="생성 답변에 유효한 chunk_id 인용이 없습니다",
+            error="생성 답변의 출처가 누락됐거나 비교 모델별 근거가 완전하지 않습니다",
             metrics=metrics,
         )
-    applied_models = sorted({m for chunk in evidence_chunks for m in chunk.applicable_models})
+    evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
+    applied_models = sorted(evidence_models & set(requested_models)) if requested_models else sorted(evidence_models)
     return AgentResult(
         status=Status.ANSWERED,
         requested_models=requested_models,
