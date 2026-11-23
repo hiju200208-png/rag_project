@@ -36,8 +36,8 @@ def test_usage_required_boundary_kst():
     assert not ce.usage_required(BEFORE)
     assert ce.usage_required(AT)
     # 같은 순간을 UTC로 줘도 같은 판정 (11/24 00:00 UTC == 09:00 KST)
-    assert ce.usage_required(dt.datetime(2026, 11, 24, 0, 0, tzinfo=dt.timezone.utc))
-    assert not ce.usage_required(dt.datetime(2026, 11, 23, 23, 59, tzinfo=dt.timezone.utc))
+    assert ce.usage_required(dt.datetime(2026, 11, 24, 0, 0, tzinfo=dt.UTC))
+    assert not ce.usage_required(dt.datetime(2026, 11, 23, 23, 59, tzinfo=dt.UTC))
 
 
 @pytest.mark.parametrize("now, failed, warned", [(BEFORE, 0, 1), (AT, 1, 0)])

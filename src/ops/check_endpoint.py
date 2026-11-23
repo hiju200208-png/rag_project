@@ -130,8 +130,8 @@ def check_address(base: str, local: bool) -> str:
 def check_health(base: str) -> bool:
     print("[GET /health]")
     try:
-        status, headers, raw, sec = call("GET", base + "/health", None, HEALTH_TIMEOUT)
-    except Exception as e:  # 연결 실패·시간 초과
+        status, _headers, raw, sec = call("GET", base + "/health", None, HEALTH_TIMEOUT)
+    except Exception as e:  # noqa: BLE001 - 점검기는 어떤 연결 오류든 [실패]로 보고하고 멈추지 않는다
         fail(f"연결 실패: {type(e).__name__}: {e}")
         return False
     if status != 200:
@@ -213,7 +213,7 @@ def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> No
     except DeadlineExceeded as e:
         fail(f"응답 시간 {INVOKE_TIMEOUT}초 초과 - Runner에서 시간 초과로 실패 처리됩니다 ({e})")
         return
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - 위와 같음 (연결·프로토콜 오류 전부)
         fail(f"연결 실패: {type(e).__name__}: {e}")
         return
     if sec > INVOKE_TIMEOUT:  # 응답은 받았지만 전체 시간이 제한을 넘음

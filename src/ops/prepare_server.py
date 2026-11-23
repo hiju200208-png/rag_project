@@ -46,7 +46,7 @@ def report(status: str, step: str, detail: str = "") -> None:
 def run(module: str, *args: str) -> bool:
     """python -m <module> 을 같은 파이썬으로 실행하고 종료 코드 0인지 돌려준다 (출력은 그대로 보여 줌)."""
     print(f"\n$ python -m {module} {' '.join(args)}", flush=True)
-    return subprocess.run([sys.executable, "-m", module, *args], cwd=ROOT).returncode == 0
+    return subprocess.run([sys.executable, "-m", module, *args], cwd=ROOT, check=False).returncode == 0
 
 
 def check_packages() -> None:
@@ -112,7 +112,7 @@ def download(redownload: bool = False) -> None:
         print(f"받는 중: {d['document_id']} ← {d['source_url']}", flush=True)
         try:
             fetch(d["source_url"], part)
-        except Exception as e:  # 네트워크 오류
+        except Exception as e:  # noqa: BLE001 - 네트워크 오류 종류와 관계없이 이 PDF만 [실패]로 두고 계속
             part.unlink(missing_ok=True)
             report("[실패]", "PDF 받기", f"{d['document_id']} 받기 실패: {type(e).__name__}: {e}")
             continue
@@ -144,7 +144,7 @@ def has_index_entry() -> bool:
     """검색 담당의 src/data/build_index.py에 main()(색인 입구)이 있는지."""
     try:
         from src.data import build_index as bi
-    except Exception:  # 파일이 없거나 의존 패키지가 없음
+    except Exception:  # noqa: BLE001 - 파일이 없거나 의존 패키지가 없거나 import 중 오류: 모두 "입구 없음"
         return False
     return hasattr(bi, "main")
 
@@ -177,7 +177,7 @@ def index_step(build: bool, strict: bool) -> None:
 def git(*args: str) -> str | None:
     """git 명령의 출력. 실패하면 None."""
     try:
-        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
     except OSError:  # git이 설치되지 않음
         return None
     return r.stdout.strip() if r.returncode == 0 else None
@@ -222,9 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     sources_ok = run("src.data.verify_sources")
     report("[OK]" if sources_ok else "[실패]", "PDF 원본",
            "2종 해시 일치" if sources_ok else "없거나 해시 불일치 → --download / --redownload")
-    if sources_ok and not args.check:
-        if not (run("src.data.parse_pdf") and run("src.data.chunk")):
-            report("[실패]", "쪽 추출·청크", "실패 (위 출력 확인)")
+    if sources_ok and not args.check and not (run("src.data.parse_pdf") and run("src.data.chunk")):
+        report("[실패]", "쪽 추출·청크", "실패 (위 출력 확인)")
     check_chunks()
     if sources_ok:
         index_step(build=not args.check, strict=strict)
