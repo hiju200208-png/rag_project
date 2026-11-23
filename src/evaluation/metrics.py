@@ -63,8 +63,9 @@ def answer_score(answer: str | None, key_facts: list) -> float | None:
 # 모델마다 자기 구간의 긍정·부정으로 채점한다.
 MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]{1,2}\d{3,4}(?:DWXL|DW)")
 # 공백을 지운 문자열(_norm) 기준. 부정을 먼저 본다("지원하지 않" 안에 "지원"이 있으므로).
-NEG_RE = re.compile(r"지원하지않|지원되지않|지원안|미지원|불가|안됩니다|않습니다|않음|않으며|않고|않아|되지않"
-                    r"|없습니다|없음|없으며|없고|없어|없다")
+NEG_RE = re.compile(r"지원하지않|지원되지않|지원안|미지원|불가|안됩니다|되지않"
+                    r"|않습니다|않음|않으며|않고|않아|않는"
+                    r"|없습니다|없음|없으며|없고|없어|없다|아닙니다|아님|아니며|아니고|아니다")
 POS_RE = re.compile(r"지원|가능|있습니다|있음|됩니다")
 CONNECTOR_RE = re.compile(r"^(?:와|과|,|및|그리고|와함께)$")
 
@@ -78,11 +79,15 @@ def _polarity(text: str) -> bool | None:
     return None
 
 
+# 절 경계: 줄바꿈·문장 끝·쉼표·세미콜론, 그리고 "~이고/하고/이며/하며" 뒤 공백
+CLAUSE_SPLIT_RE = re.compile(r"[\r\n]+|(?<=[.!?。])\s+|[,，;]|(?<=이고|하고|이며|하며)\s")
+
+
 def _model_segments(answer: str) -> list[tuple[str, str]]:
-    """문장마다 모델 코드 위치에서 잘라 (모델, 그 모델 구간) 목록을 만든다.
-    문장의 첫 모델은 문장 앞부분도 포함."""
+    """절마다 모델 코드 위치에서 잘라 (모델, 그 모델 구간) 목록을 만든다.
+    절의 첫 모델은 절 앞부분도 포함("지원하는 모델은 X" 형태)."""
     out: list[tuple[str, str]] = []
-    for sent in re.split(r"[\r\n]+|(?<=[.!?。])\s+", answer or ""):
+    for sent in CLAUSE_SPLIT_RE.split(answer or ""):
         found = list(MODEL_CODE_RE.finditer(sent))
         for i, m in enumerate(found):
             start = 0 if i == 0 else m.start()
