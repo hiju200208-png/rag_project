@@ -36,6 +36,14 @@ def family_tokens(models: list[str]) -> list[str]:
     return sorted({m.split("-")[0].lower() for m in models})
 
 
+def remove_model_codes(text: str, codes: list[str]) -> str:
+    """text에서 codes에 해당하는 모델 코드만 지운다 (표기 변형 'dcp t830dw' 등도 같은 코드로 본다). 다른 코드는 남긴다."""
+    drop = {re.sub(r"[^A-Z0-9]", "", c.upper()).lower() for c in codes}
+    if not drop:
+        return text
+    return re.sub(r"\s+", " ", MODEL_CODE.sub(lambda m: " " if model_token(m) in drop else m.group(0), text)).strip()
+
+
 def strip_model_codes(text: str) -> str:
     """모델 코드를 뺀 질문 (벡터 검색용). 코드만 있던 질문이면 원문 그대로."""
     rest = re.sub(r"\s+", " ", MODEL_CODE.sub(" ", text)).strip()

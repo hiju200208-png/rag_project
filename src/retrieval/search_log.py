@@ -124,7 +124,8 @@ def gold_rank(ranked: list[tuple[str, int]], gold: Iterable[GoldEvidence]) -> in
 def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult | None, store: ChunkStore | None,
                 query_id: str | None = None, commit: str | None = None, index_fingerprint: str | None = None,
                 error: Exception | None = None, gold: list[GoldEvidence] | None = None,
-                answerable: bool | None = None, index: dict | None = None) -> dict:
+                answerable: bool | None = None, index: dict | None = None, llm_usage: dict | None = None,
+                rerank: dict | None = None, gold_chunks: list[str] | None = None) -> dict:
     rec: dict = {
         "run_id": run_id,
         "logged_at": datetime.now(KST).isoformat(timespec="seconds"),
@@ -139,22 +140,85 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
         "status": "ok" if error is None else "retrieval_error",
         "error": None if error is None else redact(f"{type(error).__name__}: {error}"),
     }
+    before = (rerank or {}).get("before", {})
     if result is not None:
         cands = []
         for c in result.candidates:
             row = {"chunk_id": c.chunk_id, "rank": c.rank, "score": c.score, "before_rank": c.before_rank}
+            if c.chunk_id in before:  # C: 재정렬 전(B) 점수도 남긴다 (계약 변경 없이 로그에만)
+                row["before_score"] = before[c.chunk_id]["score"]
             if store is not None and c.chunk_id in store:
                 ch = store.get(c.chunk_id)
                 row.update(document_id=ch.document_id, pdf_page=ch.pdf_page)
             cands.append(row)
         rec.update(rewritten=result.rewritten, filter_models=result.filter_models, latency_ms=result.latency_ms,
                    candidates=cands)
+    if llm_usage is not None:
+        rec["llm_usage"] = llm_usage  # SDK가 돌려준 실제 토큰 (C만)
+    if rerank is not None:
+        rec["rerank"] = {k: v for k, v in rerank.items() if k != "before"}  # fallback·지연·프롬프트 버전
+    if method == "C_rerank":
+        # 검색 성공(status)과 별개인 재정렬 상태: success = 재정렬 적용, fallback = B 순서로 복귀(이유는 rerank.fallback),
+        # not_attempted = 검색 자체가 실패했거나 빈 질문이라 재정렬을 부르지 않음
+        rec["rerank_status"] = ("not_attempted" if rerank is None
+                                else "fallback" if rerank.get("fallback") else "success")
+    if result is not None and store is not None:
+        # 모델 범위 혼입: 질문 모델 중 어느 것에도 적용되지 않는 후보 (필터를 순위 전에 걸므로 0이어야 한다)
+        fm = set(result.filter_models)
+        rec["scope_violations"] = [c.chunk_id for c in result.candidates if fm and c.chunk_id in store
+                                   and not fm & set(store.get(c.chunk_id).applicable_models)]
     if gold is not None:
         ranked = [(c.get("document_id"), c.get("pdf_page")) for c in rec.get("candidates", [])]
         r = gold_rank(ranked, gold)
         rec.update(answerable=answerable, gold_evidence=[g.model_dump() for g in gold], gold_rank=r,
-                   hit5=None if not gold else bool(r and r <= 5))
+                   hit5=None if not gold else bool(r and r <= 5),
+                   recall20=None if not gold else r is not None)  # 후보 전체(최대 20) 안에 정답 쪽이 있는가
+        if gold and result is not None and store is not None and len(result.filter_models) >= 2:
+            # 비교 질문: 모델마다 '그 모델에 적용되는 정답 쪽 청크'가 상위 5개 안에 있는가
+            want = {(g.document_id, g.pdf_page) for g in gold}
+            top5 = [store.get(c.chunk_id) for c in result.candidates[:5] if c.chunk_id in store]
+            rec["model_coverage5"] = {m: any((ch.document_id, ch.pdf_page) in want and m in ch.applicable_models
+                                             for ch in top5) for m in result.filter_models}
+        if rerank is not None and gold and store is not None:
+            # C: 재정렬 전 B 검색 결과(같은 k개)에서의 정답 순위. C 결과를 거꾸로 정렬해 추정하지 않고,
+            # 재정렬 전에 기록한 B 최종 순서를 그대로 쓴다 → C top-k 밖으로 밀려난 B 후보도 반영된다.
+            n = len(rec.get("candidates", []))
+            b_ids = [cid for cid, _ in sorted(before.items(), key=lambda kv: kv[1]["rank"])][:n]
+            b_ranked = [(store.get(cid).document_id, store.get(cid).pdf_page) if cid in store else (None, None)
+                        for cid in b_ids]
+            rec["gold_rank_before"] = gold_rank(b_ranked, gold)
+    if gold_chunks is not None:
+        rec.update(chunk_metrics(result, store, gold_chunks))
     return rec
+
+
+def chunk_metrics(result: RetrievalResult | None, store: ChunkStore | None, gold_chunks: list[str]) -> dict:
+    """청크 기준 근거 적합성 (검증된 정답 청크 ID가 있을 때만).
+
+    위의 hit5·recall20·gold_rank·model_coverage5는 **PDF 쪽 기준**이다 (공식 Evidence도 pdf_page로 채점).
+    같은 쪽에 여러 사양표 행이 있으면 질문과 다른 행(예: LCD 질문에 메모리 행)도 쪽 적중이 된다.
+    여기서는 원문으로 검증한 정답 청크 ID와 일치할 때만 적중으로 센다. 답변이 맞는지 판정하는 지표는 아니다.
+    정답 청크가 비었거나 청크 파일에 없는 ID가 있으면 계산하지 않는다(None = 미측정).
+    """
+    none = {"chunk_gold_rank": None, "chunk_hit5": None, "chunk_recall20": None, "chunk_model_coverage5": None}
+    if not gold_chunks or result is None or store is None:
+        return none | {"gold_chunks": gold_chunks or None}
+    unknown = [c for c in gold_chunks if c not in store]
+    if unknown:  # 검증되지 않은(현재 청크와 맞지 않는) 정답 → 미측정
+        return none | {"gold_chunks": gold_chunks, "gold_chunks_unknown": unknown}
+    want = set(gold_chunks)
+    ids = [c.chunk_id for c in result.candidates]
+    r = next((i for i, cid in enumerate(ids, 1) if cid in want), None)
+    out = {"gold_chunks": gold_chunks, "chunk_gold_rank": r, "chunk_hit5": bool(r and r <= 5),
+           "chunk_recall20": r is not None, "chunk_model_coverage5": None}
+    if len(result.filter_models) >= 2:
+        # 비교 질문: 모델마다 '그 모델에 적용되는 정답 청크'가 top5에 있는가. 그 모델용 정답 청크가 없으면 None(미측정)
+        top5 = set(ids[:5])
+        out["chunk_model_coverage5"] = {
+            m: (any(cid in top5 for cid in want if m in store.get(cid).applicable_models)
+                if any(m in store.get(cid).applicable_models for cid in want) else None)
+            for m in result.filter_models}
+    return out
 
 
 def append(records: Iterable[dict], path: Path = LOG_PATH) -> int:
