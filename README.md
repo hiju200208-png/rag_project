@@ -6,6 +6,10 @@ Brother 프린터·복합기 10개 모델의 기술지원 질문에 공식 한�
 - 일정·역할·병렬 작업: [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md)
 - 과제 원문: [docs/brief_notion.md](docs/brief_notion.md)
 - 데이터 계약: [src/common/schemas.py](src/common/schemas.py)
+- 현재 작업 상태: [docs/PROJECT_STATE.md](docs/PROJECT_STATE.md)
+- 채택된 기준선: [docs/BASELINE.md](docs/BASELINE.md)
+- 주요 결정 기록: [docs/DECISIONS.md](docs/DECISIONS.md)
+- 최근 인수인계: [docs/HANDOFF.md](docs/HANDOFF.md)
 
 ## 대상 모델과 문서
 
