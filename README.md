@@ -101,7 +101,7 @@ uv run python -m src.evaluation.run --endpoint http://127.0.0.1:8000 --config B_
 uv run streamlit run src/ui/app_local.py
 ```
 
-- 상담 화면(S1~S6): http://localhost:8501 — `answer()`를 직접 부르므로 색인과 `.env`가 필요합니다.
+- 상담 화면(S1~S6): http://localhost:8501 — 로컬 API(3번)의 `/agent/invoke`로 답변을 받습니다(공식 평가와 같은 경로). 상담 요청도 `logs/agent.jsonl`에 `ui-…` request_id로 남습니다.
 - 팀 검증(S7): http://localhost:8501/s7 — 메뉴에 없습니다. 로컬 API(3번)가 켜져 있어야 날짜별 검증·평가 실행이 됩니다.
 
 **6. 테스트**

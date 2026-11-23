@@ -1,7 +1,7 @@
 """S1~S6 상담 화면. 서비스 기획안 v1.4 6장 화면 시안(7~10쪽)의 구성·순서를 따른다.
 
-실제 answer()를 같은 프로세스에서 부른다. S4 단계 표시는 흉내가 아니라 실제 진행이다:
-검색(retrieve) → 상위 근거의 적용 모델 확인 → 답변 작성(answer).
+답변은 로컬 /agent/invoke로 받는다 (공식 평가와 같은 경로, 서버 로그에 request_id로 남음).
+S6의 절·인쇄 쪽·원문 발췌는 이 PC의 청크 파일(data/processed/chunks.jsonl)에서 채운다.
 """
 from __future__ import annotations
 
@@ -38,12 +38,6 @@ def _reset_consult(keep_draft: bool = False) -> None:
     S.draft = restore
 
 
-@st.cache_resource(show_spinner="설명서 색인을 불러오는 중…")
-def _warm() -> bool:
-    from src.retrieval.runtime import warmup
-
-    warmup()
-    return True
 
 
 # ------------------------------------------------------------------ 상단 바
@@ -227,22 +221,41 @@ def _render_confirm() -> None:
 
 
 # ------------------------------------------------------------------ S4 답변 준비 중 (실제 단계)
-def _pipeline(question: str, pass_model: str | None, models: list[str], progress: dict):
-    from src.common.errors import RetrievalError
-    from src.generation.answer import answer
-    from src.retrieval.base import get_chunks, retrieve
+def _lookup_chunk(chunk_id: str):
+    """화면 보조 정보(절·인쇄 쪽·원문)용 로컬 청크. 청크 파일이 없거나 색인과 다르면 None (evidence 값만 씀)."""
+    from src.retrieval.base import get_chunks
 
     try:
-        r = retrieve(question, models=[pass_model] if pass_model else None)
-        progress["step"] = 1
-        top = get_chunks([c.chunk_id for c in r.candidates[:5]])
-        progress["model_ok"] = (not models) or any(set(models) & set(c.applicable_models) for c in top)
-    except RetrievalError:
-        pass  # 같은 오류를 answer()가 retrieval_error 상태로 돌려준다 (실패를 근거 부족으로 바꾸지 않음)
-    progress["step"] = 2
-    result = answer(question, pass_model)
+        return get_chunks([chunk_id])[0]
+    except Exception:  # noqa: BLE001 - 보조 정보라 실패해도 답변은 보인다
+        return None
+
+
+def _pipeline(question: str, pass_model: str | None, models: list[str], progress: dict, request_id: str):
+    """로컬 /agent/invoke 한 번 호출 (공식 평가와 같은 경로, 서버 로그 logs/agent.jsonl에 request_id로 남음).
+
+    예전에는 화면이 retrieve()를 먼저 부르고 answer()가 다시 검색해 질문 임베딩·검색이 두 번 돌았다.
+    """
+    import requests
+
+    progress["step"] = 1
+    q = C.api_question(question, pass_model)
+    try:
+        resp = requests.post(f"{_endpoint()}/agent/invoke", json={"question": q, "request_id": request_id},
+                             timeout=TIMEOUT_SECONDS)
+        try:
+            body = resp.json()
+        except ValueError:
+            body = {"detail": resp.text[:200]}
+        result = C.from_invoke(q, resp.status_code, body, models, _lookup_chunk)
+    except requests.RequestException as e:
+        result = C.from_invoke(q, None, None, models, _lookup_chunk, error=type(e).__name__)
     progress["step"] = 3
     return result
+
+
+def _endpoint() -> str:
+    return S.get("ws_endpoint") or "http://127.0.0.1:8000"
 
 
 def _run_answer() -> None:
@@ -261,7 +274,10 @@ def _run_answer() -> None:
         slow = st.empty()
         st.html(f'<div class="ts-wait">{Y.e(T.S4_TITLE)}<b>보내기</b></div>')
     progress = {"step": 0}
-    fut = _POOL.submit(_pipeline, q, d.pass_model, d.applied, progress)
+    import uuid
+
+    S.request_id = f"ui-{uuid.uuid4().hex[:12]}"
+    fut = _POOL.submit(_pipeline, q, d.pass_model, d.applied, progress, S.request_id)
     started = time.perf_counter()
     shown = -1
     while not fut.done():
@@ -300,13 +316,15 @@ def _render_result() -> None:
 
     if kind == "error":
         with st.container(key="card_4"):
-            st.html(f'<div class="ts-notice err">{Y.e(title)}<small>{Y.e(nxt)} · 질문·모델·조건은 그대로예요</small></div>')
+            msg = T.API_DOWN if (r.error or "").startswith(C.API_UNREACHABLE) else title
+            st.html(f'<div class="ts-notice err">{Y.e(msg)}<small>{Y.e(nxt)} · 질문·모델·조건은 그대로예요</small></div>')
             if st.button(T.RETRY, type="primary"):
                 S.stage = "run"
                 st.rerun()
             with st.expander("오류 기록 (팀 확인용)"):
-                st.write({"status": status, "failed_stage": r.failed_stage, "error": r.error,
-                          "latency_ms": r.metrics.latency_ms})
+                # request_id로 서버 기록(logs/agent.jsonl)을 찾을 수 있다 — S7 '서버 요청 로그'와 같은 기록
+                st.write({"request_id": S.get("request_id"), "status": status, "failed_stage": r.failed_stage,
+                          "error": r.error, "endpoint": _endpoint()})
         _followup_bar(models)
         return
     if status in ("out_of_scope", "insufficient_evidence"):
@@ -509,7 +527,6 @@ def render() -> None:
     _init()
     st.html(Y.CSS)
     _topbar()
-    _warm()
     stage = S.stage
     if stage == "start":
         _render_start()

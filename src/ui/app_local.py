@@ -3,7 +3,8 @@
 실행 (팀 저장소 루트에서):
     uv run streamlit run src/ui/app_local.py
 
-- 상담 (S1~S6): src.generation.answer.answer()를 같은 프로세스에서 호출. 색인·.env가 이 PC에 있어야 한다.
+- 상담 (S1~S6): 로컬 /agent/invoke 호출 (공식 평가와 같은 경로). 로컬 API를 먼저 띄워야 한다.
+  S6의 절·인쇄 쪽·원문 발췌는 이 PC의 청크 파일에서 채운다.
 - 팀 검증 (S7): 로컬 API(기본 http://127.0.0.1:8000)와 results/eval_runs/를 읽는다. 일반 사용자 화면 아님.
 """
 import sys

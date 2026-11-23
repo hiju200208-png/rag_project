@@ -12,11 +12,27 @@ from dataclasses import dataclass, field
 from src.common.config import UI_MAX_FOLLOWUPS, metadata
 from src.common.model_codes import extract, extract_out_of_scope
 
-
 # ------------------------------------------------------------------ S2 모델 목록
-def model_groups() -> list[tuple[str, list[str]]]:
-    """설명서별로 묶은 지원 모델 10종 [(설명서 제목, [모델 코드…])]."""
-    return [(d["title"], list(d["target_models"])) for d in metadata()["documents"]]
+_LINE_TITLE = {"inkjet": "잉크젯 공통 온라인 사용자 설명서", "laser_mono": "흑백 레이저 공통 온라인 사용자 설명서"}
+
+
+def model_groups(meta: dict | None = None) -> list[tuple[str, list[str]]]:
+    """제품군(설명서)별로 묶은 지원 모델 10종 [(제목, [모델 코드…])].
+
+    Day-2부터 같은 모델을 다루는 문서가 늘어난다 (MAN + QSG). 문서마다 묶으면 S2 목록에 같은 모델이 두 번 나오므로
+    product_line(없으면 제목)으로 묶고, 모델은 처음 나온 순서로 한 번만 넣는다.
+    """
+    groups: dict[str, list[str]] = {}
+    titles: dict[str, str] = {}
+    seen: set[str] = set()
+    for d in (meta or metadata())["documents"]:
+        key = d.get("product_line") or d["title"]
+        titles.setdefault(key, _LINE_TITLE.get(key, d["title"]))
+        for code in d["target_models"]:
+            if code not in seen:
+                seen.add(code)
+                groups.setdefault(key, []).append(code)
+    return [(titles[k], v) for k, v in groups.items()]
 
 
 def search_models(query: str) -> list[tuple[str, list[str]]]:
@@ -318,6 +334,75 @@ def partial_models(requested: list[str], applied: list[str]) -> tuple[list[str],
         return None
     missing = [m for m in requested if m not in applied]
     return (applied, missing) if missing else None
+
+
+# ------------------------------------------------------------------ 로컬 /agent/invoke 경유 (공식 평가와 같은 경로)
+API_UNREACHABLE = "API_UNREACHABLE"
+_CITE = re.compile(r"\[([^\[\]\r\n]+)\]")
+
+
+def api_question(question: str, pass_model: str | None) -> str:
+    """/agent/invoke는 질문 문장만 받는다 (Runner와 같음). 화면에서 고른 모델은 질문 앞에 붙여 전달."""
+    if pass_model and pass_model.upper() not in question.upper():
+        return f"{pass_model} {question}"
+    return question
+
+
+def from_invoke(question: str, http_status: int | None, body: dict | None, requested_models: list[str],
+                lookup, error: str | None = None):
+    """/agent/invoke 응답 → 화면용 AgentResult.
+
+    - 근거 청크: 답변 속 [chunk_id] 중 retrieved_chunk_ids에 있는 것(처음 나온 순서). 없으면 evidence의 문서·쪽과
+      같은 검색 청크. lookup(chunk_id)이 로컬 청크를 주면 절·인쇄 쪽·적용 모델·원문을 채운다(없으면 evidence 값만).
+    - 상태: 200+abstained → 범위 밖 모델이면 out_of_scope, 아니면 insufficient_evidence. 500/504는 서버 detail로
+      retrieval_error·generation_error·timeout. 연결 실패는 API_UNREACHABLE (근거 부족으로 바꾸지 않음).
+    """
+    from src.common.schemas import AgentResult, Citation, Metrics, Status
+
+    if http_status is None:
+        return AgentResult(status=Status.RETRIEVAL_ERROR, requested_models=requested_models,
+                           failed_stage="retrieval", error=f"{API_UNREACHABLE}: {error or ''}".strip())
+    body = body or {}
+    if http_status != 200:
+        detail = str(body.get("detail", ""))
+        status = {"timeout": Status.TIMEOUT, "retrieval_error": Status.RETRIEVAL_ERROR}.get(
+            detail, Status.TIMEOUT if http_status == 504 else Status.GENERATION_ERROR)
+        stage = {Status.TIMEOUT: "timeout", Status.RETRIEVAL_ERROR: "retrieval"}.get(status, "generation")
+        return AgentResult(status=status, requested_models=requested_models, failed_stage=stage,
+                           error=f"HTTP {http_status} {detail}".strip())
+    usage = body.get("usage") or {}
+    metrics = Metrics(input_tokens=int(usage.get("input_tokens") or 0), output_tokens=int(usage.get("output_tokens") or 0))
+    retrieved = list(body.get("retrieved_chunk_ids") or [])
+    if body.get("abstained"):
+        status = Status.OUT_OF_SCOPE if extract_out_of_scope(question) else Status.INSUFFICIENT_EVIDENCE
+        return AgentResult(status=status, requested_models=requested_models, answer=body.get("answer"),
+                           retrieved_chunk_ids=retrieved, metrics=metrics)
+    answer_text = body.get("answer") or ""
+    cited: list[str] = []
+    for m in _CITE.findall(answer_text):
+        cid = m.strip()
+        if cid in retrieved and cid not in cited:
+            cited.append(cid)
+    if not cited:  # 답변에 표시가 없으면 evidence의 문서·쪽으로 검색 청크를 찾는다
+        for ev in body.get("evidence") or []:
+            cid = next((r for r in retrieved if r.startswith(f"{ev.get('document_id')}#p{ev.get('pdf_page')}#")), None)
+            if cid and cid not in cited:
+                cited.append(cid)
+    citations, evidence_models = [], set()
+    for i, cid in enumerate(cited[:5], 1):
+        ch = lookup(cid)
+        if ch is not None:
+            evidence_models |= set(ch.applicable_models)
+            citations.append(Citation(id=f"c{i}", chunk_id=cid, document_id=ch.document_id, document_title=ch.title,
+                                      source_url=ch.source_url, section=ch.section, pdf_page=ch.pdf_page,
+                                      printed_page=ch.printed_page, applicable_models=ch.applicable_models))
+        else:
+            doc, _, rest = cid.partition("#p")
+            citations.append(Citation(id=f"c{i}", chunk_id=cid, document_id=doc,
+                                      pdf_page=int(rest.split("#")[0]) if rest.split("#")[0].isdigit() else None))
+    applied = sorted(evidence_models & set(requested_models)) if requested_models else sorted(evidence_models)
+    return AgentResult(status=Status.ANSWERED, requested_models=requested_models, applied_models=applied,
+                       answer=answer_text, citations=citations, retrieved_chunk_ids=retrieved, metrics=metrics)
 
 
 def pdf_link(source_url: str | None, pdf_page: int | None) -> str | None:

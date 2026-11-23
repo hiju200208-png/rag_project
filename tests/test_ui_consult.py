@@ -88,6 +88,52 @@ def test_matching_spans_highlights_cited_part_only():
     assert C.matching_spans(src, "") == [(src, False)]
 
 
+class _Ch:
+    def __init__(self, cid, models, page):
+        self.chunk_id, self.applicable_models, self.pdf_page = cid, models, page
+        self.document_id, self.title, self.source_url, self.section, self.printed_page = "D", "T", "u", "S", "315"
+
+
+def test_from_invoke_maps_answer_citations_and_states():
+    lookup = {"D#p321#01": _Ch("D#p321#01", ["DCP-T830DW", "DCP-T835DW"], 321)}.get
+    body = {"answer": "1. 플러그를 뽑습니다. [D#p321#01] [GHOST#p1#01]", "abstained": False,
+            "evidence": [{"document_id": "D", "pdf_page": 321}], "retrieved_chunk_ids": ["D#p320#02", "D#p321#01"],
+            "usage": {"input_tokens": 10, "output_tokens": 5}}
+    r = C.from_invoke("DCP-T830DW 용지 걸림", 200, body, ["DCP-T830DW"], lookup)
+    assert r.status.value == "answered" and [c.chunk_id for c in r.citations] == ["D#p321#01"]  # 검색 안 된 표시는 버림
+    assert r.citations[0].printed_page == "315" and r.applied_models == ["DCP-T830DW"]
+    # 답변에 표시가 없으면 evidence 문서·쪽으로 검색 청크를 찾는다, 로컬 청크가 없어도 쪽은 남는다
+    r = C.from_invoke("q", 200, {**body, "answer": "플러그를 뽑습니다."}, [], lambda _c: None)
+    assert [(c.chunk_id, c.pdf_page) for c in r.citations] == [("D#p321#01", 321)]
+    # 보류: 범위 밖 모델이면 out_of_scope, 아니면 근거 부족
+    assert C.from_invoke("DCP-T535DW 팩스", 200, {"answer": "범위 밖", "abstained": True}, [], lookup).status.value == "out_of_scope"
+    assert C.from_invoke("DCP-T830DW 가격", 200, {"answer": "x", "abstained": True}, [], lookup).status.value == "insufficient_evidence"
+    # 서버 오류·시간 초과·연결 실패는 근거 부족이 아니라 오류
+    assert C.from_invoke("q", 500, {"detail": "generation_error"}, [], lookup).status.value == "generation_error"
+    assert C.from_invoke("q", 500, {"detail": "retrieval_error"}, [], lookup).status.value == "retrieval_error"
+    assert C.from_invoke("q", 504, {"detail": "timeout"}, [], lookup).status.value == "timeout"
+    down = C.from_invoke("q", None, None, [], lookup, error="ConnectionError")
+    assert down.error.startswith(C.API_UNREACHABLE)
+
+
+def test_api_question_prefixes_selected_model_once():
+    assert C.api_question("용지가 걸렸어요", "DCP-T830DW") == "DCP-T830DW 용지가 걸렸어요"
+    assert C.api_question("dcp-t830dw 용지 걸림", "DCP-T830DW") == "dcp-t830dw 용지 걸림"
+    assert C.api_question("용지 걸림", None) == "용지 걸림"
+
+
+def test_model_groups_dedupes_when_qsg_documents_are_added():
+    meta = {"documents": [
+        {"title": "잉크젯 공통 온라인 사용자 설명서", "product_line": "inkjet", "target_models": ["DCP-T530DW", "DCP-T830DW"]},
+        {"title": "흑백 레이저 공통 온라인 사용자 설명서", "product_line": "laser_mono", "target_models": ["HL-L2464DW"]},
+        {"title": "잉크젯 빠른 설정 가이드", "product_line": "inkjet", "target_models": ["DCP-T530DW", "DCP-T830DW"]},
+        {"title": "레이저 빠른 설정 가이드", "product_line": "laser_mono", "target_models": ["HL-L2464DW"]},
+    ]}
+    groups = C.model_groups(meta)
+    assert [t for t, _ in groups] == ["잉크젯 공통 온라인 사용자 설명서", "흑백 레이저 공통 온라인 사용자 설명서"]
+    assert sum(len(c) for _, c in groups) == 3  # 모델은 한 번씩만
+
+
 def test_answer_type_and_partial():
     assert C.answer_type("DCP-T830DW 용지가 걸렸어요", ["DCP-T830DW"]) == "troubleshooting"
     assert C.answer_type("A랑 B 화면 차이", ["MFC-L2805DW", "MFC-L2885DW"]) == "comparison"
