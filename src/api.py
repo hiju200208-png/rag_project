@@ -4,16 +4,58 @@
 """
 from __future__ import annotations
 
-from fastapi import FastAPI
+import os
+import subprocess
+from contextlib import asynccontextmanager
+from functools import lru_cache
 
-from src.common.schemas import ABSTAIN_STATUSES, AgentResult, Evidence, InvokeRequest, InvokeResponse
+from fastapi import FastAPI, HTTPException
 
-app = FastAPI(title="Brother RAG Agent")
+from src.common.config import EMBEDDING, GENERATION, ROOT
+from src.common.schemas import (
+    ABSTAIN_STATUSES,
+    ERROR_STATUSES,
+    AgentResult,
+    Evidence,
+    InvokeRequest,
+    InvokeResponse,
+    Status,
+    Usage,
+)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    from src.retrieval.runtime import warmup
+
+    warmup()
+    yield
+
+
+app = FastAPI(title="Brother RAG Agent", lifespan=lifespan)
+
+
+@lru_cache(maxsize=1)
+def git_short_sha() -> str:
+    configured = os.environ.get("GIT_COMMIT_SHA")
+    if configured:
+        return configured[:7]
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            check=True,
+            capture_output=True,
+            cwd=ROOT,
+            text=True,
+            timeout=2,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError("실행 커밋 SHA를 확인할 수 없습니다") from exc
 
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "commit": git_short_sha()}
 
 
 def to_runner(r: AgentResult) -> InvokeResponse:
@@ -21,13 +63,21 @@ def to_runner(r: AgentResult) -> InvokeResponse:
     evidence = [] if abstained else [
         Evidence(document_id=c.document_id, pdf_page=c.pdf_page, title=c.document_title,
                  section=c.section, url=c.source_url)
-        for c in r.citations
+        for c in r.citations[:5]
     ]
+    usage = Usage(
+        model=GENERATION["model"],
+        embedding_model=EMBEDDING["model"],
+        input_tokens=r.metrics.input_tokens,
+        output_tokens=r.metrics.output_tokens,
+        total_tokens=r.metrics.input_tokens + r.metrics.output_tokens,
+    )
     return InvokeResponse(
         answer=r.answer or "제공된 설명서에서 이 정보를 확인할 수 없어요.",
         evidence=evidence,
         abstained=abstained,
         retrieved_chunk_ids=r.retrieved_chunk_ids[:20],
+        usage=usage,
     )
 
 
@@ -36,4 +86,8 @@ def invoke(req: InvokeRequest) -> InvokeResponse:
     from src.generation.answer import answer
 
     # 평가 모드: 되묻지 않는다. 모델은 질문 문장에서만 찾는다.
-    return to_runner(answer(req.question))
+    result = answer(req.question)
+    if result.status in ERROR_STATUSES:
+        code = 504 if result.status == Status.TIMEOUT else 500
+        raise HTTPException(status_code=code, detail=result.status.value)
+    return to_runner(result)

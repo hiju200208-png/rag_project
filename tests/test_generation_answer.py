@@ -1,0 +1,420 @@
+from types import SimpleNamespace
+
+import pytest
+
+from src.common.errors import GenerationError, RetrievalError
+from src.common.schemas import Candidate, Chunk, RetrievalResult, Status
+from src.generation import answer as module
+
+
+def chunk(cid="MAN-LASER-CVL2508#p622#02"):
+    return Chunk(
+        chunk_id=cid,
+        document_id="MAN-LASER-CVL2508",
+        applicable_models=["MFC-L2885DW"],
+        source_url="https://example.test/manual.pdf",
+        title="레이저 설명서",
+        section="제품 사양 > LCD",
+        pdf_page=622,
+        version="v1",
+        collected_at="2026-11-22T00:00:00+09:00",
+        text="MFC-L2885DW의 LCD는 2.7인치 TFT 컬러 터치스크린입니다.",
+    )
+
+
+def retrieval(ids):
+    return RetrievalResult(
+        method="B_hybrid",
+        query="MFC-L2885DW LCD 크기는?",
+        filter_models=["MFC-L2885DW"],
+        candidates=[Candidate(chunk_id=cid, rank=i, score=1 / i) for i, cid in enumerate(ids, 1)],
+    )
+
+
+def patch_retrieval(monkeypatch, ids, chunks=None):
+    from src.retrieval import base
+
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: retrieval(ids))
+    monkeypatch.setattr(base, "get_chunks", lambda got: list(chunks or [chunk()]))
+
+
+def test_answer_uses_b_hybrid_and_real_usage(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"2.7인치입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.ANSWERED
+    assert result.retrieved_chunk_ids == [c.chunk_id]
+    assert result.citations[0].pdf_page == 622
+    assert result.metrics.input_tokens == 20
+    assert result.metrics.output_tokens == 7
+
+
+def test_empty_candidates_are_insufficient(monkeypatch):
+    patch_retrieval(monkeypatch, [], [])
+    result = module.answer("MFC-L2885DW 가격은?")
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
+def test_retrieval_error_is_not_abstention(monkeypatch):
+    from src.retrieval import base
+
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: (_ for _ in ()).throw(RetrievalError("broken")))
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+    assert result.status == Status.RETRIEVAL_ERROR
+    assert result.failed_stage == "retrieval"
+
+
+def test_generation_error_is_separate(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: (_ for _ in ()).throw(GenerationError("bad")))
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+    assert result.status == Status.GENERATION_ERROR
+    assert result.failed_stage == "generation"
+
+
+def test_generation_timeout_is_separate(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: (_ for _ in ()).throw(TimeoutError("slow")))
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+    assert result.status == Status.TIMEOUT
+    assert result.failed_stage == "timeout"
+
+
+def test_missing_inline_citation_is_generation_error(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply("2.7인치입니다.", 20, 7))
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_partial_or_unbracketed_chunk_id_is_not_a_valid_citation(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    replies = [
+        f"2.7인치입니다. {c.chunk_id}",
+        f"2.7인치입니다. [{c.chunk_id[:-1]}]",
+        f"2.7인치입니다. [prefix-{c.chunk_id}]",
+    ]
+    for text in replies:
+        monkeypatch.setattr(module, "_call_llm", lambda prompt, text=text: module.LlmReply(text, 20, 7))
+        result = module.answer("MFC-L2885DW LCD 크기는?")
+        assert result.status == Status.GENERATION_ERROR
+        assert result.citations == []
+
+
+def test_exact_citations_are_deduplicated_in_first_mention_order(monkeypatch):
+    first = chunk("MAN-LASER-CVL2508#p623#01")
+    second = chunk("MAN-LASER-CVL2508#p623#02")
+    first.applicable_models = ["DCP-L2640DW"]
+    second.applicable_models = ["HL-L2464DW"]
+    patch_retrieval(monkeypatch, [first.chunk_id, second.chunk_id], [first, second])
+    text = (
+        f"HL-L2464DW는 A입니다. [{second.chunk_id}] "
+        f"DCP-L2640DW는 B입니다. [{first.chunk_id}] C [{second.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 DCP-L2640DW의 중량은?")
+
+    assert result.status == Status.ANSWERED
+    assert [citation.chunk_id for citation in result.citations] == [second.chunk_id, first.chunk_id]
+
+
+def test_comparison_requires_a_grounded_claim_for_each_model(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = ["MFC-L2805DW", "DCP-L2640DW"]
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
+
+    assert result.status == Status.GENERATION_ERROR
+    assert result.citations == []
+
+
+def test_comparison_rejects_unrelated_chunks_even_with_valid_ids(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p622#04")
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"HL-L2464DW는 10.1 kg입니다. [{c.chunk_id}]\n"
+        f"DCP-L2640DW는 11.4 kg입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN (MFC-L2805DW): 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]\n"
+        f"HL-L2464DW는 적용 모델 목록에 포함되지 않아 지원하지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p625#01")
+    c.text = "팩스 스캔 너비 최대 208 mm, 인쇄 너비 최대 207.4 mm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"스캔 너비는 209 mm입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 팩스 스캔 너비는 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_partial_numeric_match_is_rejected(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p625#07")
+    c.text = "팩스 인쇄 너비 최대 207.4 mm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"팩스 인쇄 너비는 20 mm입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 팩스 인쇄 너비는 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_numeric_item_and_value_must_match_within_the_cited_chunk(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p625#07")
+    c.text = "팩스 스캔 너비 최대 208 mm / 팩스 인쇄 너비 최대 207.4 mm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"팩스 스캔 너비는 최대 207.4 mm입니다. [{c.chunk_id}]\n"
+        f"팩스 인쇄 너비는 최대 208 mm입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_uncited_additional_claim_is_rejected(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = f"LCD는 2.7인치입니다. [{c.chunk_id}]\n추가로 팩스도 지원합니다."
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+@pytest.mark.parametrize(
+    ("question", "answer_text", "chunk_text"),
+    [
+        (
+            "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
+            "보관 온도 범위는 0°C~40°C입니다.",
+            "온도: 작동 10°C~32.5°C / 보관 0°C~40°C / ADF 20°C~30°C",
+        ),
+        (
+            "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
+            "저소음 모드 인쇄 소비 전력은 약 270 W입니다.",
+            "소비 전력: 인쇄 약 470 W / 저소음 모드 인쇄 약 270 W / 복사 저소음 약 280 W",
+        ),
+        (
+            "MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?",
+            "팩스 스캔 너비는 최대 208 mm입니다.",
+            "팩스 스캔 너비 최대 208 mm / 일반 스캔 너비 최대 210 mm / 팩스 인쇄 너비 최대 207.4 mm",
+        ),
+    ],
+)
+def test_valid_dev_numeric_answers_are_not_blocked(monkeypatch, question, answer_text, chunk_text):
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.applicable_models = ["MFC-L2805DW", "MFC-L2885DW"]
+    c.text = chunk_text
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"{answer_text} [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer(question)
+
+    assert result.status == Status.ANSWERED
+
+
+@pytest.mark.parametrize(
+    ("question", "wrong_answer", "chunk_text"),
+    [
+        (
+            "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
+            "보관 온도 범위는 20°C~30°C입니다.",
+            "온도: 작동 10°C~32.5°C / 보관 0°C~40°C / ADF 20°C~30°C",
+        ),
+        (
+            "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
+            "저소음 모드 인쇄 소비 전력은 약 280 W입니다.",
+            "소비 전력: 인쇄 약 470 W / 저소음 모드 인쇄 약 270 W / 복사 저소음 약 280 W",
+        ),
+        (
+            "MFC-L2885DW의 팩스 스캔 너비는 얼마입니까?",
+            "팩스 스캔 너비는 최대 210 mm입니다.",
+            "팩스 스캔 너비 최대 208 mm / 일반 스캔 너비 최대 210 mm / 팩스 인쇄 너비 최대 207.4 mm",
+        ),
+    ],
+)
+def test_dev_distractor_values_are_rejected(monkeypatch, question, wrong_answer, chunk_text):
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.applicable_models = ["MFC-L2805DW", "MFC-L2885DW"]
+    c.text = chunk_text
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"{wrong_answer} [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer(question)
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_valid_dev_07_two_model_weights_are_not_blocked(monkeypatch):
+    first = chunk("MAN-LASER-CVL2508#p623#01")
+    first.applicable_models = ["HL-L2464DW"]
+    first.text = "본체 중량 (HL-L2464DW): 10.1 kg"
+    second = chunk("MAN-LASER-CVL2508#p623#02")
+    second.applicable_models = ["DCP-L2640DW"]
+    second.text = "본체 중량 (DCP-L2640DW): 11.4 kg"
+    patch_retrieval(monkeypatch, [first.chunk_id, second.chunk_id], [first, second])
+    text = (
+        f"HL-L2464DW 본체 중량은 10.1 kg입니다. [{first.chunk_id}]\n"
+        f"DCP-L2640DW 본체 중량은 11.4 kg입니다. [{second.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(module.INSUFFICIENT_MARKER, 20, 7),
+    )
+
+    result = module.answer("MFC-L2805DW의 누적 국내 판매량은 몇 대입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
+def test_applied_models_excludes_models_not_requested(monkeypatch):
+    c = chunk()
+    c.applicable_models = ["MFC-L2885DW", "DCP-L2640DW"]
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"MFC-L2885DW는 2.7인치입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.ANSWERED
+    assert result.applied_models == ["MFC-L2885DW"]
+
+
+def test_get_chunks_error_does_not_call_llm(monkeypatch):
+    from src.retrieval import base
+
+    c = chunk()
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: retrieval([c.chunk_id]))
+    monkeypatch.setattr(base, "get_chunks", lambda got: (_ for _ in ()).throw(RetrievalError("mismatch")))
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: pytest.fail("LLM must not run"))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.RETRIEVAL_ERROR
+    assert result.failed_stage == "retrieval"
+
+
+def test_c_rerank_usage_is_added_to_generation_usage(monkeypatch):
+    from src.retrieval import base
+    from src.retrieval.rerank import LlmUsage
+
+    c = chunk()
+    outcome = base.SearchOutcome(
+        result=retrieval([c.chunk_id]),
+        llm_usage=LlmUsage(input_tokens=30, output_tokens=4, calls=1),
+    )
+    monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
+    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"2.7인치입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW LCD 크기는?", config="C_rerank")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.input_tokens == 50
+    assert result.metrics.output_tokens == 11
+
+
+def test_out_of_scope_skips_retrieval(monkeypatch):
+    from src.retrieval import base
+
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: pytest.fail("retrieve must not run"))
+    result = module.answer("MFC-T935DW 팩스 설정 방법은?")
+    assert result.status == Status.OUT_OF_SCOPE
+    assert "MFC-T935DW" in result.answer
+
+
+def test_temperature_is_not_sent():
+    captured = {}
+
+    class Completions:
+        def create(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="답변"))],
+                usage=SimpleNamespace(prompt_tokens=3, completion_tokens=2),
+            )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    reply = module._call_llm("prompt", client)
+    assert "temperature" not in captured
+    assert reply.input_tokens == 3
+    assert reply.output_tokens == 2

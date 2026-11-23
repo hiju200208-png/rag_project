@@ -5,9 +5,355 @@ RetrievalError / GenerationError / 시간 초과를 상태로 바꾸는 곳은 �
 """
 from __future__ import annotations
 
-from src.common.schemas import AgentResult
+import os
+import re
+import time
+from dataclasses import dataclass
+from functools import lru_cache
+
+from src.common.config import GENERATION, PROMPT_DIR
+from src.common.errors import GenerationError, RetrievalError
+from src.common.model_codes import extract, extract_out_of_scope
+from src.common.schemas import AgentResult, Citation, Metrics, Status
+
+INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
+INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
+NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d[\d,.]*(?![A-Za-z0-9])")
+WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
+NEGATIVE_SUPPORT_MARKERS = ("지원하지", "지원되지", "미지원", "포함되지 않", "없습니다", "불가")
+LABEL_STOPWORDS = {
+    "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
+    "얼마", "무엇", "최대", "최소", "이하", "이상", "정도", "약", "the",
+}
+
+
+@dataclass(frozen=True)
+class LlmReply:
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+@lru_cache(maxsize=1)
+def _client():
+    from dotenv import load_dotenv
+    from openai import OpenAI
+
+    load_dotenv()
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise GenerationError("OPENAI_API_KEY가 없습니다")
+    return OpenAI(
+        timeout=float(GENERATION["timeout_s"]),
+        max_retries=int(GENERATION["max_retries"]),
+    )
+
+
+def _call_llm(prompt: str, client=None) -> LlmReply:
+    """공식 생성 모델을 한 번 호출하고 SDK가 준 usage만 반환한다."""
+    client = client or _client()
+    kwargs = {}
+    if GENERATION.get("temperature") is not None:
+        kwargs["temperature"] = GENERATION["temperature"]
+    if GENERATION.get("max_completion_tokens"):
+        kwargs["max_completion_tokens"] = int(GENERATION["max_completion_tokens"])
+    try:
+        response = client.chat.completions.create(
+            model=GENERATION["model"],
+            messages=[{"role": "user", "content": prompt}],
+            **kwargs,
+        )
+    except Exception as exc:
+        if type(exc).__name__ in {
+            "APITimeoutError",
+            "ConnectTimeout",
+            "ReadTimeout",
+            "TimeoutError",
+            "TimeoutException",
+        }:
+            raise TimeoutError("LLM 호출 시간 초과") from exc
+        raise GenerationError(f"LLM 호출 실패: {type(exc).__name__}") from exc
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        raise GenerationError("LLM 응답에 usage가 없습니다")
+    text = response.choices[0].message.content or ""
+    if not text.strip():
+        raise GenerationError("LLM이 빈 답변을 반환했습니다")
+    return LlmReply(
+        text=text.strip(),
+        input_tokens=int(usage.prompt_tokens),
+        output_tokens=int(usage.completion_tokens),
+    )
+
+
+@lru_cache(maxsize=4)
+def _prompt(version: str) -> str:
+    return (PROMPT_DIR / f"answer_{version}.txt").read_text(encoding="utf-8")
+
+
+def _context(chunks) -> str:
+    blocks = []
+    for chunk in chunks:
+        blocks.append(
+            f"[{chunk.chunk_id}]\n"
+            f"문서: {chunk.document_id} / PDF {chunk.pdf_page}쪽\n"
+            f"절: {chunk.section or '-'}\n"
+            f"적용 모델: {', '.join(chunk.applicable_models)}\n"
+            f"본문: {chunk.text}"
+        )
+    return "\n\n".join(blocks)
+
+
+def _citation(chunk, number: int) -> Citation:
+    return Citation(
+        id=f"c{number}",
+        chunk_id=chunk.chunk_id,
+        document_id=chunk.document_id,
+        document_title=chunk.title,
+        source_url=chunk.source_url,
+        section=chunk.section,
+        pdf_page=chunk.pdf_page,
+        printed_page=chunk.printed_page,
+        applicable_models=chunk.applicable_models,
+    )
+
+
+def _cited_chunks(text: str, chunks) -> list:
+    """Return cited chunks in first-mention order using exact ``[chunk_id]`` matches only."""
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    cited = []
+    seen = set()
+    for cited_id in INLINE_CITATION_RE.findall(text):
+        if cited_id in by_id and cited_id not in seen:
+            cited.append(by_id[cited_id])
+            seen.add(cited_id)
+    return cited
+
+
+def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
+    """Reject claims whose cited chunks cannot support their model scope or numeric values.
+
+    A model absent from an applicability list may only be used for an explicit negative-support
+    conclusion when the same cited list applies to another requested model (for example DEV-06).
+    """
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    # A comparison row may contain several short sentences followed by one or more citations.
+    # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
+    claims = [claim for claim in re.split(r"\r?\n+", text) if claim.strip()]
+    mentioned = set()
+    for claim in claims:
+        cited_ids = INLINE_CITATION_RE.findall(claim)
+        cited = [by_id[cid] for cid in cited_ids if cid in by_id]
+        if not cited:
+            return False
+        plain_claim = INLINE_CITATION_RE.sub("", claim)
+        if not _numeric_pairs_are_supported(plain_claim, cited):
+            return False
+        for model in requested_models:
+            if model not in plain_claim:
+                continue
+            mentioned.add(model)
+            if any(model in chunk.applicable_models for chunk in cited):
+                continue
+            negative = any(marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            other_requested_is_supported = any(
+                set(chunk.applicable_models) & (set(requested_models) - {model}) for chunk in cited
+            )
+            if not (negative and other_requested_is_supported):
+                return False
+    return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+
+
+def _word_tokens(text: str) -> set[str]:
+    tokens = set()
+    for raw in WORD_RE.findall(text):
+        if raw.isascii() and raw.isupper():
+            continue
+        token = raw.lower()
+        for suffix in (
+            "입니다", "합니다", "에서는", "으로는", "에게는", "부터는", "까지는", "이라는",
+            "은", "는", "이", "가", "을", "를", "의",
+        ):
+            if token.endswith(suffix) and len(token) > len(suffix) + 1:
+                token = token[:-len(suffix)]
+                break
+        if token not in LABEL_STOPWORDS:
+            tokens.add(token)
+    return tokens
+
+
+def _normalize_numeric_text(text: str) -> str:
+    return re.sub(r"(?<=\d),(?=\d)", "", text)
+
+
+def _clause_at(text: str, position: int) -> str:
+    separators = "/|;•\n\r,"
+    start = max(text.rfind(sep, 0, position) for sep in separators) + 1
+    ends = [text.find(sep, position) for sep in separators]
+    valid_ends = [end for end in ends if end >= 0]
+    end = min(valid_ends) if valid_ends else len(text)
+    return text[start:end]
+
+
+def _numeric_clause_token_sets(text: str) -> list[set[str]]:
+    clauses = re.split(r"[/|;•\n\r,]+", text)
+    return [_word_tokens(clause) for clause in clauses if NUMBER_RE.search(clause)]
+
+
+def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
+    """Match each answer number to nearby item-label words around the same number in a cited chunk."""
+    cited_texts = [_normalize_numeric_text(chunk.text) for chunk in chunks]
+    normalized_claim = _normalize_numeric_text(claim)
+    for match in NUMBER_RE.finditer(normalized_claim):
+        number = match.group()
+        answer_tokens = _word_tokens(_clause_at(normalized_claim, match.start()))
+        exact_number = re.compile(rf"(?<![\d.]){re.escape(number)}(?![\d.])")
+        supported = False
+        for cited_text in cited_texts:
+            numeric_token_sets = _numeric_clause_token_sets(cited_text)
+            best_label_score = max((len(answer_tokens & tokens) for tokens in numeric_token_sets), default=0)
+            for value_match in exact_number.finditer(cited_text):
+                cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start()))
+                label_score = len(answer_tokens & cited_tokens)
+                label_match = not answer_tokens or (label_score > 0 and label_score == best_label_score)
+                if label_match:
+                    supported = True
+                    break
+            if supported:
+                break
+        if not supported:
+            return False
+    return True
+
+
+def _base_result(*, status: Status, answer_text: str, requested_models: list[str]) -> AgentResult:
+    return AgentResult(
+        status=status,
+        requested_models=requested_models,
+        answer=answer_text,
+        retrieved_chunk_ids=[],
+        metrics=Metrics(cache="off"),
+    )
 
 
 def answer(question: str, model: str | None = None, conditions: dict | None = None,
-           config: str = "C_rerank") -> AgentResult:
-    raise NotImplementedError("2~3일차: retrieve + generate 연결")
+           config: str = "B_hybrid") -> AgentResult:
+    """B Hybrid 근거로 답한다. 평가 모드에서는 되묻지 않는다."""
+    del conditions  # v0 평가 모드는 질문 한 번으로 끝낸다.
+    started = time.perf_counter()
+    requested_models = [model] if model else extract(question)
+    outside = extract_out_of_scope(question)
+    if outside:
+        return _base_result(
+            status=Status.OUT_OF_SCOPE,
+            answer_text=(f"{', '.join(outside)} 모델은 이번 서비스의 지정 10개 모델 범위에 포함되지 않습니다."),
+            requested_models=outside,
+        )
+
+    from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
+
+    try:
+        rerank_input_tokens = 0
+        rerank_output_tokens = 0
+        if config == "C_rerank":
+            search = retrieve_detailed(question, method=config, models=requested_models or None)
+            retrieval = search.result
+            rerank_input_tokens = search.llm_usage.input_tokens
+            rerank_output_tokens = search.llm_usage.output_tokens
+        else:
+            retrieval = retrieve(question, method=config, models=requested_models or None)
+    except RetrievalError as exc:
+        return AgentResult(
+            status=Status.RETRIEVAL_ERROR,
+            requested_models=requested_models,
+            answer="검색 단계에서 오류가 발생했습니다.",
+            failed_stage="retrieval",
+            error=str(exc),
+            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+        )
+
+    ids = [candidate.chunk_id for candidate in retrieval.candidates]
+    if not ids:
+        result = _base_result(
+            status=Status.INSUFFICIENT_EVIDENCE,
+            answer_text="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            requested_models=requested_models,
+        )
+        result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        return result
+
+    try:
+        chunks = get_chunks(ids[: int(GENERATION["max_context_chunks"])])
+        prompt = _prompt(GENERATION["prompt_version"]).format(
+            models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
+            question=question,
+            context=_context(chunks),
+        )
+        reply = _call_llm(prompt)
+    except RetrievalError as exc:
+        return AgentResult(
+            status=Status.RETRIEVAL_ERROR,
+            requested_models=requested_models,
+            retrieved_chunk_ids=ids[:20],
+            answer="검색 근거를 불러오는 중 오류가 발생했습니다.",
+            failed_stage="retrieval",
+            error=str(exc),
+            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+        )
+    except TimeoutError as exc:
+        return AgentResult(
+            status=Status.TIMEOUT,
+            requested_models=requested_models,
+            retrieved_chunk_ids=ids[:20],
+            answer="답변 생성 시간이 제한을 초과했습니다.",
+            failed_stage="timeout",
+            error=str(exc),
+            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+        )
+    except GenerationError as exc:
+        return AgentResult(
+            status=Status.GENERATION_ERROR,
+            requested_models=requested_models,
+            retrieved_chunk_ids=ids[:20],
+            answer="답변 생성 단계에서 오류가 발생했습니다.",
+            failed_stage="generation",
+            error=str(exc),
+            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+        )
+
+    metrics = Metrics(
+        latency_ms=round((time.perf_counter() - started) * 1000, 1),
+        input_tokens=rerank_input_tokens + reply.input_tokens,
+        output_tokens=rerank_output_tokens + reply.output_tokens,
+        cache="off",
+    )
+    if reply.text.strip() == INSUFFICIENT_MARKER:
+        return AgentResult(
+            status=Status.INSUFFICIENT_EVIDENCE,
+            requested_models=requested_models,
+            answer="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            retrieved_chunk_ids=ids[:20],
+            metrics=metrics,
+        )
+
+    evidence_chunks = _cited_chunks(reply.text, chunks)
+    if not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks):
+        return AgentResult(
+            status=Status.GENERATION_ERROR,
+            requested_models=requested_models,
+            retrieved_chunk_ids=ids[:20],
+            answer="답변 생성 단계에서 출처 표기가 누락되었습니다.",
+            failed_stage="generation",
+            error="생성 답변의 출처가 누락됐거나 비교 모델별 근거가 완전하지 않습니다",
+            metrics=metrics,
+        )
+    evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
+    applied_models = sorted(evidence_models & set(requested_models)) if requested_models else sorted(evidence_models)
+    return AgentResult(
+        status=Status.ANSWERED,
+        requested_models=requested_models,
+        applied_models=applied_models,
+        answer=reply.text,
+        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks[:5], 1)],
+        retrieved_chunk_ids=ids[:20],
+        metrics=metrics,
+    )

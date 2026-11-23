@@ -88,9 +88,14 @@ MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 # --- 생성 (황지나) ---  API 키는 OpenAI만 사용 가능
 GENERATION = {
     "provider": "openai",
+    "model": "gpt-6-luna",
     "prompt_version": "v1",
-    "temperature": 0,
+    # gpt-6-luna는 기본 temperature(1)만 허용한다. None이면 API 요청에 필드를 보내지 않는다.
+    "temperature": None,
     "max_context_chunks": 5,
+    "timeout_s": 25.0,
+    "max_retries": 0,
+    "max_completion_tokens": 2000,
     # 미정: 2종. 단가는 OpenAI 가격 페이지 기준일과 함께 기록
     "models": [
         {"name": None, "price_per_1m_input": None, "price_per_1m_output": None,

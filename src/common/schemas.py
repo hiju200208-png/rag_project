@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ---------------------------------------------------------------- ① 청크
@@ -174,6 +174,22 @@ class Evidence(BaseModel):
     url: str | None = None
 
 
+class Usage(BaseModel):
+    """API 규격 v2의 실제 모델 호출 사용량. 추정값을 넣지 않는다."""
+
+    model: Literal["gpt-6-luna"] = "gpt-6-luna"
+    embedding_model: Literal["text-embedding-3-small"] = "text-embedding-3-small"
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def total_matches_parts(self) -> Usage:
+        if self.total_tokens != self.input_tokens + self.output_tokens:
+            raise ValueError("total_tokens must equal input_tokens + output_tokens")
+        return self
+
+
 class InvokeResponse(BaseModel):
     """HTTP 200 · UTF-8 JSON · 64KB 이하. evidence는 앞 5개만 채점."""
 
@@ -181,3 +197,4 @@ class InvokeResponse(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list)
     abstained: bool = False
     retrieved_chunk_ids: list[str] = Field(default_factory=list, max_length=20)
+    usage: Usage
