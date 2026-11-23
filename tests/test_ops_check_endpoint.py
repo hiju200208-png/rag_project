@@ -1,0 +1,135 @@
+"""check_endpoint 판정 회귀 테스트 (네트워크 없이 call()을 바꿔 끼운다)."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+import pytest
+
+from src.ops import check_endpoint as ce
+
+BEFORE = dt.datetime(2026, 11, 24, 8, 59, 59, tzinfo=ce.KST)
+AT = dt.datetime(2026, 11, 24, 9, 0, tzinfo=ce.KST)
+GOOD_USAGE = {"model": "gpt-6-luna", "input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+              "embedding_model": "text-embedding-3-small"}
+GOOD_BODY = {"answer": "52W입니다.", "abstained": False,
+             "evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+             "retrieved_chunk_ids": ["MAN-LASER-CVL2508#p622#01"], "usage": GOOD_USAGE}
+
+
+@pytest.fixture(autouse=True)
+def fresh_lists(monkeypatch):
+    monkeypatch.setattr(ce, "problems", [])
+    monkeypatch.setattr(ce, "warnings", [])
+
+
+def fake_call(monkeypatch, *, health=b'{"status":"ok"}', invoke: bytes | None = None,
+              ctype="application/json"):
+    def call(method, url, body, timeout):
+        raw = health if url.endswith("/health") else invoke
+        return 200, {"Content-Type": ctype}, raw, 0.1
+    monkeypatch.setattr(ce, "call", call)
+
+
+# --- 날짜 경계 ---------------------------------------------------------------
+def test_usage_required_boundary_kst():
+    assert not ce.usage_required(BEFORE)
+    assert ce.usage_required(AT)
+    # 같은 순간을 UTC로 줘도 같은 판정 (11/24 00:00 UTC == 09:00 KST)
+    assert ce.usage_required(dt.datetime(2026, 11, 24, 0, 0, tzinfo=dt.timezone.utc))
+    assert not ce.usage_required(dt.datetime(2026, 11, 23, 23, 59, tzinfo=dt.timezone.utc))
+
+
+@pytest.mark.parametrize("now, failed, warned", [(BEFORE, 0, 1), (AT, 1, 0)])
+def test_missing_usage_warns_then_fails(now, failed, warned):
+    ce.check_usage(None, now)
+    assert (len(ce.problems), len(ce.warnings)) == (failed, warned)
+
+
+@pytest.mark.parametrize("field", ["model", "embedding_model", "input_tokens", "total_tokens"])
+def test_missing_usage_field_by_date(field):
+    usage = {k: v for k, v in GOOD_USAGE.items() if k != field}
+    ce.check_usage(usage, BEFORE)
+    assert ce.problems == [] and len(ce.warnings) == 1
+    ce.check_usage(usage, AT)
+    assert len(ce.problems) == 1 and field in ce.problems[0]
+
+
+def test_good_usage_passes_after_deadline():
+    ce.check_usage(GOOD_USAGE, AT)
+    assert ce.problems == [] and ce.warnings == []
+
+
+# --- 보고했지만 틀린 값은 날짜와 관계없이 FAIL --------------------------------
+@pytest.mark.parametrize("now", [BEFORE, AT])
+@pytest.mark.parametrize("patch", [
+    {"model": "gpt-4o-mini"},
+    {"embedding_model": "text-embedding-3-large"},
+    {"total_tokens": 999},                 # 합계 불일치
+    {"output_tokens": -1, "total_tokens": 99},
+    {"input_tokens": "100"},               # 정수 아님
+    {"input_tokens": True},                # bool은 정수로 보지 않음
+])
+def test_wrong_usage_always_fails(now, patch):
+    ce.check_usage({**GOOD_USAGE, **patch}, now)
+    assert ce.problems, patch
+
+
+@pytest.mark.parametrize("now", [BEFORE, AT])
+def test_usage_not_object_fails(now):
+    ce.check_usage(["gpt-6-luna"], now)
+    assert len(ce.problems) == 1
+
+
+# --- 최상위 JSON 형식 ------------------------------------------------------------
+@pytest.mark.parametrize("raw", [b"[]", b'"ok"', b"null", b"1"])
+def test_health_non_object_fails_without_exception(monkeypatch, raw):
+    fake_call(monkeypatch, health=raw)
+    assert ce.check_health("http://x") is False
+    assert "객체가 아닙니다" in ce.problems[0]
+
+
+@pytest.mark.parametrize("raw", [b"[]", b'"answer"', b"null"])
+def test_invoke_non_object_fails_without_exception(monkeypatch, raw):
+    fake_call(monkeypatch, invoke=raw)
+    ce.check_invoke("http://x", "질문", AT)
+    assert any("객체가 아닙니다" in p for p in ce.problems)
+
+
+def test_invoke_good_body_passes(monkeypatch):
+    fake_call(monkeypatch, invoke=json.dumps(GOOD_BODY).encode())
+    ce.check_invoke("http://x", "질문", AT)
+    assert ce.problems == []
+
+
+def test_invoke_missing_abstained_fails(monkeypatch):
+    body = {k: v for k, v in GOOD_BODY.items() if k != "abstained"}
+    fake_call(monkeypatch, invoke=json.dumps(body).encode())
+    ce.check_invoke("http://x", "질문", BEFORE)
+    assert any("abstained" in p for p in ce.problems)
+
+
+def test_invoke_without_usage_warns_on_1123_fails_on_1124(monkeypatch):
+    body = {k: v for k, v in GOOD_BODY.items() if k != "usage"}
+    fake_call(monkeypatch, invoke=json.dumps(body).encode())
+    ce.check_invoke("http://x", "질문", BEFORE)
+    assert ce.problems == [] and len(ce.warnings) == 1
+    ce.check_invoke("http://x", "질문", AT)
+    assert len(ce.problems) == 1
+
+
+def test_invoke_connection_error_fails(monkeypatch):
+    def boom(*a, **k):
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(ce, "call", boom)
+    ce.check_invoke("http://x", "질문", AT)
+    assert "연결 실패" in ce.problems[0]
+
+
+def test_main_exit_code_and_as_of(monkeypatch):
+    body = {k: v for k, v in GOOD_BODY.items() if k != "usage"}
+    fake_call(monkeypatch, invoke=json.dumps(body).encode())
+    ce.main(["https://abc.ngrok-free.app", "--as-of", "2026-11-23T10:00"])  # 경고만 → 종료하지 않음
+    with pytest.raises(SystemExit) as e:
+        ce.main(["https://abc.ngrok-free.app", "--as-of", "2026-11-24T09:00"])
+    assert e.value.code == 1

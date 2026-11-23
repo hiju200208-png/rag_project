@@ -14,6 +14,7 @@ Runner처럼 인증 헤더·ngrok 우회 헤더 없이 GET /health → POST /age
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import ipaddress
 import json
 import sys
@@ -31,6 +32,10 @@ MAX_BYTES = 64 * 1024
 FORBIDDEN_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 FORBIDDEN_PORTS = {22, 3389, 5432, 3306}
 SAMPLE_QUESTION = "MFC-L2805DW의 피크 소비 전력은 얼마입니까?"
+KST = dt.timezone(dt.timedelta(hours=9))
+# API 규격 v2: 이 시각부터 usage 필수 필드 누락·형식 오류가 Preflight FAIL (그 전에는 미보고 경고 허용)
+USAGE_REQUIRED_FROM = dt.datetime(2026, 11, 24, 9, 0, tzinfo=KST)
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens")
 
 problems: list[str] = []
 warnings: list[str] = []
@@ -109,6 +114,9 @@ def check_health(base: str) -> bool:
     except ValueError:
         fail("JSON이 아닙니다" + (" (ngrok 안내 화면일 수 있음)" if b"ngrok" in raw.lower() else ""))
         return False
+    if not isinstance(body, dict):
+        fail(f"최상위 JSON이 객체가 아닙니다 ({type(body).__name__}) - {{\"status\": \"ok\"}}여야 함")
+        return False
     if body.get("status") != "ok":
         fail(f'{{"status": "ok"}}가 아닙니다: {body}')
         return False
@@ -116,32 +124,49 @@ def check_health(base: str) -> bool:
     return True
 
 
-def check_usage(usage: object) -> None:
+def usage_required(now: dt.datetime | None = None) -> bool:
+    """지금(KST)이 usage 필수 시점(11/24 09:00) 이후인지."""
+    now = now or dt.datetime.now(KST)
+    return now >= USAGE_REQUIRED_FROM
+
+
+def check_usage(usage: object, now: dt.datetime | None = None) -> None:
+    """usage 판정. 11/24 09:00 KST 전에는 '보고 안 함(필드 없음)'만 경고로 허용한다.
+
+    - 필드 없음(usage 자체·model·embedding_model·토큰 값): 그 전 [경고], 이후 [실패]
+    - 보고했지만 틀림(다른 모델, 음수·정수 아닌 토큰, 합계 불일치, 객체 아님): 언제나 [실패]
+    """
+    required = usage_required(now)
+    when = "11/24 09:00 KST부터 사전 테스트 FAIL" if not required else "11/24 09:00 KST 이후라 FAIL"
+
+    def missing(what: str) -> None:
+        (fail if required else warn)(f"{what} 없음 - {when}")
+
     if usage is None:
-        warn("usage 없음 - 11/24 09:00부터 사전 테스트 FAIL")
+        missing("usage")
         return
     if not isinstance(usage, dict):
-        fail("usage는 객체여야 합니다")
+        fail(f"usage는 객체여야 합니다 ({type(usage).__name__})")
         return
-    model = usage.get("model")
-    if not model:
-        warn("usage.model 없음 - 11/24 09:00부터 FAIL")
-    elif model != GENERATION_MODEL:
-        fail(f"usage.model={model!r} - 공식 생성 모델 {GENERATION_MODEL}와 다르면 FAIL")
-    else:
-        ok(f"usage.model = {model}")
-    emb = usage.get("embedding_model")
-    if not emb:
-        warn("usage.embedding_model 없음 - 11/24 09:00부터 FAIL")
-    elif emb != EMBEDDING_MODEL:
-        fail(f"usage.embedding_model={emb!r} - 공식 임베딩 모델 {EMBEDDING_MODEL}와 다르면 FAIL")
-    else:
-        ok(f"usage.embedding_model = {emb}")
-    tokens = {k: usage.get(k) for k in ("input_tokens", "output_tokens", "total_tokens")}
-    bad = [k for k, v in tokens.items() if not isinstance(v, int) or isinstance(v, bool) or v < 0]
+    for key, official in (("model", GENERATION_MODEL), ("embedding_model", EMBEDDING_MODEL)):
+        value = usage.get(key)
+        if value is None or value == "":
+            missing(f"usage.{key}")
+        elif value != official:
+            fail(f"usage.{key}={value!r} - 공식 모델 {official}와 다르면 FAIL")
+        else:
+            ok(f"usage.{key} = {value}")
+    absent = [k for k in TOKEN_FIELDS if usage.get(k) is None]
+    bad = [k for k in TOKEN_FIELDS if k not in absent
+           and (not isinstance(usage[k], int) or isinstance(usage[k], bool) or usage[k] < 0)]
+    if absent:
+        missing(f"usage.{'/'.join(absent)}")
     if bad:
         fail(f"토큰 값은 0 이상의 정수여야 합니다: {bad}")
-    elif tokens["total_tokens"] != tokens["input_tokens"] + tokens["output_tokens"]:
+    if absent or bad:
+        return
+    tokens = {k: usage[k] for k in TOKEN_FIELDS}
+    if tokens["total_tokens"] != tokens["input_tokens"] + tokens["output_tokens"]:
         fail(f"total_tokens {tokens['total_tokens']} ≠ input + output {tokens['input_tokens'] + tokens['output_tokens']}")
     else:
         ok(f"토큰 input {tokens['input_tokens']} · output {tokens['output_tokens']} · total {tokens['total_tokens']}")
@@ -149,7 +174,7 @@ def check_usage(usage: object) -> None:
             warn("토큰 0 - 캐시로 LLM을 전혀 부르지 않은 경우에만 허용됩니다")
 
 
-def check_invoke(base: str, question: str) -> None:
+def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> None:
     print("[POST /agent/invoke]")
     print(f"  질문: {question}")
     try:
@@ -174,6 +199,9 @@ def check_invoke(base: str, question: str) -> None:
     except (UnicodeDecodeError, ValueError):
         fail("UTF-8 JSON이 아닙니다")
         return
+    if not isinstance(body, dict):
+        fail(f"최상위 JSON이 객체가 아닙니다 ({type(body).__name__}) - answer·evidence·abstained를 담은 객체여야 함")
+        return
 
     answer = body.get("answer")
     if not isinstance(answer, str) or not answer.strip():
@@ -183,7 +211,7 @@ def check_invoke(base: str, question: str) -> None:
 
     abstained = body.get("abstained")
     if not isinstance(abstained, bool):
-        fail("abstained는 true/false여야 합니다")
+        fail("abstained는 true/false여야 합니다 (없으면 FAIL)")
 
     evidence = body.get("evidence")
     if not isinstance(evidence, list):
@@ -205,20 +233,27 @@ def check_invoke(base: str, question: str) -> None:
     if ids is not None and (not isinstance(ids, list) or len(ids) > 20):
         fail("retrieved_chunk_ids는 최대 20개 배열이어야 합니다")
 
-    check_usage(body.get("usage"))
+    check_usage(body.get("usage"), now)
 
 
-def main() -> None:
-    sys.stdout.reconfigure(errors="replace")  # Windows 콘솔(cp949)에서 못 찍는 글자는 ?로
+def main(argv: list[str] | None = None) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # Windows 콘솔(cp949)에서 못 찍는 글자는 ?로
     p = argparse.ArgumentParser(description="Team Agent 주소 사전 점검 (포털 사전 테스트와 같은 규칙)")
     p.add_argument("base_url", help="경로 없는 기본 주소 (예: https://xxxx.ngrok-free.app)")
     p.add_argument("--question", default=SAMPLE_QUESTION)
     p.add_argument("--local", action="store_true", help="localhost 주소 허용 (응답 형식만 확인)")
-    args = p.parse_args()
+    p.add_argument("--as-of", help="이 KST 시각 기준으로 usage 판정 (예: 2026-11-24T09:00, 미리 리허설용)")
+    args = p.parse_args(argv)
 
+    now = None
+    if args.as_of:
+        now = dt.datetime.fromisoformat(args.as_of)
+        now = now.replace(tzinfo=KST) if now.tzinfo is None else now
+    print(f"[usage 판정] {'필수 (누락도 FAIL)' if usage_required(now) else '11/23 기준 (누락은 경고)'}")
     base = check_address(args.base_url, args.local)
     if check_health(base):
-        check_invoke(base, args.question)
+        check_invoke(base, args.question, now)
 
     print()
     if problems:
