@@ -192,6 +192,32 @@ def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     assert result.status == Status.GENERATION_ERROR
 
 
+def test_numeric_item_and_value_must_match_within_the_cited_chunk(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p625#07")
+    c.text = "팩스 스캔 너비 최대 208 mm / 팩스 인쇄 너비 최대 207.4 mm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"팩스 스캔 너비는 최대 207.4 mm입니다. [{c.chunk_id}]\n"
+        f"팩스 인쇄 너비는 최대 208 mm입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_uncited_additional_claim_is_rejected(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = f"LCD는 2.7인치입니다. [{c.chunk_id}]\n추가로 팩스도 지원합니다."
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):
     c = chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])

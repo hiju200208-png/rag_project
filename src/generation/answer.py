@@ -19,7 +19,12 @@ from src.common.schemas import AgentResult, Citation, Metrics, Status
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d[\d,.]*(?![A-Za-z0-9])")
+WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
 NEGATIVE_SUPPORT_MARKERS = ("지원하지", "지원되지", "미지원", "포함되지 않", "없습니다", "불가")
+LABEL_STOPWORDS = {
+    "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
+    "얼마", "무엇", "최대", "최소", "이하", "이상", "정도", "약", "the",
+}
 
 
 @dataclass(frozen=True)
@@ -136,26 +141,62 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
     claims = [claim for claim in re.split(r"\r?\n+", text) if claim.strip()]
     mentioned = set()
     for claim in claims:
-        cited = [by_id[cid] for cid in INLINE_CITATION_RE.findall(claim) if cid in by_id]
+        cited_ids = INLINE_CITATION_RE.findall(claim)
+        cited = [by_id[cid] for cid in cited_ids if cid in by_id]
         if not cited:
-            continue
-        cited_text = " ".join(chunk.text for chunk in cited).replace(",", "")
-        for number in NUMBER_RE.findall(INLINE_CITATION_RE.sub("", claim)):
-            if number.replace(",", "") not in cited_text:
-                return False
+            return False
+        plain_claim = INLINE_CITATION_RE.sub("", claim)
+        if not _numeric_pairs_are_supported(plain_claim, cited):
+            return False
         for model in requested_models:
-            if model not in claim:
+            if model not in plain_claim:
                 continue
             mentioned.add(model)
             if any(model in chunk.applicable_models for chunk in cited):
                 continue
-            negative = any(marker in claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            negative = any(marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS)
             other_requested_is_supported = any(
                 set(chunk.applicable_models) & (set(requested_models) - {model}) for chunk in cited
             )
             if not (negative and other_requested_is_supported):
                 return False
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+
+
+def _label_tokens(prefix: str) -> list[str]:
+    tokens = []
+    for raw in WORD_RE.findall(prefix):
+        if raw.isascii() and raw.isupper():
+            continue
+        token = raw.lower()
+        for suffix in ("에서는", "으로는", "에게는", "부터는", "까지는", "이라는", "은", "는", "이", "가", "을", "를", "의"):
+            if token.endswith(suffix) and len(token) > len(suffix) + 1:
+                token = token[:-len(suffix)]
+                break
+        if token not in LABEL_STOPWORDS:
+            tokens.append(token)
+    return tokens[-3:]
+
+
+def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
+    """Match each answer number to nearby item-label words around the same number in a cited chunk."""
+    cited_texts = [chunk.text.replace(",", "") for chunk in chunks]
+    normalized_claim = claim.replace(",", "")
+    for match in NUMBER_RE.finditer(normalized_claim):
+        number = match.group()
+        labels = _label_tokens(normalized_claim[max(0, match.start() - 60):match.start()])
+        supported = False
+        for cited_text in cited_texts:
+            for value_match in re.finditer(re.escape(number), cited_text):
+                window = cited_text[max(0, value_match.start() - 20):value_match.end() + 20].lower()
+                if all(label in window for label in labels):
+                    supported = True
+                    break
+            if supported:
+                break
+        if not supported:
+            return False
+    return True
 
 
 def _base_result(*, status: Status, answer_text: str, requested_models: list[str]) -> AgentResult:
