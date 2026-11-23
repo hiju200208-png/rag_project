@@ -10,7 +10,8 @@ from src.ops import check_endpoint as ce
 
 BEFORE = dt.datetime(2026, 11, 24, 8, 59, 59, tzinfo=ce.KST)
 AT = dt.datetime(2026, 11, 24, 9, 0, tzinfo=ce.KST)
-GOOD_USAGE = {"model": "gpt-6-luna", "input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
+GOOD_USAGE = {"model": "gpt-6-luna", "cache_hit": False,
+              "input_tokens": 100, "output_tokens": 20, "total_tokens": 120,
               "embedding_model": "text-embedding-3-small"}
 GOOD_BODY = {"answer": "52W입니다.", "abstained": False,
              "evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
@@ -46,7 +47,7 @@ def test_missing_usage_warns_then_fails(now, failed, warned):
     assert (len(ce.problems), len(ce.warnings)) == (failed, warned)
 
 
-@pytest.mark.parametrize("field", ["model", "embedding_model", "input_tokens", "total_tokens"])
+@pytest.mark.parametrize("field", ["model", "embedding_model", "cache_hit", "input_tokens", "total_tokens"])
 def test_missing_usage_field_by_date(field):
     usage = {k: v for k, v in GOOD_USAGE.items() if k != field}
     ce.check_usage(usage, BEFORE)
@@ -69,6 +70,7 @@ def test_good_usage_passes_after_deadline():
     {"output_tokens": -1, "total_tokens": 99},
     {"input_tokens": "100"},               # 정수 아님
     {"input_tokens": True},                # bool은 정수로 보지 않음
+    {"cache_hit": "false"},               # 문자열은 불리언이 아님
 ])
 def test_wrong_usage_always_fails(now, patch):
     ce.check_usage({**GOOD_USAGE, **patch}, now)
@@ -98,6 +100,14 @@ def test_invoke_non_object_fails_without_exception(monkeypatch, raw):
 
 def test_invoke_good_body_passes(monkeypatch):
     fake_call(monkeypatch, invoke=json.dumps(GOOD_BODY).encode())
+    ce.check_invoke("http://x", "질문", AT)
+    assert ce.problems == []
+
+
+@pytest.mark.parametrize("document_id", ["QSG-INKJET-CVT830", "QSG-LASER-CVL2480"])
+def test_invoke_accepts_day2_qsg_evidence(monkeypatch, document_id):
+    body = {**GOOD_BODY, "evidence": [{"document_id": document_id, "pdf_page": 1}]}
+    fake_call(monkeypatch, invoke=json.dumps(body).encode())
     ce.check_invoke("http://x", "질문", AT)
     assert ce.problems == []
 

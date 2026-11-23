@@ -29,6 +29,7 @@ def test_runner_response_has_required_usage():
     assert response.evidence[0].pdf_page == 622
     assert response.usage.model == "gpt-6-luna"
     assert response.usage.embedding_model == "text-embedding-3-small"
+    assert response.usage.cache_hit is False
     assert response.usage.total_tokens == 27
 
 
