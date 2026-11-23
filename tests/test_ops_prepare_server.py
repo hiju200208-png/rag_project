@@ -16,6 +16,20 @@ def fresh(monkeypatch, tmp_path):
     monkeypatch.setattr(ps, "INDEX_LOCK", tmp_path / "index" / ".build.lock")
 
 
+@pytest.fixture(autouse=True)
+def fake_clock(monkeypatch):
+    """요청 간격·백오프 대기를 실제로 기다리지 않고 기록만 한다 (시계는 SLEEP만큼 흐른다)."""
+    clock = {"t": 1000.0}
+    sleeps: list[float] = []
+    def sleep(sec):
+        sleeps.append(sec)
+        clock["t"] += sec
+    monkeypatch.setattr(ps, "SLEEP", sleep)
+    monkeypatch.setattr(ps, "NOW", lambda: clock["t"])
+    monkeypatch.setattr(ps, "_last_request", None)
+    return sleeps
+
+
 def statuses(step: str) -> list[str]:
     return [s for s, name, _ in ps.results if name == step]
 
@@ -169,3 +183,83 @@ def test_main_without_index_entry_exits_1(monkeypatch):
     monkeypatch.setattr(ps, "has_index_entry", lambda: False)
     assert ps.main([]) == 1
     assert ps.main(["--dev"]) == 0
+
+
+# --- Brother 요청 규칙: 간격 8초·재시도 2회·403 즉시 중단 ---------------------------
+def setup_two_docs(monkeypatch, tmp_path):
+    docs = []
+    for name in ("inkjet", "laser"):
+        docs.append({"document_id": name, "source_url": f"https://example.invalid/{name}.pdf",
+                     "local_file": f"data/raw/{name}.pdf", "sha256": hashlib.sha256(name.encode()).hexdigest()})
+    meta = tmp_path / "metadata.json"
+    meta.write_text(json.dumps({"documents": docs}), encoding="utf-8")
+    monkeypatch.setattr(ps, "METADATA_PATH", meta)
+
+
+def http_error(code):
+    import urllib.error
+    return urllib.error.HTTPError("https://example.invalid", code, "x", {}, None)
+
+
+def test_two_downloads_are_spaced_at_least_6s(monkeypatch, tmp_path, fake_clock):
+    setup_two_docs(monkeypatch, tmp_path)
+    times = []
+    def fetch(url, dest):
+        times.append(ps.NOW())
+        dest.write_bytes(url.rsplit("/", 1)[1].removesuffix(".pdf").encode())
+    monkeypatch.setattr(ps, "fetch", fetch)
+    ps.download()
+    assert statuses("PDF 받기") == ["[OK]", "[OK]"]
+    assert len(times) == 2 and times[1] - times[0] >= 6  # 가이드 최소 6초
+    assert ps.REQUEST_INTERVAL >= 8                         # 권장 8~10초
+
+
+def test_403_stops_all_downloads_without_retry(monkeypatch, tmp_path, fake_clock):
+    setup_two_docs(monkeypatch, tmp_path)
+    calls = []
+    def fetch(url, dest):
+        calls.append(url)
+        raise http_error(403)
+    monkeypatch.setattr(ps, "fetch", fetch)
+    ps.download()
+    assert len(calls) == 1                       # 재시도도, 다음 문서 요청도 없음
+    assert statuses("PDF 받기") == ["[실패]"] and "403" in ps.results[0][2]
+    assert not list((tmp_path / "data" / "raw").glob("*.part"))
+
+
+def test_503_retried_with_backoff_then_succeeds(monkeypatch, tmp_path, fake_clock):
+    setup_meta(monkeypatch, tmp_path, b"good")
+    answers = [http_error(503), None]
+    def fetch(url, dest):
+        err = answers.pop(0)
+        if err:
+            raise err
+        dest.write_bytes(b"good")
+    monkeypatch.setattr(ps, "fetch", fetch)
+    ps.download()
+    assert statuses("PDF 받기") == ["[OK]"]
+    assert ps.BACKOFF_BASE in fake_clock            # 첫 재시도 전 백오프 10초
+
+
+def test_network_error_retried_twice_then_fails(monkeypatch, tmp_path, fake_clock):
+    setup_meta(monkeypatch, tmp_path, b"good")
+    calls = []
+    def fetch(url, dest):
+        calls.append(url)
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(ps, "fetch", fetch)
+    ps.download()
+    assert len(calls) == 1 + ps.MAX_RETRIES == 3
+    assert [s for s in fake_clock if s >= ps.BACKOFF_BASE] == [10.0, 20.0]
+    assert statuses("PDF 받기") == ["[실패]"]
+
+
+def test_404_not_retried(monkeypatch, tmp_path, fake_clock):
+    setup_meta(monkeypatch, tmp_path, b"good")
+    calls = []
+    def fetch(url, dest):
+        calls.append(url)
+        raise http_error(404)
+    monkeypatch.setattr(ps, "fetch", fetch)
+    ps.download()
+    assert len(calls) == 1 and statuses("PDF 받기") == ["[실패]"]

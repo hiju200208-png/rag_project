@@ -196,6 +196,7 @@ uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-fre
 | 증상 | 확인 |
 |---|---|
 | `prepare_server`: PDF 해시 불일치 | 덮어쓰지 않고 멈춘다. `--redownload`로 기존 파일을 `*.mismatch.pdf`로 백업한 뒤 다시 받는다. 다시 받은 것도 다르면(`*.part`로 남음) 공식 PDF가 바뀐 것일 수 있으니 팀에 공유 |
+| `prepare_server`: PDF 받기 `HTTP 403` | Brother 사이트 접근 제한. 남은 문서도 요청하지 않고 멈춘다. **우회하지 말고 수 분 기다린 뒤** 다시 실행 (요청 간격 8초·재시도 최대 2회는 자동으로 지킴) |
 | `prepare_server`: `index/.build.lock` 남음 | 다른 `build_index`가 돌고 있지 않은지 확인 → 이전 실패 원인 확인 → 잠금 파일 삭제 → 다시 실행 |
 | 사전 테스트가 STALE | Endpoint나 인증 설정을 바꿔 저장했음 → [사전 테스트] 다시 실행 |
 | `check_endpoint`: 연결 실패·502 | `systemctl status rag-agent rag-ngrok`. ngrok 주소가 포털 등록 주소와 같은지, 노트북에서 같은 주소로 ngrok이 떠 있지 않은지 |

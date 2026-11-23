@@ -216,8 +216,8 @@ def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> No
     except Exception as e:  # noqa: BLE001 - 위와 같음 (연결·프로토콜 오류 전부)
         fail(f"연결 실패: {type(e).__name__}: {e}")
         return
-    if sec > INVOKE_TIMEOUT:  # 응답은 받았지만 전체 시간이 제한을 넘음
-        fail(f"응답 시간 {sec:.1f}초 - {INVOKE_TIMEOUT}초 제한 초과 (Runner에서 시간 초과로 실패)")
+    if sec >= INVOKE_TIMEOUT:  # 응답은 받았지만 제한 시간에 닿음 (정확히 60.0초도 Runner 쪽 경계라 보수적으로 FAIL)
+        fail(f"응답 시간 {sec:.1f}초 - {INVOKE_TIMEOUT}초 제한 이상 (Runner에서 시간 초과로 실패)")
         return
     if status != 200:
         fail(f"HTTP {status} - {raw[:200].decode('utf-8', 'replace')}")

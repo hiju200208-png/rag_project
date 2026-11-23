@@ -24,6 +24,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -86,6 +88,54 @@ def fetch(url: str, dest: Path) -> None:
             f.write(block)
 
 
+# Brother 사이트 요청 규칙 (운영진 데이터 수집 가이드 5.2): 같은 호스트 요청 간격 6초 이상(권장 8~10초),
+# 동시 요청 1개, 재시도 최대 2회(403/429/503은 지수 백오프), 403이 나오면 즉시 중단하고 우회하지 않는다.
+REQUEST_INTERVAL = 8.0
+MAX_RETRIES = 2
+BACKOFF_BASE = 10.0  # 재시도 대기: 10초, 20초 (+ 요청 간격)
+RETRY_STATUS = {429, 503}
+SLEEP = time.sleep  # 테스트에서 바꿔 끼운다
+NOW = time.monotonic
+_last_request: float | None = None
+
+
+class Blocked(Exception):
+    """HTTP 403: 접근 제한(차단). 더 요청하지 않고 멈춘다."""
+
+
+def _wait_turn() -> None:
+    """앞 요청에서 REQUEST_INTERVAL초가 지나기 전이면 기다린다. 첫 요청은 바로."""
+    global _last_request
+    if _last_request is not None:
+        wait = REQUEST_INTERVAL - (NOW() - _last_request)
+        if wait > 0:
+            print(f"요청 간격 지키는 중: {wait:.1f}초 대기", flush=True)
+            SLEEP(wait)
+    _last_request = NOW()
+
+
+def polite_fetch(url: str, dest: Path) -> None:
+    """요청 간격·재시도 규칙을 지켜 fetch. 403이면 Blocked, 재시도해도 안 되면 마지막 오류를 그대로 던진다."""
+    for attempt in range(MAX_RETRIES + 1):
+        _wait_turn()
+        try:
+            fetch(url, dest)
+            return
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                raise Blocked("HTTP 403 (접근 제한) - 즉시 중단, 수 분 뒤 다시 시도. 우회 금지") from e
+            if e.code not in RETRY_STATUS or attempt == MAX_RETRIES:
+                raise
+            reason = f"HTTP {e.code}"
+        except OSError as e:  # 연결 끊김·시간 초과 (URLError 포함)
+            if attempt == MAX_RETRIES:
+                raise
+            reason = type(e).__name__
+        backoff = BACKOFF_BASE * 2 ** attempt
+        print(f"{reason} - {backoff:.0f}초 뒤 다시 시도 ({attempt + 1}/{MAX_RETRIES})", flush=True)
+        SLEEP(backoff)
+
+
 def download(redownload: bool = False) -> None:
     """data/raw의 PDF를 metadata.json의 공식 URL에서 받는다.
 
@@ -111,7 +161,11 @@ def download(redownload: bool = False) -> None:
         part = path.with_name(path.name + ".part")
         print(f"받는 중: {d['document_id']} ← {d['source_url']}", flush=True)
         try:
-            fetch(d["source_url"], part)
+            polite_fetch(d["source_url"], part)
+        except Blocked as e:
+            part.unlink(missing_ok=True)
+            report("[실패]", "PDF 받기", f"{d['document_id']} {e}")
+            break  # 남은 문서도 요청하지 않는다
         except Exception as e:  # noqa: BLE001 - 네트워크 오류 종류와 관계없이 이 PDF만 [실패]로 두고 계속
             part.unlink(missing_ok=True)
             report("[실패]", "PDF 받기", f"{d['document_id']} 받기 실패: {type(e).__name__}: {e}")

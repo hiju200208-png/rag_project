@@ -139,7 +139,8 @@ def test_main_exit_code_and_as_of(monkeypatch):
 @pytest.mark.parametrize("sec, failed, warned", [
     (1.0, 0, 0),
     (46.0, 0, 1),     # 45초(75%) 초과: 경고만
-    (60.0, 0, 1),     # 제한 이내 (같으면 통과)
+    (59.9, 0, 1),     # 제한 직전: 경고만
+    (60.0, 1, 0),     # 정확히 60.0초도 보수적으로 FAIL (P2)
     (60.5, 1, 0),     # 응답은 왔지만 60초 초과 → FAIL
 ])
 def test_invoke_total_time_limit(monkeypatch, sec, failed, warned):
