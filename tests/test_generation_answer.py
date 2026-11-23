@@ -192,6 +192,21 @@ def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     assert result.status == Status.GENERATION_ERROR
 
 
+def test_partial_numeric_match_is_rejected(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p625#07")
+    c.text = "팩스 인쇄 너비 최대 207.4 mm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"팩스 인쇄 너비는 20 mm입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 팩스 인쇄 너비는 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_numeric_item_and_value_must_match_within_the_cited_chunk(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p625#07")
     c.text = "팩스 스캔 너비 최대 208 mm / 팩스 인쇄 너비 최대 207.4 mm"
@@ -216,6 +231,61 @@ def test_uncited_additional_claim_is_rejected(monkeypatch):
     result = module.answer("MFC-L2885DW LCD 크기는?")
 
     assert result.status == Status.GENERATION_ERROR
+
+
+@pytest.mark.parametrize(
+    ("question", "answer_text", "chunk_text"),
+    [
+        (
+            "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
+            "보관 온도 범위는 0°C~40°C입니다.",
+            "온도: 작동 10°C~32.5°C / 보관 0°C~40°C / ADF 20°C~30°C",
+        ),
+        (
+            "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
+            "저소음 모드 인쇄 소비 전력은 약 270 W입니다.",
+            "소비 전력: 인쇄 약 470 W / 저소음 모드 인쇄 약 270 W / 복사 저소음 약 280 W",
+        ),
+        (
+            "MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?",
+            "팩스 스캔 너비는 최대 208 mm입니다.",
+            "팩스 스캔 너비 최대 208 mm / 일반 스캔 너비 최대 210 mm / 팩스 인쇄 너비 최대 207.4 mm",
+        ),
+    ],
+)
+def test_valid_dev_numeric_answers_are_not_blocked(monkeypatch, question, answer_text, chunk_text):
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.applicable_models = ["MFC-L2805DW", "MFC-L2885DW"]
+    c.text = chunk_text
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"{answer_text} [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer(question)
+
+    assert result.status == Status.ANSWERED
+
+
+def test_valid_dev_07_two_model_weights_are_not_blocked(monkeypatch):
+    first = chunk("MAN-LASER-CVL2508#p623#01")
+    first.applicable_models = ["HL-L2464DW"]
+    first.text = "본체 중량 (HL-L2464DW): 10.1 kg"
+    second = chunk("MAN-LASER-CVL2508#p623#02")
+    second.applicable_models = ["DCP-L2640DW"]
+    second.text = "본체 중량 (DCP-L2640DW): 11.4 kg"
+    patch_retrieval(monkeypatch, [first.chunk_id, second.chunk_id], [first, second])
+    text = (
+        f"HL-L2464DW 본체 중량은 10.1 kg입니다. [{first.chunk_id}]\n"
+        f"DCP-L2640DW 본체 중량은 11.4 kg입니다. [{second.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
 
 
 def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):

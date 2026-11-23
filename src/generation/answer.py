@@ -163,33 +163,63 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
 
 
-def _label_tokens(prefix: str) -> list[str]:
-    tokens = []
-    for raw in WORD_RE.findall(prefix):
+def _word_tokens(text: str) -> set[str]:
+    tokens = set()
+    for raw in WORD_RE.findall(text):
         if raw.isascii() and raw.isupper():
             continue
         token = raw.lower()
-        for suffix in ("에서는", "으로는", "에게는", "부터는", "까지는", "이라는", "은", "는", "이", "가", "을", "를", "의"):
+        for suffix in (
+            "입니다", "합니다", "에서는", "으로는", "에게는", "부터는", "까지는", "이라는",
+            "은", "는", "이", "가", "을", "를", "의",
+        ):
             if token.endswith(suffix) and len(token) > len(suffix) + 1:
                 token = token[:-len(suffix)]
                 break
         if token not in LABEL_STOPWORDS:
-            tokens.append(token)
-    return tokens[-3:]
+            tokens.add(token)
+    return tokens
+
+
+def _normalize_numeric_text(text: str) -> str:
+    return re.sub(r"(?<=\d),(?=\d)", "", text)
+
+
+def _clause_at(text: str, position: int) -> str:
+    separators = "/|;•\n\r,"
+    start = max(text.rfind(sep, 0, position) for sep in separators) + 1
+    ends = [text.find(sep, position) for sep in separators]
+    valid_ends = [end for end in ends if end >= 0]
+    end = min(valid_ends) if valid_ends else len(text)
+    return text[start:end]
+
+
+def _numeric_clause_token_sets(text: str) -> list[set[str]]:
+    clauses = re.split(r"[/|;•\n\r,]+", text)
+    return [_word_tokens(clause) for clause in clauses if NUMBER_RE.search(clause)]
 
 
 def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
-    cited_texts = [chunk.text.replace(",", "") for chunk in chunks]
-    normalized_claim = claim.replace(",", "")
+    cited_texts = [_normalize_numeric_text(chunk.text) for chunk in chunks]
+    normalized_claim = _normalize_numeric_text(claim)
     for match in NUMBER_RE.finditer(normalized_claim):
         number = match.group()
-        labels = _label_tokens(normalized_claim[max(0, match.start() - 60):match.start()])
+        answer_tokens = _word_tokens(_clause_at(normalized_claim, match.start()))
+        exact_number = re.compile(rf"(?<![\d.]){re.escape(number)}(?![\d.])")
         supported = False
         for cited_text in cited_texts:
-            for value_match in re.finditer(re.escape(number), cited_text):
-                window = cited_text[max(0, value_match.start() - 20):value_match.end() + 20].lower()
-                if all(label in window for label in labels):
+            numeric_token_sets = _numeric_clause_token_sets(cited_text)
+            common_tokens = set.intersection(*numeric_token_sets) if len(numeric_token_sets) > 1 else set()
+            for value_match in exact_number.finditer(cited_text):
+                cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start()))
+                distinguishing_tokens = cited_tokens - common_tokens
+                label_match = (
+                    bool(answer_tokens & distinguishing_tokens)
+                    if distinguishing_tokens
+                    else not answer_tokens or bool(answer_tokens & cited_tokens)
+                )
+                if label_match:
                     supported = True
                     break
             if supported:
