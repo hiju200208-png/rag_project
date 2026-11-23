@@ -9,6 +9,8 @@ META = {"documents": [
     {"document_id": "MAN-LASER-CVL2508", "target_models": ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW",
                                                            "MFC-L2885DW"], "out_of_scope_models": ["HL-L2480DW"]},
 ]}
+for _d in META["documents"]:  # metadata에는 공지 해시·쪽수가 적혀 있어야 PASS
+    _d.update({k: W.OFFICIAL_SOURCES[_d["document_id"]][k] for k in ("sha256", "pages")})
 MANIFEST = {"by_document": {"MAN-INKJET-CVT830": 1, "MAN-LASER-CVL2508": 1}}
 
 
@@ -16,8 +18,20 @@ def test_profiles_change_the_rules_not_just_the_label():
     d1, d2 = W.profile_for("2026-11-23"), W.profile_for("2026-11-24")
     assert not d1.cache_hit_required and d2.cache_hit_required
     assert [c.state for c in W.check_documents(d1, META, MANIFEST)] == ["PASS", "PASS"]
-    states = [c.state for c in W.check_documents(d2, META, MANIFEST)]
-    assert states.count("FAIL") == 2  # QSG 2종 없음
+    checks = W.check_documents(d2, META, MANIFEST)
+    assert [c.name for c in checks if c.state == "FAIL"] == ["문서 QSG-INKJET-CVT830", "문서 QSG-LASER-CVL2480"]
+    # metadata에 적힌 해시가 공지 값과 다르면 FAIL
+    bad = {"documents": [{**META["documents"][0], "sha256": "x", "pages": 466}, META["documents"][1]]}
+    assert "SHA 불일치" in W.check_documents(d1, bad, MANIFEST)[0].detail
+
+
+def test_raw_files_checked_against_notice_values(tmp_path):
+    d2 = W.profile_for("2026-11-24")
+    (tmp_path / "QSG-LASER-CVL2480.pdf").write_bytes(b"not the official file")
+    res = {c.name: c for c in W.check_raw_files(d2, tmp_path, {"documents": []})}
+    assert res["원본 QSG-LASER-CVL2480"].state == "FAIL" and "불일치" in res["원본 QSG-LASER-CVL2480"].detail
+    assert res["원본 QSG-INKJET-CVT830"].state == "FAIL" and "파일 없음" in res["원본 QSG-INKJET-CVT830"].detail
+    assert len(res) == 4
 
 
 def test_unconfirmed_date_never_passes():

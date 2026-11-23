@@ -36,9 +36,21 @@ class DateProfile:
 
 
 MAN_DOCS = ("MAN-INKJET-CVT830", "MAN-LASER-CVL2508")
-_DAY2 = {"dataset": "BROTHER10-PUBLIC-v2", "required_docs": MAN_DOCS,
-             "unknown_docs": ("QSG 잉크젯 (문서 ID 공지 확인 필요)", "QSG 레이저 (문서 ID 공지 확인 필요)"),
-             "usage_required": True, "cache_hit_required": True}
+QSG_DOCS = ("QSG-INKJET-CVT830", "QSG-LASER-CVL2480")
+
+# 공지 값 (MAN: 공지 #529, QSG: BROTHER10-PUBLIC-v2 추가 자료 공지). 저장 이름 = document_id + ".pdf"
+OFFICIAL_SOURCES: dict[str, dict] = {
+    "MAN-INKJET-CVT830": {"pages": 466,
+                          "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287"},
+    "MAN-LASER-CVL2508": {"pages": 633,
+                          "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280"},
+    "QSG-INKJET-CVT830": {"pages": 7, "bytes": 8_463_180,
+                          "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10"},
+    "QSG-LASER-CVL2480": {"pages": 2, "bytes": 2_087_017,
+                          "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b"},
+}
+_DAY2 = {"dataset": "BROTHER10-PUBLIC-v2", "required_docs": MAN_DOCS + QSG_DOCS,
+         "usage_required": True, "cache_hit_required": True}
 
 PROFILES: tuple[DateProfile, ...] = (
     DateProfile("2026-11-23", "Day-1", True, "Day-1 공개 DEV10", MAN_DOCS,
@@ -69,14 +81,47 @@ def check_documents(profile: DateProfile, meta: dict, manifest: dict | None) -> 
     have = {d["document_id"] for d in meta.get("documents", [])}
     indexed = set((manifest or {}).get("by_document", {}))
     out = []
+    by_id = {d["document_id"]: d for d in meta.get("documents", [])}
     for doc in profile.required_docs:
         ok_meta, ok_idx = doc in have, doc in indexed
-        state = "PASS" if ok_meta and ok_idx else "FAIL"
+        official = OFFICIAL_SOURCES.get(doc)
+        mismatch = []
+        if ok_meta and official:  # metadata에 적힌 해시·쪽수가 공지 값과 같은지
+            if by_id[doc].get("sha256") != official["sha256"]:
+                mismatch.append("SHA 불일치")
+            if by_id[doc].get("pages") != official["pages"]:
+                mismatch.append("쪽수 불일치")
+        state = "PASS" if ok_meta and ok_idx and not mismatch else "FAIL"
         out.append(Check(f"문서 {doc}", state,
-                         f"metadata {'있음' if ok_meta else '없음'} · 색인 {'있음' if ok_idx else '없음'}"))
+                         f"metadata {'있음' if ok_meta else '없음'} · 색인 {'있음' if ok_idx else '없음'}"
+                         + (f" · {', '.join(mismatch)}" if mismatch else "")))
     for doc in profile.unknown_docs:
         out.append(Check(f"문서 {doc}", "FAIL",
                          f"필수 자료지만 metadata·색인에 없음 (현재 문서 {len(have)}종: {', '.join(sorted(have))})"))
+    return out
+
+
+def check_raw_files(profile: DateProfile, raw_dir: Path, meta: dict) -> list[Check]:
+    """이 PC의 원본 PDF가 공지 SHA-256과 같은지. 파일 위치는 metadata의 local_file, 없으면 공지 저장 이름."""
+    import hashlib
+
+    local = {d["document_id"]: ROOT / d["local_file"] for d in meta.get("documents", []) if d.get("local_file")}
+    out = []
+    for doc in profile.required_docs:
+        official = OFFICIAL_SOURCES.get(doc)
+        path = local.get(doc, raw_dir / f"{doc}.pdf")
+        if official is None:
+            out.append(Check(f"원본 {doc}", "미확인", "공지 해시 값 없음"))
+        elif not path.exists():
+            out.append(Check(f"원본 {doc}", "FAIL", f"파일 없음: {path.name} (공지 URL에서 받아 data/raw/에)"))
+        else:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            same = h.hexdigest() == official["sha256"]
+            out.append(Check(f"원본 {doc}", "PASS" if same else "FAIL",
+                             f"{path.name} · SHA {'일치' if same else '불일치'}"))
     return out
 
 

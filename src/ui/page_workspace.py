@@ -135,15 +135,13 @@ def _tab_verify(p: W.DateProfile, endpoint: str) -> None:
                 f"만든 커밋 {str(manifest.get('git_commit'))[:7]}" if manifest else "index/manifest.json 없음"),
         W.check_health(health, _git_head()),
     ]
-    if st.button("PDF 원본 해시 검사 (verify_sources)"):
-        out = subprocess.run([sys.executable, "-m", "src.data.verify_sources"], capture_output=True, text=True,
-                             cwd=ROOT, encoding="utf-8", errors="replace", check=False)
-        S.ws_sha = (out.returncode, out.stdout + out.stderr)
-    if "ws_sha" in S:
-        code, text = S.ws_sha
-        checks.append(W.Check("PDF 원본 SHA·쪽수", "PASS" if code == 0 else "FAIL", text.strip().replace("\n", " / ")))
+    # 원본 해시는 metadata가 아니라 '공지 값'과 대조 (metadata에 아직 없는 QSG도 검사되도록)
+    if st.button("PDF 원본 해시 검사 (공지 SHA-256 대조)"):
+        S.ws_sha = (p.date, W.check_raw_files(p, ROOT / "data" / "raw", meta))
+    if S.get("ws_sha") and S.ws_sha[0] == p.date:
+        checks += S.ws_sha[1]
     else:
-        checks.append(W.Check("PDF 원본 SHA·쪽수", "미확인", "버튼을 눌러 검사"))
+        checks.append(W.Check("PDF 원본 SHA", "미확인", "버튼을 눌러 검사"))
     st.caption("응답 계약 검사는 실제 /agent/invoke를 1회 호출합니다 (LLM 토큰 사용).")
     if st.button("응답 계약 검사 (질문 1개 호출)"):
         from src.evaluation import contract
