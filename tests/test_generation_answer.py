@@ -819,3 +819,15 @@ def test_both_models_common_conclusion_grounding():
     assert not _claims_are_grounded(bad, ["HL-L2464DW", "MFC-L2805DW"], [proto])
     one = chunk("MAN-LASER-CVL2508#p622#02", "메모리 용량 › 표준 (HL-L2464DW): 128 MB", ["HL-L2464DW"])
     assert not _claims_are_grounded("두 모델 모두 128 MB입니다. [MAN-LASER-CVL2508#p622#02]", ["HL-L2464DW", "MFC-L2805DW"], [one])
+
+
+def test_heading_lines_do_not_need_citation_but_facts_do():
+    from src.generation.answer import _is_heading_line
+
+    ms = ["DCP-T830DW"]
+    assert _is_heading_line("**SSID를 선택해 연결**", ms)
+    assert _is_heading_line("### 방법 1", ms) is False  # 숫자가 있으면 제목으로 보지 않는다
+    assert _is_heading_line("다음 중 하나를 수행하세요:", ms)
+    assert not _is_heading_line("**DCP-T830DW는 잉크젯입니다**", ms)  # 모델 코드 = 사실 주장
+    assert not _is_heading_line("**최대 920 W**", ms)  # 숫자 = 사실 주장
+    assert not _is_heading_line("용지를 넣고 시작 버튼을 누릅니다.", ms)  # 일반 문장

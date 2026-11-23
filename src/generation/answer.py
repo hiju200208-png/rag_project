@@ -164,7 +164,8 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
     # A comparison row may contain several short sentences followed by one or more citations.
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
-    claims = [claim for claim in re.split(r"\r?\n+", text) if claim.strip()]
+    claims = [claim for claim in re.split(r"\r?\n+", text)
+              if claim.strip() and not _is_heading_line(claim, requested_models)]
     mentioned = set()
     for claim in claims:
         cited_ids = INLINE_CITATION_RE.findall(claim)
@@ -214,6 +215,22 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
 
 
 BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
+HEADING_MAX_CHARS = 30
+
+
+def _is_heading_line(line: str, requested_models: list[str]) -> bool:
+    """사실 주장이 없는 소제목 줄("**SSID를 선택해 연결**", "다음 중 하나를 수행하세요:")은 인용 검사에서 뺀다.
+
+    숫자·모델 코드·인용이 없고, 굵게/제목 표시이거나 콜론으로 끝나는 짧은 줄만. 사실이 담긴 줄은 계속 인용이 필요하다
+    (11/23 절차 질문에서 소제목 줄 하나 때문에 맞는 답 전체가 거부됨).
+    """
+    if INLINE_CITATION_RE.search(line) or re.search(r"\d", line) or any(m in line for m in requested_models):
+        return False
+    stripped = line.strip()
+    marked = (stripped.startswith("#") or stripped.endswith((":", "："))
+              or (stripped.startswith("**") and stripped.rstrip(":：").endswith("**")))
+    core = re.sub(r"[#*_`:：\-\s]", "", stripped)
+    return marked and 0 < len(core) <= HEADING_MAX_CHARS
 
 
 def _model_claim_segment(claim: str, model: str, requested_models: list[str]) -> str:
