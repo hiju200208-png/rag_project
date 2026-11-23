@@ -1,0 +1,12 @@
+# 서비스 기획안 v1.4 6장 화면 시안 색 (밝은 배경 · 검은 기본 버튼). 저장소 루트에서 streamlit을 실행하면 적용된다.
+[theme]
+base = "light"
+primaryColor = "#1f2023"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f3f0"
+textColor = "#1f2023"
+font = "sans serif"
+baseRadius = "0.5rem"
+
+[client]
+toolbarMode = "minimal"
