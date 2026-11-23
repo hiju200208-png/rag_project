@@ -609,7 +609,9 @@ def test_uncited_additional_claim_is_rejected(monkeypatch):
 
     result = module.answer("MFC-L2885DW LCD 크기는?")
 
-    assert result.status == Status.GENERATION_ERROR
+    # 인용 없는 추가 주장은 답에 남지 않는다: 그 줄만 버리고 근거 있는 줄로 답한다 (부분 답변)
+    assert result.status == Status.ANSWERED
+    assert "팩스" not in result.answer and "2.7인치" in result.answer
 
 
 @pytest.mark.parametrize(
@@ -797,3 +799,54 @@ def test_temperature_is_not_sent():
     assert "temperature" not in captured
     assert reply.input_tokens == 3
     assert reply.output_tokens == 2
+
+
+def test_both_models_common_conclusion_grounding():
+    """'두 모델 모두 ~' 공통 결론: 근거가 두 모델 모두에 적용되면 인정, 네트워크 지원은 모델별 직접 근거 없으면 거부 (예외 없이)."""
+    from src.common.schemas import Chunk
+    from src.generation.answer import _claims_are_grounded
+
+    def chunk(cid, text, models):
+        return Chunk(chunk_id=cid, document_id="MAN-LASER-CVL2508", title="t", source_url="u", section="부록 > 사양",
+                     pdf_page=627, printed_page=None, text=text, applicable_models=models, chunk_type="table_row",
+                     version="test", collected_at="2026-11-23")
+
+    speed = chunk("MAN-LASER-CVL2508#p627#09", "인쇄 속도 (DCP-L2640DW, MFC-L2805DW): 분당 최대 34페이지(A4 크기)",
+                  ["DCP-L2640DW", "MFC-L2805DW"])
+    ok = "네, 두 모델 모두 인쇄 속도는 A4 기준 분당 최대 34페이지입니다. [MAN-LASER-CVL2508#p627#09]"
+    assert _claims_are_grounded(ok, ["DCP-L2640DW", "MFC-L2805DW"], [speed])
+    proto = chunk("MAN-LASER-CVL2508#p628#03", "지원되는 프로토콜은 모델에 따라 다릅니다. Ethernet (이더넷) 10Base-T/100Base-TX",
+                  ["HL-L2464DW", "MFC-L2805DW"])
+    bad = "두 모델 모두 유선 LAN을 지원합니다. [MAN-LASER-CVL2508#p628#03]"
+    assert not _claims_are_grounded(bad, ["HL-L2464DW", "MFC-L2805DW"], [proto])
+    one = chunk("MAN-LASER-CVL2508#p622#02", "메모리 용량 › 표준 (HL-L2464DW): 128 MB", ["HL-L2464DW"])
+    assert not _claims_are_grounded("두 모델 모두 128 MB입니다. [MAN-LASER-CVL2508#p622#02]", ["HL-L2464DW", "MFC-L2805DW"], [one])
+
+
+def test_heading_lines_do_not_need_citation_but_facts_do():
+    from src.generation.answer import _is_heading_line
+
+    ms = ["DCP-T830DW"]
+    assert _is_heading_line("**SSID를 선택해 연결**", ms)
+    assert _is_heading_line("### 방법 1", ms) is False  # 숫자가 있으면 제목으로 보지 않는다
+    assert _is_heading_line("다음 중 하나를 수행하세요:", ms)
+    assert not _is_heading_line("**DCP-T830DW는 잉크젯입니다**", ms)  # 모델 코드 = 사실 주장
+    assert not _is_heading_line("**최대 920 W**", ms)  # 숫자 = 사실 주장
+    assert not _is_heading_line("용지를 넣고 시작 버튼을 누릅니다.", ms)  # 일반 문장
+
+
+def test_grounded_subset_drops_only_unsupported_lines():
+    from src.common.schemas import Chunk
+    from src.generation.answer import _grounded_subset
+
+    c = Chunk(chunk_id="MAN-LASER-CVL2508#p622#06", document_id="MAN-LASER-CVL2508", title="t", source_url="u",
+              section="부록 > 사양", pdf_page=622, text="전원: 220 V~240 V AC 50/60 Hz\n소비 전력 (평균) › 피크: 약 920 W",
+              applicable_models=["MFC-L2805DW"], chunk_type="table_row", version="test", collected_at="2026-11-23")
+    good = "MFC-L2805DW의 피크 소비 전력은 약 920 W입니다. [MAN-LASER-CVL2508#p622#06]"
+    bad = "MFC-L2805DW의 대기 전력은 약 7 W입니다. [MAN-LASER-CVL2508#p622#06]"
+    ms = ["MFC-L2805DW"]
+    # 절반만 근거 통과: 0.5 기준이면 근거 있는 줄만 남기고, 0.8 기준이면 부분 답변을 만들지 않는다
+    assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.5) == good
+    assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.8) is None
+    assert _grounded_subset(good, ms, [c], 0.5) is None  # 이미 전부 통과하면 부분 답변이 아니다
+    assert _grounded_subset(bad, ms, [c], 0.5) is None  # 남는 줄이 없으면 만들지 않는다

@@ -72,8 +72,12 @@ RETRIEVAL = {
                  # E1 실험 (11/23): 비교 질문의 모델별 BM25 질의에서 다른 비교 모델 코드 제거. 채택 전 기본 끔
                  "comparison_drop_other_codes": False,
                  # 사양 절(두 설명서 '부록 > 사양') BM25 상위 k개를 RRF 세 번째 입력으로. 11/23 공식 DEV 5→7/8,
-                 # 자체 25 20→21/24, 비교 11 8→10/11 (쪽 기준, 새로 놓친 문항 0). k=0이면 끔
-                 "spec_section": {"prefix": "부록 > 사양", "k": 3}},
+                 # 자체 25 20→21/24, 비교 11 8→10/11 (쪽 기준, 새로 놓친 문항 0). k=0이면 끔.
+                 # family_token=False(사양 목록에 모델군 토큰 안 붙임)로 DEV 7→8/8, 다른 세트 지표 동일
+                 "spec_section": {"prefix": "부록 > 사양", "k": 3, "family_token": False},
+                 # 질의 재작성: 일상 표현 → 설명서 용어 토큰을 BM25 질의에 덧붙임 (src/retrieval/rewrite.py).
+                 # 11/23: 비교 11 청크 Hit@5 7→10·Recall@20 8→11, 자체 25 MRR 0.68→0.72, 공식 DEV top5 불변
+                 "query_synonyms": True},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.

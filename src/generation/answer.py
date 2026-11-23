@@ -27,7 +27,8 @@ NUMBER_RE = re.compile(
     rf"(?:\s*(?P<unit>{NUMERIC_UNIT_PATTERN})(?![A-Za-z])|(?=\b|[^A-Za-z가-힣]))",
     re.IGNORECASE,
 )
-WORD_RE = re.compile(r"[가-힣A-Za-z]{2,}")
+# 한글·영문을 따로 자른다: "MB입니다"가 한 단어가 되면 단위(MB)가 항목명으로 잘못 비교된다
+WORD_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{2,}")
 NEGATIVE_SUPPORT_MARKERS = (
     "지원하지 않", "지원하지 못", "지원되지", "미지원",
     "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
@@ -163,7 +164,8 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
     # A comparison row may contain several short sentences followed by one or more citations.
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
-    claims = [claim for claim in re.split(r"\r?\n+", text) if claim.strip()]
+    claims = [claim for claim in re.split(r"\r?\n+", text)
+              if claim.strip() and not _is_heading_line(claim, requested_models)]
     mentioned = set()
     for claim in claims:
         cited_ids = INLINE_CITATION_RE.findall(claim)
@@ -196,7 +198,67 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             )
             if not (negative and other_requested_is_supported):
                 return False
+        # "두 모델 모두 ~입니다"처럼 모델명을 나열하지 않는 공통 결론: 인용 근거가 질문한 모델 전부에 적용될 때만
+        # 모든 모델에 대한 근거로 인정한다 (11/23 비교 질문 CP10 정답 오차단). 네트워크 지원 주장은 모델별 직접 근거 필요
+        if len(requested_models) >= 2 and any(marker in plain_claim for marker in BOTH_MODELS_MARKERS):
+            covers_all = all(any(m in c.applicable_models for c in cited) for m in requested_models)
+            if covers_all:
+                if _is_network_support_claim(plain_claim) and not any(
+                    marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS
+                ) and not all(
+                    any(_directly_supports_network_model(c.text, m, plain_claim) for c in cited if m in c.applicable_models)
+                    for m in requested_models
+                ):
+                    return False
+                mentioned |= set(requested_models)
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+
+
+BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
+PARTIAL_KEEP_FAST = 0.8  # 첫 답에서 이 비율 이상의 사실 줄이 근거를 통과하면 재생성 없이 그 줄들로 답한다
+PARTIAL_KEEP_MIN = 0.5  # 교정 답변까지 실패했을 때 부분 답변으로 내보낼 최소 비율
+
+
+def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio: float) -> str | None:
+    """근거 검증을 통과한 줄만 남긴 답변. 사실 줄의 keep_ratio 이상이 남고, 남긴 답 전체가 다시 검증을 통과할 때만.
+
+    통과하지 못한 줄(근거 없는 수치·항목 불일치·인용 없음)은 버린다 → 근거 없는 주장은 답에 남지 않는다.
+    """
+    lines = [line for line in re.split(r"\r?\n+", text) if line.strip()]
+    kept, factual, passed = [], 0, 0
+    for line in lines:
+        if _is_heading_line(line, requested_models):
+            kept.append(line)
+            continue
+        factual += 1
+        line_models = [m for m in requested_models if m in line]
+        if not line_models and any(marker in line for marker in BOTH_MODELS_MARKERS):
+            line_models = list(requested_models)
+        if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks):
+            kept.append(line)
+            passed += 1
+    if not factual or passed == factual or passed / factual < keep_ratio:
+        return None
+    subset = "\n".join(kept)
+    if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks):
+        return None
+    return subset
+HEADING_MAX_CHARS = 30
+
+
+def _is_heading_line(line: str, requested_models: list[str]) -> bool:
+    """사실 주장이 없는 소제목 줄("**SSID를 선택해 연결**", "다음 중 하나를 수행하세요:")은 인용 검사에서 뺀다.
+
+    숫자·모델 코드·인용이 없고, 굵게/제목 표시이거나 콜론으로 끝나는 짧은 줄만. 사실이 담긴 줄은 계속 인용이 필요하다
+    (11/23 절차 질문에서 소제목 줄 하나 때문에 맞는 답 전체가 거부됨).
+    """
+    if INLINE_CITATION_RE.search(line) or re.search(r"\d", line) or any(m in line for m in requested_models):
+        return False
+    stripped = line.strip()
+    marked = (stripped.startswith("#") or stripped.endswith((":", "："))
+              or (stripped.startswith("**") and stripped.rstrip(":：").endswith("**")))
+    core = re.sub(r"[#*_`:：\-\s]", "", stripped)
+    return marked and 0 < len(core) <= HEADING_MAX_CHARS
 
 
 def _model_claim_segment(claim: str, model: str, requested_models: list[str]) -> str:
@@ -278,8 +340,13 @@ def _normalize_unit(unit: str | None) -> str:
     return re.sub(r"\s+", "", unit or "").lower()
 
 
-def _clause_at(text: str, position: int) -> str:
-    separators = "/|;•\n\r,"
+ANSWER_CLAUSE_SEPARATORS = "/|;•\n\r,"
+# 근거(청크) 쪽은 쉼표로 자르지 않는다: 사양 행 "(DCP-L2605DW, …, MFC-L2805DW): 256 MB"처럼 괄호 안 모델 목록의 쉼표가
+# 항목명("메모리 용량 › 표준")을 값에서 떼어 내 정답도 항목 불일치로 거부됐다 (11/23 비교 질문 CP01·CP10)
+CITED_CLAUSE_SEPARATORS = "/|;•\n\r"
+
+
+def _clause_at(text: str, position: int, separators: str = ANSWER_CLAUSE_SEPARATORS) -> str:
     start = max(text.rfind(sep, 0, position) for sep in separators) + 1
     ends = [text.find(sep, position) for sep in separators]
     valid_ends = [end for end in ends if end >= 0]
@@ -288,7 +355,7 @@ def _clause_at(text: str, position: int) -> str:
 
 
 def _numeric_clause_token_sets(text: str) -> list[set[str]]:
-    clauses = re.split(r"[/|;•\n\r,]+", text)
+    clauses = re.split(r"[/|;•\n\r]+", text)
     return [_word_tokens(clause) for clause in clauses if NUMBER_RE.search(clause)]
 
 
@@ -308,19 +375,62 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
                 if value_match.group("number") != number:
                     continue
                 cited_unit = _normalize_unit(value_match.group("unit"))
-                if unit and cited_unit != unit:
+                # 근거 값에 단위가 없으면(크기 표 "* : 410"처럼 단위를 따로 적은 표) 숫자만 맞추고, 다른 단위가 적혀 있으면 거부
+                if unit and cited_unit and cited_unit != unit:
                     continue
-                cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start()))
+                cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start(), CITED_CLAUSE_SEPARATORS))
                 label_score = len(answer_tokens & cited_tokens)
-                label_match = not answer_tokens or (label_score > 0 and label_score == best_label_score)
+                # 근거 쪽 숫자 주변에 비교할 항목명이 전혀 없으면(예: 크기 표 "* : 410 ** : 272") 숫자 일치만 본다
+                label_match = (not answer_tokens or best_label_score == 0
+                               or (label_score > 0 and label_score == best_label_score))
                 if label_match:
                     supported = True
                     break
             if supported:
                 break
-        if not supported:
+        clause = _clause_at(normalized_claim, match.start())
+        if not supported and not _is_derived_value(number, unit, cited_texts, clause):
             return False
     return True
+
+
+def _as_float(text: str) -> float | None:
+    try:
+        return float(text.replace(",", ""))
+    except ValueError:
+        return None
+
+
+DERIVED_VALUE_MARKERS = ("차이", "더 ", "더많", "더 많", "더 적", "더 무겁", "더 가볍", "더 크", "더 작", "더 빠르", "더 느리",
+                         "많습니다", "적습니다", "무겁습니다", "가볍습니다", "빠릅니다", "느립니다", "큽니다", "작습니다",
+                         "깁니다", "짧습니다", "넓습니다", "좁습니다", "높습니다", "낮습니다", "더 큽", "더 깁", "합계", "합쳐", "총 ")
+
+
+def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], clause: str) -> bool:
+    """비교 답변의 계산값(두 근거 값의 차이·합, 예: 8.6 kg - 7.2 kg = 1.4 kg)은 근거가 있는 값으로 본다.
+
+    답 문장에 비교·합계 표현이 있고, 같은 단위(답에 단위가 있으면)인 인용 근거의 서로 다른 두 숫자(0 제외)의
+    차이 또는 합과 정확히 같을 때만 인정한다. 근거 값을 다른 항목으로 옮겨 쓰는 오답은 여전히 거부된다.
+    """
+    if not any(marker in clause for marker in DERIVED_VALUE_MARKERS):
+        return False
+    target = _as_float(number)
+    if target is None or target == 0:
+        return False
+    values = []
+    for cited_text in cited_texts:
+        for m in NUMBER_RE.finditer(cited_text):
+            cited_unit = _normalize_unit(m.group("unit"))
+            if unit and cited_unit and cited_unit != unit:
+                continue
+            v = _as_float(m.group("number"))
+            if v is not None and v != 0:
+                values.append(v)
+    for i, a in enumerate(values):
+        for b in values[i + 1:]:
+            if abs(abs(a - b) - target) < 1e-6 or abs((a + b) - target) < 1e-6:
+                return True
+    return False
 
 
 def _base_result(*, status: Status, answer_text: str, requested_models: list[str]) -> AgentResult:
@@ -455,9 +565,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return insufficient_result()
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    if not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks):
-        if time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
+    first_failed = not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks)
+    if first_failed:
+        # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
+        subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_FAST)
+        if subset:
+            reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
+            evidence_chunks = _cited_chunks(subset, chunks)
+            first_failed = False
+    if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
+        subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+        if not subset:
             return grounding_error_result("근거 검증 실패 후 교정 재시도를 시작할 시간이 부족합니다")
+        reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
+        first_failed = False
+    if first_failed:
         retry_count = 1
         correction_prompt = (
             f"{prompt}\n\n"
@@ -493,9 +615,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if not corrected_evidence or not _claims_are_grounded(
             corrected.text, requested_models, chunks
         ):
-            return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
+            # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
+            subset = (_grounded_subset(corrected.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+                      or _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN))
+            if not subset:
+                return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
+            corrected = LlmReply(text=subset, input_tokens=corrected.input_tokens,
+                                 output_tokens=corrected.output_tokens)
+            corrected_evidence = _cited_chunks(subset, chunks)
         reply = corrected
         evidence_chunks = corrected_evidence
+    evidence_chunks = _cited_chunks(reply.text, chunks)
 
     metrics = current_metrics()
     evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}

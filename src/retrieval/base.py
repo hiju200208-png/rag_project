@@ -20,6 +20,7 @@ from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
 from src.retrieval.rerank import LlmFn, LlmUsage, rerank_lists
+from src.retrieval.rewrite import expansion_tokens
 from src.retrieval.tokenizer import family_tokens, remove_model_codes, strip_model_codes
 from src.retrieval.vector import VectorIndex
 
@@ -135,6 +136,9 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         return vector.search_vector(embed(vq), k=cfg["top_k"], models=models or None)
     allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
+    # 질의 재작성: 사용자 말투("화면"·"무거워요")에 설명서 용어("LCD"·"무게 중량") 토큰을 덧붙인다 (BM25만)
+    synonyms = expansion_tokens(query) if cfg.get("query_synonyms", False) else []
+    extra = extra + synonyms
     lexical = bm25.search(query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
     semantic = vector.search_vector(embed(vq), k=cfg["vector_k"], models=models or None)
     lists = [lexical, semantic]
@@ -145,7 +149,10 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         # 상위 k개를 세 번째 목록으로 RRF에 넣는다. 추가 API 호출 없음. 근거: docs/search-comparison.md "DEV-2"절
         spec_ids = store.ids_in_section(spec["prefix"])
         spec_allowed = spec_ids & allowed if allowed is not None else spec_ids
-        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=extra))
+        # 사양 목록에는 모델군 토큰('mfc')을 붙이지 않는다: 모델 필터로 이미 범위가 정해졌고, 붙이면 "이 기능은 MFC 모델에서
+        # 사용할 수 있습니다" 같은 짧은 각주가 사양 행보다 앞선다 (DEV-02 사양 목록 2위 → 1위)
+        spec_extra = extra if spec.get("family_token", False) else synonyms
+        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=spec_extra))
     return rrf(lists, rrf_k=cfg["rrf_k"])
 
 
