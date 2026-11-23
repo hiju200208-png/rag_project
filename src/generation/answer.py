@@ -210,15 +210,11 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
         supported = False
         for cited_text in cited_texts:
             numeric_token_sets = _numeric_clause_token_sets(cited_text)
-            common_tokens = set.intersection(*numeric_token_sets) if len(numeric_token_sets) > 1 else set()
+            best_label_score = max((len(answer_tokens & tokens) for tokens in numeric_token_sets), default=0)
             for value_match in exact_number.finditer(cited_text):
                 cited_tokens = _word_tokens(_clause_at(cited_text, value_match.start()))
-                distinguishing_tokens = cited_tokens - common_tokens
-                label_match = (
-                    bool(answer_tokens & distinguishing_tokens)
-                    if distinguishing_tokens
-                    else not answer_tokens or bool(answer_tokens & cited_tokens)
-                )
+                label_score = len(answer_tokens & cited_tokens)
+                label_match = not answer_tokens or (label_score > 0 and label_score == best_label_score)
                 if label_match:
                     supported = True
                     break

@@ -269,6 +269,42 @@ def test_valid_dev_numeric_answers_are_not_blocked(monkeypatch, question, answer
     assert result.status == Status.ANSWERED
 
 
+@pytest.mark.parametrize(
+    ("question", "wrong_answer", "chunk_text"),
+    [
+        (
+            "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
+            "보관 온도 범위는 20°C~30°C입니다.",
+            "온도: 작동 10°C~32.5°C / 보관 0°C~40°C / ADF 20°C~30°C",
+        ),
+        (
+            "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
+            "저소음 모드 인쇄 소비 전력은 약 280 W입니다.",
+            "소비 전력: 인쇄 약 470 W / 저소음 모드 인쇄 약 270 W / 복사 저소음 약 280 W",
+        ),
+        (
+            "MFC-L2885DW의 팩스 스캔 너비는 얼마입니까?",
+            "팩스 스캔 너비는 최대 210 mm입니다.",
+            "팩스 스캔 너비 최대 208 mm / 일반 스캔 너비 최대 210 mm / 팩스 인쇄 너비 최대 207.4 mm",
+        ),
+    ],
+)
+def test_dev_distractor_values_are_rejected(monkeypatch, question, wrong_answer, chunk_text):
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.applicable_models = ["MFC-L2805DW", "MFC-L2885DW"]
+    c.text = chunk_text
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"{wrong_answer} [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer(question)
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_valid_dev_07_two_model_weights_are_not_blocked(monkeypatch):
     first = chunk("MAN-LASER-CVL2508#p623#01")
     first.applicable_models = ["HL-L2464DW"]
