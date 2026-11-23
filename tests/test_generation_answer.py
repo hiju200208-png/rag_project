@@ -147,6 +147,39 @@ def test_second_grounding_failure_returns_normal_abstention(monkeypatch):
     assert result.metrics.output_tokens == 14
 
 
+@pytest.mark.parametrize(
+    ("retry_error", "expected_status", "failed_stage"),
+    [
+        (GenerationError("retry failed"), Status.GENERATION_ERROR, "generation"),
+        (TimeoutError("retry slow"), Status.TIMEOUT, "timeout"),
+    ],
+)
+def test_grounding_retry_failure_keeps_its_error_status(
+    monkeypatch, retry_error, expected_status, failed_stage
+):
+    c = chunk()
+    c.text = "피크 소비 전력: 약 920 W"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = 0
+
+    def call(prompt):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return module.LlmReply(f"피크 소비 전력은 999W입니다. [{c.chunk_id}]", 20, 7)
+        raise retry_error
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW의 피크 소비 전력은 얼마입니까?")
+
+    assert result.status == expected_status
+    assert result.failed_stage == failed_stage
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 20
+    assert result.metrics.output_tokens == 7
+
+
 def test_grounding_retry_is_skipped_when_time_budget_is_low(monkeypatch):
     c = chunk()
     c.text = "피크 소비 전력: 약 920 W"
@@ -293,6 +326,101 @@ def test_explicit_network_spec_overrides_conditional_menu_evidence(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+def test_unrelated_second_citation_does_not_bypass_conditional_network_check(monkeypatch):
+    conditional = chunk("MAN-LASER-CVL2508#p581#01")
+    conditional.applicable_models = ["HL-L2464DW"]
+    conditional.text = "[유선 LAN] (유선 네트워크 모델의 경우): 네트워크 설정 메뉴입니다."
+    unrelated = chunk("MAN-LASER-CVL2508#p628#01")
+    unrelated.applicable_models = ["HL-L2464DW"]
+    unrelated.text = "HL-L2464DW에서 사용할 수 있는 일반 네트워크 프로토콜 설명입니다."
+    patch_retrieval(
+        monkeypatch,
+        [conditional.chunk_id, unrelated.chunk_id],
+        [conditional, unrelated],
+    )
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            "HL-L2464DW는 유선 LAN을 지원합니다. "
+            f"[{conditional.chunk_id}] [{unrelated.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+
+
+def test_positive_and_negative_models_on_one_line_are_checked_separately(monkeypatch):
+    conditional = chunk("MAN-LASER-CVL2508#p581#01")
+    conditional.applicable_models = ["HL-L2464DW", "MFC-L2805DW"]
+    conditional.text = "[유선 LAN] (유선 네트워크 모델의 경우): 네트워크 설정 메뉴입니다."
+    patch_retrieval(monkeypatch, [conditional.chunk_id], [conditional])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            "HL-L2464DW는 유선 LAN을 지원하지만 MFC-L2805DW는 지원하지 않습니다. "
+            f"[{conditional.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+
+
+def test_shared_positive_predicate_is_checked_for_each_model(monkeypatch):
+    conditional = chunk("MAN-LASER-CVL2508#p581#01")
+    conditional.applicable_models = ["HL-L2464DW"]
+    conditional.text = "[유선 LAN] (유선 네트워크 모델의 경우): 네트워크 설정 메뉴입니다."
+    specification = chunk("MAN-LASER-CVL2508#p627#15")
+    specification.applicable_models = ["MFC-L2805DW"]
+    specification.text = "LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(
+        monkeypatch,
+        [conditional.chunk_id, specification.chunk_id],
+        [conditional, specification],
+    )
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            "HL-L2464DW와 MFC-L2805DW 모두 유선 LAN을 지원합니다. "
+            f"[{conditional.chunk_id}] [{specification.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+
+
+def test_wireless_positive_and_wired_negative_is_not_wired_support(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["HL-L2464DW"]
+    c.text = "HL-L2464DW는 무선 LAN을 지원합니다. 유선 LAN은 지원하지 않습니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"HL-L2464DW는 유선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("HL-L2464DW는 유선 LAN을 지원합니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+
+
 def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p625#01")
     c.text = "팩스 스캔 너비 최대 208 mm, 인쇄 너비 최대 207.4 mm"
@@ -332,6 +460,10 @@ def test_partial_numeric_match_is_rejected(monkeypatch):
         ("280W", "280 W"),
         ("20mm", "20 mm"),
         ("2.7인치", "2.7 인치"),
+        ("220V", "220 V"),
+        ("15A", "15 A"),
+        ("20kW", "20 kW"),
+        ("35dB", "35 dB"),
     ],
 )
 def test_number_with_attached_unit_matches_spaced_source(monkeypatch, answer_value, chunk_value):
@@ -358,6 +490,25 @@ def test_wrong_integer_with_attached_unit_is_rejected(monkeypatch, wrong_value, 
         module,
         "_call_llm",
         lambda prompt: module.LlmReply(f"본체 사양 값은 {wrong_value}입니다. [{c.chunk_id}]", 20, 7),
+    )
+
+    result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+
+
+@pytest.mark.parametrize(
+    ("answer_value", "chunk_value"),
+    [("920kg", "920 W"), ("20kW", "20 W"), ("15A", "15 V"), ("35dB", "35 W")],
+)
+def test_same_number_with_different_unit_is_rejected(monkeypatch, answer_value, chunk_value):
+    c = chunk("MAN-LASER-CVL2508#p622#01")
+    c.text = f"본체 사양 값: {chunk_value}"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(f"본체 사양 값은 {answer_value}입니다. [{c.chunk_id}]", 20, 7),
     )
 
     result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
