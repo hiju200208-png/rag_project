@@ -70,7 +70,10 @@ RETRIEVAL = {
     "B_hybrid": {"vector_k": 20, "bm25_k": 20, "rrf_k": 20, "top_k": 20, "vector_strip_model_codes": True,
                  "bm25_family_token": True,
                  # E1 실험 (11/23): 비교 질문의 모델별 BM25 질의에서 다른 비교 모델 코드 제거. 채택 전 기본 끔
-                 "comparison_drop_other_codes": False},
+                 "comparison_drop_other_codes": False,
+                 # 사양 절(두 설명서 '부록 > 사양') BM25 상위 k개를 RRF 세 번째 입력으로. 11/23 공식 DEV 5→7/8,
+                 # 자체 25 20→21/24, 비교 11 8→10/11 (쪽 기준, 새로 놓친 문항 0). k=0이면 끔
+                 "spec_section": {"prefix": "부록 > 사양", "k": 3}},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.

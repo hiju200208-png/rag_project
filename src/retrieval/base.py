@@ -137,7 +137,16 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
     lexical = bm25.search(query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
     semantic = vector.search_vector(embed(vq), k=cfg["vector_k"], models=models or None)
-    return rrf([lexical, semantic], rrf_k=cfg["rrf_k"])
+    lists = [lexical, semantic]
+    spec = cfg.get("spec_section")
+    if spec and int(spec.get("k", 0)) > 0:
+        # 사양표 행은 짧고 질문의 일반 단어("방식"·"인쇄 방법"·"지원")가 절차·메뉴 청크에도 많아 BM25·Vector 모두에서 묻힌다
+        # (11/23 공식 DEV 진단: 정답 사양 행 BM25 29·33위). 같은 BM25 질의를 사양 절 안에서만 한 번 더 돌려
+        # 상위 k개를 세 번째 목록으로 RRF에 넣는다. 추가 API 호출 없음. 근거: docs/search-comparison.md "DEV-2"절
+        spec_ids = store.ids_in_section(spec["prefix"])
+        spec_allowed = spec_ids & allowed if allowed is not None else spec_ids
+        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=extra))
+    return rrf(lists, rrf_k=cfg["rrf_k"])
 
 
 def get_chunks(chunk_ids: Iterable[str]) -> list[Chunk]:
