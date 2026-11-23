@@ -74,7 +74,11 @@ RETRIEVAL = {
                  # 사양 절(두 설명서 '부록 > 사양') BM25 상위 k개를 RRF 세 번째 입력으로. 11/23 공식 DEV 5→7/8,
                  # 자체 25 20→21/24, 비교 11 8→10/11 (쪽 기준, 새로 놓친 문항 0). k=0이면 끔.
                  # family_token=False(사양 목록에 모델군 토큰 안 붙임)로 DEV 7→8/8, 다른 세트 지표 동일
-                 "spec_section": {"prefix": "부록 > 사양", "k": 3, "family_token": False},
+                 # 11/24 단일 모델 질문만 k 3→5: SPEC-22(팩스 스캔 너비 행) 7위→top5, 자체29+DEV10 쪽 Hit@5 30→32/34.
+                 # 비교 질문(모델 2개+)은 k_comparison=3 유지: k=5면 두 모델명만 나열한 행(에뮬레이션 등)이 올라와
+                 # SPEC-17 MFC-L2885DW LCD 행이 top5 밖으로 밀리고 생성이 보류됨(실측). 떼어 둔 자체25·비교11 지표 불변.
+                 # 기각: 사양 목록 RRF 가중치 2.0(자체25 쪽 Hit@5 21→14), E1 동시 적용(비교11 쪽 11→10)
+                 "spec_section": {"prefix": "부록 > 사양", "k": 5, "k_comparison": 3, "family_token": False},
                  # 질의 재작성: 일상 표현 → 설명서 용어 토큰을 BM25 질의에 덧붙임 (src/retrieval/rewrite.py).
                  # 11/23: 비교 11 청크 Hit@5 7→10·Recall@20 8→11, 자체 25 MRR 0.68→0.72, 공식 DEV top5 불변
                  "query_synonyms": True},

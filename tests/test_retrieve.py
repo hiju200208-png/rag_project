@@ -303,6 +303,32 @@ def test_spec_section_only_raises_spec_chunks_within_filter(env, monkeypatch):
     assert ids(r)[0] == "MAN-LASER-CVL2508#p622#01"
 
 
+def test_spec_section_k_comparison_only_for_multi_model_questions(env, monkeypatch):
+    """단일 모델 질문은 사양 목록 k, 비교 질문(모델 2개+)은 k_comparison을 쓴다 (없으면 k)."""
+    from src.common import config
+
+    ks = []
+    orig = env["bm25"].search
+
+    def spy(query, k=20, allowed=None, extra_tokens=None):
+        ks.append(k)
+        return orig(query, k=k, allowed=allowed, extra_tokens=extra_tokens)
+
+    monkeypatch.setattr(env["bm25"], "search", spy)
+    bm25_k = config.RETRIEVAL["B_hybrid"]["bm25_k"]
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section",
+                        {"prefix": "부록 > 사양", "k": 5, "k_comparison": 3})
+    run(env, "HL-L2464DW 메모리 용량")
+    assert ks == [bm25_k, 5]
+    ks.clear()
+    run(env, CMP_Q)
+    assert ks == [bm25_k, 3, bm25_k, 3]  # 모델별 하위 검색마다 k_comparison
+    ks.clear()
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "spec_section", {"prefix": "부록 > 사양", "k": 5})
+    run(env, CMP_Q)
+    assert ks == [bm25_k, 5, bm25_k, 5]  # k_comparison이 없으면 k
+
+
 def test_spec_section_does_not_change_a_vector(env, monkeypatch):
     from src.common import config
 

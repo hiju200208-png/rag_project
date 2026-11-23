@@ -85,7 +85,9 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
 
         base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
-        lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed)
+        comparison = len(filter_models) >= 2
+        lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed,
+                             comparison=comparison)
                  for g in groups]
         if method == "C_rerank":
             b_order = _b_final_order(lists)  # 재정렬 전 B의 실제 최종 순서 (k로 자르기 전 전체)
@@ -129,7 +131,7 @@ def _b_final_order(lists: list[Hits]) -> Hits:
 
 
 def _search_one(query: str, method: str, models: list[str], store: ChunkStore, bm25: BM25Index,
-                vector: VectorIndex, embed: Callable[[str], np.ndarray]) -> Hits:
+                vector: VectorIndex, embed: Callable[[str], np.ndarray], comparison: bool = False) -> Hits:
     cfg = RETRIEVAL[method]  # 구성마다 자기 설정만 읽는다 (A/B/C 독립 비교)
     vq = strip_model_codes(query) if models and cfg["vector_strip_model_codes"] else query
     if method == "A_vector":
@@ -143,7 +145,9 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
     semantic = vector.search_vector(embed(vq), k=cfg["vector_k"], models=models or None)
     lists = [lexical, semantic]
     spec = cfg.get("spec_section")
-    if spec and int(spec.get("k", 0)) > 0:
+    # 비교 질문은 k_comparison(없으면 k): 사양 목록이 길면 두 모델명만 나열한 행이 값 행을 밀어낸다 (config 주석)
+    spec_k = int(spec.get("k_comparison", spec.get("k", 0)) if comparison else spec.get("k", 0)) if spec else 0
+    if spec_k > 0:
         # 사양표 행은 짧고 질문의 일반 단어("방식"·"인쇄 방법"·"지원")가 절차·메뉴 청크에도 많아 BM25·Vector 모두에서 묻힌다
         # (11/23 공식 DEV 진단: 정답 사양 행 BM25 29·33위). 같은 BM25 질의를 사양 절 안에서만 한 번 더 돌려
         # 상위 k개를 세 번째 목록으로 RRF에 넣는다. 추가 API 호출 없음. 근거: docs/search-comparison.md "DEV-2"절
@@ -152,7 +156,7 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         # 사양 목록에는 모델군 토큰('mfc')을 붙이지 않는다: 모델 필터로 이미 범위가 정해졌고, 붙이면 "이 기능은 MFC 모델에서
         # 사용할 수 있습니다" 같은 짧은 각주가 사양 행보다 앞선다 (DEV-02 사양 목록 2위 → 1위)
         spec_extra = extra if spec.get("family_token", False) else synonyms
-        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=spec_extra))
+        lists.append(bm25.search(query, k=spec_k, allowed=spec_allowed, extra_tokens=spec_extra))
     return rrf(lists, rrf_k=cfg["rrf_k"])
 
 
