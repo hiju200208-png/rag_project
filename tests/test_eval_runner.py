@@ -168,3 +168,76 @@ def test_unanswerable_answered_line_does_not_crash():
     assert row["scores"]["answer"] == 0.0 and row["scores"]["evidence"] is None
     line = _line(row)
     assert "DEV-09" in line and "근거 없는 단정" in line
+
+
+# ------------------------------------------------------------------ 평가 조건 기록 (서버 commit·평가셋 SHA)
+def _isolated_run(monkeypatch, tmp_path):
+    import json
+
+    from src.evaluation import run as run_module
+
+    monkeypatch.setattr(run_module, "RUNS_DIR", tmp_path / "eval_runs")
+    monkeypatch.setattr(run_module, "SCORES_CSV", tmp_path / "quality_scores.csv")
+    qpath = tmp_path / "questions.json"
+    questions = [{"query_id": "Q1", "question": "DCP-T830DW 용지 걸림", "answerable": True,
+                  "gold_evidence": GOLD, "key_facts": ["플러그"]}]
+    qpath.write_text(json.dumps(questions, ensure_ascii=False), encoding="utf-8")
+    return run_module, questions, qpath
+
+
+def _summary(path):
+    import json
+
+    return json.loads(path.with_name(path.name.replace(".jsonl", ".summary.json")).read_text(encoding="utf-8"))
+
+
+def test_run_records_server_commit_and_questions_sha(monkeypatch, tmp_path, agent):
+    import hashlib
+
+    run_module, questions, qpath = _isolated_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(run_module, "git_commit", lambda: "fake000")
+
+    _, _, path = run_module.run(agent("ok"), questions, "B_hybrid", "gpt-6-luna", None, questions_path=qpath)
+    meta = _summary(path)
+
+    assert meta["server_commit_start"] == meta["server_commit_end"] == meta["server_commit"] == "fake000"
+    assert meta["questions_file"] == str(qpath)
+    assert meta["questions_sha256"] == hashlib.sha256(qpath.read_bytes()).hexdigest()
+    assert meta["condition_notes"] == []
+
+
+def test_run_warns_when_local_commit_differs_from_server(monkeypatch, tmp_path, agent):
+    run_module, questions, qpath = _isolated_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(run_module, "git_commit", lambda: "95a9622")
+
+    _, _, path = run_module.run(agent("ok"), questions, "B_hybrid", "gpt-6-luna", None, questions_path=qpath)
+    meta = _summary(path)
+
+    assert meta["commit"] == "95a9622" and meta["server_commit"] == "fake000"
+    assert any("작업 폴더 commit" in n for n in meta["condition_notes"])
+
+
+def test_run_warns_when_server_commit_changes_mid_run(monkeypatch, tmp_path, agent):
+    run_module, questions, qpath = _isolated_run(monkeypatch, tmp_path)
+    commits = iter(["84b65ad", "95a9622"])
+    monkeypatch.setattr(run_module, "server_commit", lambda endpoint: next(commits))
+    monkeypatch.setattr(run_module, "git_commit", lambda: "95a9622")
+
+    _, _, path = run_module.run(agent("ok"), questions, "B_hybrid", "gpt-6-luna", None, questions_path=qpath)
+    meta = _summary(path)
+
+    assert meta["server_commit_start"] == "84b65ad" and meta["server_commit_end"] == "95a9622"
+    assert meta["server_commit"] is None  # 한 코드 기준이 아니면 값을 비운다
+    assert any("평가 도중" in n for n in meta["condition_notes"])
+
+
+def test_commit_condition_notes_rules():
+    from src.evaluation.run import _same_commit, commit_condition_notes, server_commit
+
+    assert _same_commit("95a9622", "95a9622b849d027e0a89498287a5bb4e5de0b120")
+    assert not _same_commit("95a9622", None)
+    assert commit_condition_notes("95a9622", "95a9622b849d", "95a9622") == []
+    notes = commit_condition_notes("95a9622", None, None)
+    assert len(notes) == 1 and "확인 실패" in notes[0]
+    # 서버가 꺼져 있어도 평가 기록은 None으로 남고 예외가 나지 않는다
+    assert server_commit(f"http://127.0.0.1:{_free_port()}") is None

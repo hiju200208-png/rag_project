@@ -165,7 +165,7 @@ def main() -> None:
             rep.fail(f"로그에 없는 문항: {sorted(missing)} - 전체 문항으로 다시 실행")
     else:
         print()
-        rows, _, _ = run(a.endpoint, questions, a.config, a.llm, note="gate")
+        rows, _, _ = run(a.endpoint, questions, a.config, a.llm, note="gate", questions_path=a.questions)
     check_run(rows, rep)
 
     print("\n" + "=" * 60)
