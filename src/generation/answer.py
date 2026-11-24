@@ -57,6 +57,7 @@ MULTI_VALUE_REQUEST_RE = re.compile(
     rf"(?:{VALUE_LABEL_PATTERN})\s*(?:와|과|및)\s*.{{0,40}}(?:{VALUE_LABEL_PATTERN})|각각"
 )
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
+CONTEXT_POOL = 20  # 생성 근거를 고르는 검색 후보 범위 (중복 본문을 건너뛰고 채운다)
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
 GROUNDING_FAILURE_PREFIX = "grounding_failed: "
@@ -167,6 +168,30 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
 @lru_cache(maxsize=4)
 def _prompt(version: str) -> str:
     return (PROMPT_DIR / f"answer_{version}.txt").read_text(encoding="utf-8")
+
+
+def _context_limit(requested_models: list[str]) -> int:
+    """생성에 넣을 근거 수. 비교 질문(모델 2개 이상)은 모델마다 근거가 필요해 더 넓힌다."""
+    limit = GENERATION["max_context_chunks"]
+    if len(requested_models) >= 2:
+        limit = GENERATION.get("max_context_chunks_comparison", limit)
+    return int(limit)
+
+
+def _select_context(chunks, limit: int) -> list:
+    """검색 순서대로 limit개를 고르되, 본문과 적용 모델이 같은 청크(페이지마다 반복되는 안내문 등)는 하나만 넣는다.
+    적용 모델이 다르면 본문이 같아도 다른 모델의 근거라 둘 다 남긴다 (비교 질문)."""
+    seen: set[tuple] = set()
+    picked = []
+    for chunk in chunks:
+        key = (re.sub(r"\s+", "", chunk.text), tuple(getattr(chunk, "applicable_models", ()) or ()))
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(chunk)
+        if len(picked) >= limit:
+            break
+    return picked
 
 
 def _context(chunks) -> str:
@@ -614,10 +639,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
-    context_limit = int(GENERATION["max_context_chunks"])
-    # Preserve a separately adopted comparison-context baseline if configured.
-    if len(requested_models) >= 2:
-        context_limit = int(GENERATION.get("max_context_chunks_comparison", context_limit))
+    # 비교 질문은 max_context_chunks_comparison, 검색(B05)이 더 넓게 정하면 그쪽을 따른다
+    context_limit = _context_limit(requested_models)
     try:
         rerank_input_tokens = 0
         rerank_output_tokens = 0
@@ -678,7 +701,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     try:
-        chunks = get_chunks(ids[:context_limit])
+        chunks = _select_context(get_chunks(ids[:max(CONTEXT_POOL, context_limit)]), context_limit)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,

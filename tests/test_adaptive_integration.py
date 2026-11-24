@@ -113,8 +113,13 @@ def test_answer_uses_adaptive_prefix_and_preserves_official_limits(monkeypatch, 
     got = []
     monkeypatch.setattr(base, "get_chunks", lambda selected: got.extend(selected) or [chunk])
     monkeypatch.setattr(generation, "_call_llm", lambda _: generation.LlmReply("해상도 600 dpi [c7]", 10, 3))
+    limits = []
+    select = generation._select_context
+    monkeypatch.setattr(generation, "_select_context", lambda chunks, limit: limits.append(limit) or select(chunks, limit))
     output = generation.answer(f"{MODEL} 해상도는?", config=method)
-    assert got == ids[:8]
+    # 후보 풀(CONTEXT_POOL)을 불러와 같은 본문을 건너뛰며 고르되, 생성 근거 수는 검색이 정한 8개
+    assert got == ids[:max(generation.CONTEXT_POOL, 8)]
+    assert limits == [8]
     assert output.status == Status.ANSWERED
     assert output.retrieved_chunk_ids == ids and len(output.citations) <= 5
 

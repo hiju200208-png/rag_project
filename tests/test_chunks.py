@@ -280,3 +280,29 @@ def test_official_dev_evidence_pages_unchanged(chunks, page, needle, models):
 ])
 def test_table_cells_split_by_character_gap(chunks, doc, page, needle):
     assert needle in text_on(chunks, doc, page)
+
+
+# ---- 절차 안 괄호 하위 단계 · 그림 이름표 (11/24 Day-2 비교 질문 보류 원인)
+@pytest.mark.parametrize("page,needle", [
+    (53, "원하는 용지함 옵션"),  # "c." 다음 줄의 "(DCP-T830DW/DCP-T835DW) 원하는 용지함 옵션"
+    (55, "[Tray Setting (용지함 설정)]"),  # "b. (DCP-T830DW/DCP-T835DW) [Tray Setting]"
+])
+def test_inline_scoped_substep_stays_in_procedure(chunks, page, needle):
+    dcp = [c for c in on_page(chunks, INK, page) if "DCP-T530DW" in c["applicable_models"]
+           and c["chunk_type"] == "procedure"]
+    assert len(dcp) == 1, [c["chunk_id"] for c in dcp]
+    text = dcp[0]["text"]
+    assert "1. 메뉴" in text and "(DCP-T830DW/DCP-T835DW)" in text and needle in text
+    assert "3. 중지/나가기" in text
+    # 괄호 하위 단계만 따로 떨어진 청크가 없어야 한다
+    assert not [c for c in on_page(chunks, INK, page) if c["applicable_models"] == ["DCP-T830DW", "DCP-T835DW"]]
+
+
+@pytest.mark.parametrize("page,model", [(155, "DCP-T835DW"), (156, "MFC-T930DW")])
+def test_figure_labels_not_table_rows(chunks, page, model):
+    # 그림 이름표 "2 in 1 ID(세로) / 2 in 1 ID(가로)"를 표로 떼지 않아 1단계와 나머지 단계가 한 청크
+    rows = on_page(chunks, INK, page)
+    assert not [c for c in rows if c["chunk_type"] == "table_row"]
+    steps = [c for c in rows if model in c["applicable_models"] and c["chunk_type"] == "procedure"]
+    assert len(steps) == 1
+    assert "1. ID 카드면이 아래로" in steps[0]["text"] and "5. 흑백 시작" in steps[0]["text"]
