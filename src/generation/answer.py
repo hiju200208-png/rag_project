@@ -36,6 +36,14 @@ NEGATIVE_SUPPORT_MARKERS = (
 )
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
+VALUE_REQUEST_RE = re.compile(
+    r"몇\s*(?:페이지|매|개|장|분|초|시간)|얼마|페이지\s*수|매수|수량|용량|수명|속도|해상도|"
+    r"소비\s*전력|전력|중량|무게|크기|치수|길이|폭|높이|온도|소음|전압|전류|메모리|"
+    r"위치\s*수|그룹\s*수"
+)
+MISSING_VALUE_RE = re.compile(
+    r"(?:명시|기재|제공)되어\s*있지\s*않|확인할\s*수\s*없|찾을\s*수\s*없|나와\s*있지\s*않"
+)
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
@@ -218,6 +226,15 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                     return False
                 mentioned |= set(requested_models)
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+
+
+def _declares_requested_value_missing(question: str, answer_text: str) -> bool:
+    """수치·수량 질문의 답이 스스로 '그 값은 문서에 없음'이라고 밝히면 보류한다.
+
+    관련 교체품 수치 등을 덧붙였더라도 질문한 값의 근거는 아니므로 일반 답변으로 채점되면 안 된다.
+    기능 지원 여부의 명시적 미지원 답변은 VALUE_REQUEST_RE에 해당하지 않아 그대로 유지한다.
+    """
+    return bool(VALUE_REQUEST_RE.search(question) and MISSING_VALUE_RE.search(answer_text))
 
 
 BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
@@ -573,6 +590,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     if reply.text.strip() == INSUFFICIENT_MARKER:
         return insufficient_result()
+    if _declares_requested_value_missing(question, reply.text):
+        return insufficient_result()
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
     first_failed = not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks)
@@ -620,6 +639,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         input_tokens += corrected.input_tokens
         output_tokens += corrected.output_tokens
         if corrected.text.strip() == INSUFFICIENT_MARKER:
+            return insufficient_result()
+        if _declares_requested_value_missing(question, corrected.text):
             return insufficient_result()
         corrected_evidence = _cited_chunks(corrected.text, chunks)
         if not corrected_evidence or not _claims_are_grounded(

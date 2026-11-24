@@ -323,6 +323,30 @@ def test_negative_wording_for_other_model_does_not_validate_positive_claim(monke
     assert result.status == Status.GENERATION_ERROR
 
 
+def test_missing_requested_value_abstains_even_when_related_value_is_cited(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T830DW"]
+    c.text = "교체용 잉크병의 대략적인 출력량: 검정 7,500페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "기본 제공 잉크의 인쇄 가능 페이지 수는 설명서에 명시되어 있지 않습니다. "
+        f"교체용 검정 잉크병은 약 7,500페이지입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW 기본 제공 잉크로 몇 페이지 인쇄할 수 있나요?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
+def test_explicit_unsupported_feature_is_not_mistaken_for_missing_value():
+    assert not module._declares_requested_value_missing(
+        "HL-L2464DW는 유선 LAN을 지원하나요?",
+        "HL-L2464DW는 지원 모델 목록에 명시되어 있지 않아 미지원입니다.",
+    )
+
+
 def test_conditional_network_menu_is_not_positive_support_evidence(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p581#01")
     c.applicable_models = ["HL-L2464DW"]
