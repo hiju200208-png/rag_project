@@ -294,6 +294,296 @@ def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch
     assert result.status == Status.ANSWERED
 
 
+@pytest.mark.parametrize(
+    "negative",
+    ["이 단계는 해당하지 않습니다", "이 단계는 해당되지 않습니다", "이 단계는 적용되지 않습니다"],
+)
+def test_comparison_accepts_explicit_non_applicability_wording(monkeypatch, negative):
+    c = chunk("QSG-INKJET-CVT830#p5#02")
+    c.applicable_models = ["MFC-T930DW"]
+    c.text = "MFC 모델: 날짜 및 시간을 설정합니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-T930DW에는 날짜 및 시간 설정 단계가 있습니다. [{c.chunk_id}]\n"
+        f"DCP-T830DW에는 {negative} [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW와 MFC-T930DW 중 날짜 및 시간 설정 단계가 있는 모델은?")
+
+    assert result.status == Status.ANSWERED
+    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+
+
+def test_negative_wording_for_other_model_does_not_validate_positive_claim(monkeypatch):
+    c = chunk("QSG-INKJET-CVT830#p5#02")
+    c.applicable_models = ["MFC-T930DW"]
+    c.text = "MFC 모델: 날짜 및 시간을 설정합니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"DCP-T830DW에는 날짜 및 시간 설정 단계가 있습니다. "
+        f"MFC-T930DW에는 해당되지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW와 MFC-T930DW 중 날짜 및 시간 설정 단계가 있는 모델은?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_missing_requested_value_abstains_even_when_related_value_is_cited(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T830DW"]
+    c.text = "교체용 잉크병의 대략적인 출력량: 검정 7,500페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "기본 제공 잉크의 인쇄 가능 페이지 수는 설명서에 명시되어 있지 않습니다. "
+        f"교체용 검정 잉크병은 약 7,500페이지입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW 기본 제공 잉크로 몇 페이지 인쇄할 수 있나요?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
+def test_missing_requested_value_on_separate_line_still_abstains(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T830DW"]
+    c.text = "교체용 잉크병의 대략적인 출력량: 검정 7,500페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "기본 제공 잉크의 인쇄 가능 페이지 수는 설명서에 명시되어 있지 않습니다.\n"
+        f"교체용 검정 잉크병은 약 7,500페이지입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW 기본 제공 잉크로 몇 페이지 인쇄할 수 있나요?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
+def test_word_ending_in_gwa_does_not_open_partial_value_answer(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T830DW"]
+    c.text = "교체용 잉크병의 대략적인 출력량: 검정 7,500페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "기본 제공 잉크의 인쇄 가능 페이지 수는 설명서에 명시되어 있지 않습니다.\n"
+        f"교체용 검정 잉크병은 약 7,500페이지입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-T830DW 기본 제공 잉크로 인쇄한 결과 몇 페이지까지 나옵니까?"
+    )
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
+def test_explicit_unsupported_feature_is_not_mistaken_for_missing_value():
+    answer_text = "HL-L2464DW는 지원 모델 목록에 명시되어 있지 않아 미지원입니다."
+    cleaned, models = module._without_missing_value_lines(
+        "HL-L2464DW는 유선 LAN을 지원하나요?",
+        answer_text,
+        ["HL-L2464DW"],
+    )
+    assert cleaned == answer_text
+    assert models == ["HL-L2464DW"]
+
+
+def test_partial_missing_value_keeps_supported_model_answer(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p626#01")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "MFC-L2805DW 팩스 메모리 전송: 최대 400페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-L2805DW: 최대 400페이지입니다. [{c.chunk_id}]\n"
+        "HL-L2464DW: 설명서에 명시되어 있지 않습니다."
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "MFC-L2805DW와 HL-L2464DW의 팩스 메모리 전송은 각각 얼마입니까?"
+    )
+
+    assert result.status == Status.ANSWERED
+    assert "400페이지" in result.answer
+    assert "HL-L2464DW" not in result.answer
+    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+
+
+def test_partial_missing_value_keeps_supported_item_for_same_model(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p626#01")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "MFC-L2805DW 팩스 메모리 전송: 최대 400페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"팩스 메모리 전송: 최대 400페이지입니다. [{c.chunk_id}]\n"
+        "팩스 보관 기간: 설명서에 명시되어 있지 않습니다."
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "MFC-L2805DW의 팩스 메모리 전송 페이지 수와 팩스 보관 기간은 각각 얼마입니까?"
+    )
+
+    assert result.status == Status.ANSWERED
+    assert "400페이지" in result.answer
+    assert "보관 기간" not in result.answer
+    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+
+
+def test_troubleshooting_file_not_found_is_not_treated_as_missing_value():
+    question = "MFC-T930DW에서 USB 메모리의 사진을 찾을 수 없다고 나오면?"
+    answer_text = "[파일을 찾을 수 없습니다]가 표시되면 USB 메모리를 다시 연결합니다."
+
+    cleaned, models = module._without_missing_value_lines(
+        question, answer_text, ["MFC-T930DW"]
+    )
+
+    assert cleaned == answer_text
+    assert models == ["MFC-T930DW"]
+
+
+def test_comma_connected_opposite_claims_do_not_share_negative_predicate(monkeypatch):
+    c = chunk("QSG-INKJET-CVT830#p5#02")
+    c.applicable_models = ["MFC-T930DW"]
+    c.text = "MFC-T930DW: 날짜 및 시간을 설정합니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "DCP-T830DW에는 날짜 및 시간 설정 단계가 있고, "
+        f"MFC-T930DW에는 해당되지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-T830DW와 MFC-T930DW 중 날짜 및 시간 설정 단계가 있는 모델은?"
+    )
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_negative_predicate_before_model_is_grounded(monkeypatch):
+    c = chunk("QSG-INKJET-CVT830#p5#02")
+    c.applicable_models = ["MFC-T930DW"]
+    c.text = "MFC-T930DW: 날짜 및 시간을 설정합니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-T930DW에는 설정 단계가 있습니다. [{c.chunk_id}]\n"
+        f"적용되지 않는 모델: DCP-T830DW [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-T830DW와 MFC-T930DW 중 날짜 및 시간 설정 단계가 있는 모델은?"
+    )
+
+    assert result.status == Status.ANSWERED
+
+
+def test_negative_prefix_applies_to_all_models_in_a_list(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "유선 LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"적용되지 않는 모델: DCP-L2605DW, DCP-L2640DW [{c.chunk_id}]\n"
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-L2605DW, DCP-L2640DW 및 MFC-L2805DW 중 유선 LAN 지원 모델은?"
+    )
+
+    assert result.status == Status.ANSWERED
+
+
+def test_negative_prefix_applies_to_three_models_in_a_list(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "유선 LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "적용되지 않는 모델: DCP-L2605DW, DCP-L2640DW, "
+        f"HL-L2464DW [{c.chunk_id}]\n"
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-L2605DW, DCP-L2640DW, HL-L2464DW 및 MFC-L2805DW 중 유선 LAN 지원 모델은?"
+    )
+
+    assert result.status == Status.ANSWERED
+
+
+@pytest.mark.parametrize(
+    "negative_line",
+    [
+        "유선 LAN을 지원하지 않는 모델은 HL-L2464DW입니다.",
+        "미지원 모델: HL-L2464DW",
+    ],
+)
+def test_dev06_negative_word_before_model_is_accepted(monkeypatch, negative_line):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN (MFC-L2805DW): 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"{negative_line} [{c.chunk_id}]\n"
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_swapped_supported_model_is_rejected(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN (MFC-L2805DW): 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "유선 LAN을 지원하는 모델은 HL-L2464DW이고, "
+        f"MFC-L2805DW는 지원하지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_quoted_lcd_message_is_not_missing_value_declaration():
+    question = "무선 LAN 속도가 느리고 연결이 끊길 때 해결 방법은?"
+    answer_text = "LCD에 '액세스 포인트를 찾을 수 없습니다'가 표시되면 공유기를 다시 시작합니다."
+
+    cleaned, models = module._without_missing_value_lines(
+        question, answer_text, ["MFC-T930DW"]
+    )
+
+    assert cleaned == answer_text
+    assert models == ["MFC-T930DW"]
+
+
+def test_explicit_width_question_with_missing_value_abstains():
+    cleaned, models = module._without_missing_value_lines(
+        "MFC-L2885DW의 팩스 인쇄 너비는?",
+        "팩스 인쇄 너비는 제공된 근거에서 확인할 수 없습니다.",
+        ["MFC-L2885DW"],
+    )
+
+    assert cleaned is None
+    assert models == []
+
+
 def test_conditional_network_menu_is_not_positive_support_evidence(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p581#01")
     c.applicable_models = ["HL-L2464DW"]
