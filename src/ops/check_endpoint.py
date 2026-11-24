@@ -11,6 +11,7 @@ Runner처럼 인증 헤더·ngrok 우회 헤더 없이 GET /health → POST /age
 주의: 내 PC에서 PASS여도 포털 서버에서 그 주소에 닿지 않으면 사전 테스트는 실패한다.
 다른 네트워크의 PC에서 한 번 더 돌려 보는 것이 가장 확실하다.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -24,7 +25,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-OFFICIAL_DOCS = {"MAN-INKJET-CVT830", "MAN-LASER-CVL2508"}
+OFFICIAL_DOCS = {
+    "MAN-INKJET-CVT830",
+    "MAN-LASER-CVL2508",
+    "QSG-INKJET-CVT830",
+    "QSG-LASER-CVL2480",
+}
 GENERATION_MODEL = "gpt-6-luna"
 EMBEDDING_MODEL = "text-embedding-3-small"
 HEALTH_TIMEOUT = 10
@@ -70,8 +76,12 @@ class DeadlineExceeded(Exception):
 
 def _request(method: str, url: str, body: dict | None, timeout: float) -> tuple[int, dict, bytes, float]:
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json", "User-Agent": "rag-team-check/1"})
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={"Content-Type": "application/json", "User-Agent": "rag-team-check/1"},
+    )
     start = time.monotonic()
     try:
         with OPENER.open(req, timeout=timeout) as r:
@@ -145,7 +155,7 @@ def check_health(base: str) -> bool:
         fail("JSON이 아닙니다" + (" (ngrok 안내 화면일 수 있음)" if b"ngrok" in raw.lower() else ""))
         return False
     if not isinstance(body, dict):
-        fail(f"최상위 JSON이 객체가 아닙니다 ({type(body).__name__}) - {{\"status\": \"ok\"}}여야 함")
+        fail(f'최상위 JSON이 객체가 아닙니다 ({type(body).__name__}) - {{"status": "ok"}}여야 함')
         return False
     if body.get("status") != "ok":
         fail(f'{{"status": "ok"}}가 아닙니다: {body}')
@@ -186,9 +196,19 @@ def check_usage(usage: object, now: dt.datetime | None = None) -> None:
             fail(f"usage.{key}={value!r} - 공식 모델 {official}와 다르면 FAIL")
         else:
             ok(f"usage.{key} = {value}")
+    cache_hit = usage.get("cache_hit")
+    if cache_hit is None:
+        missing("usage.cache_hit")
+    elif not isinstance(cache_hit, bool):
+        fail("usage.cache_hit는 true/false여야 합니다")
+    else:
+        ok(f"usage.cache_hit = {cache_hit}")
     absent = [k for k in TOKEN_FIELDS if usage.get(k) is None]
-    bad = [k for k in TOKEN_FIELDS if k not in absent
-           and (not isinstance(usage[k], int) or isinstance(usage[k], bool) or usage[k] < 0)]
+    bad = [
+        k
+        for k in TOKEN_FIELDS
+        if k not in absent and (not isinstance(usage[k], int) or isinstance(usage[k], bool) or usage[k] < 0)
+    ]
     if absent:
         missing(f"usage.{'/'.join(absent)}")
     if bad:
@@ -197,9 +217,13 @@ def check_usage(usage: object, now: dt.datetime | None = None) -> None:
         return
     tokens = {k: usage[k] for k in TOKEN_FIELDS}
     if tokens["total_tokens"] != tokens["input_tokens"] + tokens["output_tokens"]:
-        fail(f"total_tokens {tokens['total_tokens']} ≠ input + output {tokens['input_tokens'] + tokens['output_tokens']}")
+        fail(
+            f"total_tokens {tokens['total_tokens']} ≠ input + output {tokens['input_tokens'] + tokens['output_tokens']}"
+        )
     else:
-        ok(f"토큰 input {tokens['input_tokens']} · output {tokens['output_tokens']} · total {tokens['total_tokens']}")
+        ok(
+            f"토큰 input {tokens['input_tokens']} · output {tokens['output_tokens']} · total {tokens['total_tokens']}"
+        )
         if tokens["total_tokens"] == 0:
             warn("토큰 0 - 캐시로 LLM을 전혀 부르지 않은 경우에만 허용됩니다")
 
@@ -208,15 +232,21 @@ def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> No
     print("[POST /agent/invoke]")
     print(f"  질문: {question}")
     try:
-        status, headers, raw, sec = call("POST", base + "/agent/invoke",
-                                         {"question": question, "request_id": "r-local-check"}, INVOKE_TIMEOUT)
+        status, headers, raw, sec = call(
+            "POST",
+            base + "/agent/invoke",
+            {"question": question, "request_id": "r-local-check"},
+            INVOKE_TIMEOUT,
+        )
     except DeadlineExceeded as e:
         fail(f"응답 시간 {INVOKE_TIMEOUT}초 초과 - Runner에서 시간 초과로 실패 처리됩니다 ({e})")
         return
     except Exception as e:  # noqa: BLE001 - 위와 같음 (연결·프로토콜 오류 전부)
         fail(f"연결 실패: {type(e).__name__}: {e}")
         return
-    if sec >= INVOKE_TIMEOUT:  # 응답은 받았지만 제한 시간에 닿음 (정확히 60.0초도 Runner 쪽 경계라 보수적으로 FAIL)
+    if (
+        sec >= INVOKE_TIMEOUT
+    ):  # 응답은 받았지만 제한 시간에 닿음 (정확히 60.0초도 Runner 쪽 경계라 보수적으로 FAIL)
         fail(f"응답 시간 {sec:.1f}초 - {INVOKE_TIMEOUT}초 제한 이상 (Runner에서 시간 초과로 실패)")
         return
     if status != 200:
@@ -236,7 +266,9 @@ def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> No
         fail("UTF-8 JSON이 아닙니다")
         return
     if not isinstance(body, dict):
-        fail(f"최상위 JSON이 객체가 아닙니다 ({type(body).__name__}) - answer·evidence·abstained를 담은 객체여야 함")
+        fail(
+            f"최상위 JSON이 객체가 아닙니다 ({type(body).__name__}) - answer·evidence·abstained를 담은 객체여야 함"
+        )
         return
 
     answer = body.get("answer")

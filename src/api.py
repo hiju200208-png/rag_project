@@ -70,6 +70,7 @@ def to_runner(r: AgentResult) -> InvokeResponse:
     usage = Usage(
         model=GENERATION["model"],
         embedding_model=EMBEDDING["model"],
+        cache_hit=r.metrics.cache == "hit",
         input_tokens=r.metrics.input_tokens,
         output_tokens=r.metrics.output_tokens,
         total_tokens=r.metrics.input_tokens + r.metrics.output_tokens,
