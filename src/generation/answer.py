@@ -36,11 +36,14 @@ NEGATIVE_SUPPORT_MARKERS = (
 )
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
+VALUE_LABEL_PATTERN = (
+    r"페이지\s*수|매수|수량|용량|수명|속도|해상도|소비\s*전력|전력|중량|무게|"
+    r"크기|치수|길이|너비|폭|높이|온도|소음|전압|전류|메모리|위치\s*수|그룹\s*수|기간"
+)
 VALUE_REQUEST_RE = re.compile(
     r"몇\s*(?:페이지|매|개|장|분|초|시간|곳|위치|그룹)?|"
     r"얼마(?:입니까|인가요|인가|인지|나|예요|에요)?|"
-    r"(?:페이지\s*수|매수|수량|용량|수명|속도|해상도|소비\s*전력|전력|중량|무게|"
-    r"크기|치수|길이|너비|폭|높이|온도|소음|전압|전류|메모리|위치\s*수|그룹\s*수)"
+    rf"(?:{VALUE_LABEL_PATTERN})"
     r"(?:은|는|이|가|을|를)?\s*(?:\?|얼마|몇|무엇|알려|어떻게\s*되|인가요|입니까|예요|에요)"
 )
 MISSING_VALUE_RE = re.compile(
@@ -48,7 +51,9 @@ MISSING_VALUE_RE = re.compile(
     r"(?:설명서|문서|근거|제공된\s*자료).{0,40}(?:확인|찾).*수\s*없"
 )
 QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|「[^」\n]*」")
-MULTI_VALUE_REQUEST_RE = re.compile(r"(?:와|과|및|각각)")
+MULTI_VALUE_REQUEST_RE = re.compile(
+    rf"(?:{VALUE_LABEL_PATTERN})\s*(?:와|과|및)\s*.{{0,40}}(?:{VALUE_LABEL_PATTERN})|각각"
+)
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
@@ -325,10 +330,23 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
         segment += claim[last_model_end:]
     # "적용되지 않는 모델: A"처럼 부정 술어가 첫 모델명 앞에 오는 표기도 A의 결론이다.
     if not any(marker in segment for marker in POSITIVE_SUPPORT_MARKERS + NEGATIVE_SUPPORT_MARKERS):
-        earlier_requested = any(claim.find(other) < start for other in requested_models if other != model
-                                and claim.find(other) >= 0)
+        earlier_positions = [
+            (claim.find(other), other) for other in requested_models
+            if other != model and 0 <= claim.find(other) < start
+        ]
+        earlier_requested = bool(earlier_positions)
         prefix = claim[:start]
-        if not earlier_requested and any(marker in prefix for marker in NEGATIVE_SUPPORT_MARKERS):
+        shared_negative_list = False
+        if earlier_positions:
+            first_pos, first_model = min(earlier_positions)
+            lead = claim[:first_pos]
+            between = claim[first_pos + len(first_model):start]
+            shared_negative_list = (
+                any(marker in lead for marker in NEGATIVE_SUPPORT_MARKERS)
+                and bool(re.fullmatch(r"\s*(?:(?:와|과|및|,|/|·)\s*)*", between))
+            )
+        if ((not earlier_requested and any(marker in prefix for marker in NEGATIVE_SUPPORT_MARKERS))
+                or shared_negative_list):
             segment = prefix + segment
     return segment
 
