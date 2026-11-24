@@ -61,14 +61,20 @@ def load_questions(path: Path) -> list[Question]:
 
 
 def load_gold_chunks(path: Path) -> dict[str, list[str]]:
-    """질문 파일의 선택 키 gold_chunks(원문으로 검증한 정답 청크 ID 목록). 공통 계약 Question은 바꾸지 않고 따로 읽는다.
+    """질문 파일의 정답 청크 ID 목록. 공통 계약 Question은 바꾸지 않고 따로 읽는다.
 
-    없는 문항은 청크 기준 지표를 계산하지 않는다(미측정).
+    키 이름: 평가기(src.evaluation.metrics)와 같은 gold_chunk_ids를 먼저 보고, 예전 검색 실험 파일의 gold_chunks도 읽는다
+    (11/24 두 이름이 섞여 자체29 라벨이 검색 비교에서 안 읽히던 문제). 빈 목록·없는 문항은 미측정.
     """
     data = json.loads(path.read_text(encoding="utf-8"))
-    return {q["query_id"]: list(q["gold_chunks"]) for q in data
-            if isinstance(q, dict) and isinstance(q.get("gold_chunks"), list)
-            and all(isinstance(c, str) for c in q["gold_chunks"])}
+    out: dict[str, list[str]] = {}
+    for q in data:
+        if not isinstance(q, dict):
+            continue
+        ids = q.get("gold_chunk_ids", q.get("gold_chunks"))
+        if isinstance(ids, list) and ids and all(isinstance(c, str) for c in ids):
+            out[q["query_id"]] = list(ids)
+    return out
 
 
 def same_path(a: Path, b: Path) -> bool:
