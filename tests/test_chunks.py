@@ -196,3 +196,87 @@ def test_table_row_models_within_listed_models(chunks):
         note = re.search(r"\(((?:(?:DCP|MFC|HL)-[A-Z0-9]+(?:, )?)+)\):", c["text"])
         if note:
             assert set(c["applicable_models"]) <= set(note.group(1).split(", ")), c["chunk_id"]
+
+# ---- 레이저 627쪽 표 머리 칸 분리 (PR #2 승인 리뷰 후속 P1)
+def by_id(chunks, chunk_id):
+    return next(c for c in chunks if c["chunk_id"] == chunk_id)
+
+
+def test_laser_627_resolution_row_not_merged_with_print_speed(chunks):
+    res = by_id(chunks, "MAN-LASER-CVL2508#p627#06")
+    assert res["text"] == "Resolution(해상도): 1200 x 1200 dpi 이하"
+
+
+@pytest.mark.parametrize("chunk_id, models, value", [
+    ("MAN-LASER-CVL2508#p627#07", ["HL-L2464DW"], "분당 최대 28페이지(A4 크기)"),
+    ("MAN-LASER-CVL2508#p627#08", ["DCP-L2605DW"], "분당 최대 30페이지(A4 크기)"),
+    ("MAN-LASER-CVL2508#p627#09", ["DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"], "분당 최대 34페이지(A4 크기)"),
+])
+def test_laser_627_single_sided_speed_rows(chunks, chunk_id, models, value):
+    # 자체 CP02: 단면 인쇄 속도. "인쇄 속도 › 단면 인쇄", 각주 번호(1 2 / 3)는 칸 이름에 남긴다
+    c = by_id(chunks, chunk_id)
+    assert c["text"].startswith("인쇄 속도 1 2 › 단면 인쇄 3 (")
+    assert c["applicable_models"] == models and value in c["text"]
+    assert "Resolution" not in c["text"] and "•" not in c["text"]
+
+
+@pytest.mark.parametrize("chunk_id, models", [
+    ("MAN-LASER-CVL2508#p627#10", ["HL-L2464DW", "DCP-L2605DW"]),
+    ("MAN-LASER-CVL2508#p627#11", ["DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"]),
+])
+def test_laser_627_duplex_speed_is_sibling_of_single_sided(chunks, chunk_id, models):
+    # 양면 인쇄는 단면 인쇄 아래가 아니라 같은 "인쇄 속도" 아래의 세부 항목
+    c = by_id(chunks, chunk_id)
+    assert c["text"].startswith("인쇄 속도 1 2 › 양면 인쇄 (")
+    assert c["applicable_models"] == models
+
+
+def test_laser_627_speed_footnotes_kept(chunks):
+    note = by_id(chunks, "MAN-LASER-CVL2508#p627#13")["text"]
+    assert "3 이러한 인쇄 속도는 단면 인쇄용이며 ISO/IEC 24734" in note
+
+
+def test_laser_627_wired_lan_excludes_hl_l2464dw(chunks):
+    # 공식 DEV-06: 유선 LAN 적용 모델 목록에 HL-L2464DW가 없음 → 미지원
+    lan = by_id(chunks, "MAN-LASER-CVL2508#p627#15")
+    assert "10Base-T/100Base-TX" in lan["text"]
+    assert "MFC-L2805DW" in lan["applicable_models"] and "HL-L2464DW" not in lan["applicable_models"]
+
+
+def test_laser_626_copy_resolution_and_first_copy_time_separate(chunks):
+    copy = text_on(chunks, LASER, 626)
+    assert "해상도: 최대 600 x 600 dpi" in copy
+    assert "첫 복사본 출력 시간 1: 23 °C 에서 10초 미만" in copy
+    assert "Resolution(해상도) 2: 최대 1200 x 1200 dpi(스캐너 유리에서)" in copy
+    assert "용지 부족 수신 (MFC-L2800DW, MFC-L2805DW, MFC-L2820DW): 최대 400페이지" in copy
+
+
+def test_laser_625_output_trays_are_siblings(chunks):
+    out = text_on(chunks, LASER, 625)
+    assert "용지 출력 2 › 페이스다운 배지용지함: 최대 120매" in out
+    assert "용지 출력 2 › 페이스업 배지용지함: 1매" in out
+
+
+@pytest.mark.parametrize("page, needle, models", [
+    (622, "피크", None),                         # 공식 DEV-03 피크 소비 전력 920 W
+    (623, "11.4 kg", ["DCP-L2640DW"]),           # 공식 DEV-07 중량
+    (625, "207.4 mm", None),                     # 공식 DEV-08 팩스 인쇄 너비
+])
+def test_official_dev_evidence_pages_unchanged(chunks, page, needle, models):
+    hits = [c for c in on_page(chunks, LASER, page) if needle in c["text"]]
+    assert hits, (page, needle)
+    if models is not None:
+        assert any(c["applicable_models"] == models for c in hits)
+
+
+# ---- 글자 간격으로 표 칸 나누기 (자체 사양셋 SPEC-05 · 06 정답 행)
+@pytest.mark.parametrize("doc, page, needle", [
+    (INK, 462, "자동 양면 인쇄 › 용지 크기: A4, Letter, Executive, A5"),   # SPEC-05
+    (LASER, 625, "용지함 (표준) › 최대 용지 용량: 일반 용지(80 g/m2) 최대 250매"),  # SPEC-06
+    (INK, 460, "용지 부족 수신: 최대 170매"),
+    (INK, 459, "문서 크기 › ADF 너비: 139.7 - 215.9mm"),
+    (LASER, 624, "문서 크기 › 스캐너 유리 길이: 최대 300 mm"),
+    (LASER, 625, "수동 급지 슬롯 › 용지 유형: 일반 용지"),
+])
+def test_table_cells_split_by_character_gap(chunks, doc, page, needle):
+    assert needle in text_on(chunks, doc, page)

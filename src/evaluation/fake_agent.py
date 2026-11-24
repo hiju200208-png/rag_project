@@ -14,7 +14,7 @@ import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-USAGE = {"model": "gpt-6-luna", "embedding_model": "text-embedding-3-small",
+USAGE = {"model": "gpt-6-luna", "embedding_model": "text-embedding-3-small", "cache_hit": False,
          "input_tokens": 1200, "output_tokens": 180, "total_tokens": 1380}
 
 
