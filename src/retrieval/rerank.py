@@ -63,12 +63,16 @@ class RerankOutcome:
     fallback: str | None = None  # None이면 재정렬 성공. 아니면 실패 이유
     fallback_detail: str | None = None  # 실패 상세 (예: 점수 없는 후보 3/20개)
     latency_ms: float = 0.0
+    skipped: str | None = None
 
     def info(self) -> dict:
-        return {"fallback": self.fallback, "fallback_detail": self.fallback_detail, "latency_ms": self.latency_ms,
+        info = {"fallback": self.fallback, "fallback_detail": self.fallback_detail, "latency_ms": self.latency_ms,
                 "usage": self.usage.as_dict(),
                 "prompt_version": cfg()["prompt_version"],
                 "before": {cid: {"rank": r, "score": round(s, 6)} for cid, (r, s) in self.before.items()}}
+        if self.skipped is not None:
+            info["skipped"] = self.skipped
+        return info
 
 
 class RerankFailed(Exception):
@@ -299,6 +303,10 @@ def rerank_lists(query: str, models: Sequence[str], lists: Sequence[Hits], store
     for h in lists:
         for r, (cid, s) in enumerate(h, 1):
             before.setdefault(cid, (r, s))
+    if ids and all(len(h) <= 1 for h in lists):
+        # Scores cannot change any list order, including the subsequent interleave.
+        return lists, RerankOutcome(hits=[x for h in lists for x in h], before=before,
+                                    skipped="no_reorderable_candidates")
     try:
         if not ids:
             raise RerankFailed("no_candidates")

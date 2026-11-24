@@ -163,6 +163,22 @@ def test_order_ties_keep_b_rank_and_unscored_go_last():
 
 
 # --- 프롬프트 ---
+def test_rerank_skips_when_each_list_has_at_most_one_candidate():
+    from src.retrieval.corpus import ChunkStore
+    from src.retrieval.rerank import rerank_lists
+
+    lists = [[("a", 0.1)], [], [("b", 0.2)]]
+
+    def llm(_):
+        pytest.fail("candidate order cannot change")
+
+    out, outcome = rerank_lists("query", ["A", "B"], lists, ChunkStore([]), llm)
+    assert out == lists
+    assert outcome.info()["skipped"] == "no_reorderable_candidates"
+    assert outcome.usage.calls == outcome.usage.total_tokens == 0
+    assert outcome.fallback is None
+
+
 def test_prompt_has_question_models_candidates_and_is_truncated(env, monkeypatch):  # noqa: F811
     monkeypatch.setitem(config.RETRIEVAL["C_rerank"], "max_chars_per_candidate", 20)
     store = env["store"]

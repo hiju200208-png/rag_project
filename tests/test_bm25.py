@@ -154,6 +154,16 @@ def test_extra_tokens_find_family_sentence(index, store):
     assert index.search("", k=5, extra_tokens=["dcp"]) == []  # 빈 질문에 토큰만으로 검색하지 않음
 
 
+def test_filtered_scores_and_ties_match_unfiltered_search(index):
+    query = "용지 용지"
+    full = index.search(query, k=len(index.chunk_ids), extra_tokens=["용지"])
+    assert full
+    allowed = {cid for cid, _ in full[::2]} | {"unknown"}
+    expected = [hit for hit in full if hit[0] in allowed]
+    assert index.search(query, k=len(index.chunk_ids), allowed=allowed, extra_tokens=["용지"]) == expected
+    assert index.search(query, allowed={"unknown"}) == []
+
+
 def test_empty_query_and_k(index):
     assert index.search("", k=5) == []
     assert index.search("용지 걸림", k=0) == []
