@@ -108,3 +108,47 @@ def test_on_adds_no_embedding_calls(env, monkeypatch):  # noqa: F811
     assert out.decomposition is not None and len(out.decomposition.subqueries) == 3
     assert len(set(seen)) == 1  # 원래 질문 임베딩 하나만
     assert out.result.filter_models == ["DCP-T830DW"] and len(out.result.candidates) <= 20
+
+
+# --- 11/24 생성80 진단 후 보강 ---
+def test_noun_phrase_is_not_split_into_items():
+    """'메모리 전송 용량'처럼 접속 없이 붙은 명사구·'A4와 Letter 크기' 같은 수식은 항목으로 나누지 않는다."""
+    assert plan_of("MFC-L2805DW의 메모리 전송 용량은 최대 몇 페이지입니까?") is None
+    assert plan_of("DCP-L2605DW의 단면 인쇄 속도는 A4와 Letter 크기에서 각각 몇 페이지입니까?") is None
+
+
+def test_item_inside_longer_word_not_counted():
+    """'저소음' 안의 '소음'을 별도 항목으로 보고 나누지 않는다."""
+    assert plan_of("MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?") is None
+
+
+def test_contentless_clause_not_a_subquery():
+    p = plan_of("MFC-L2885DW의 대기 모드와 절전 모드 소비 전력은 각각 얼마인가요? 어떻게 확인하나요?")
+    assert p is not None and all("어떻게 확인하나요" not in s.text for s in p.subqueries)
+
+
+def test_multi_part_procedure_and_support_keep_evidence_types():
+    """조각마다 모델이 다르면 항목 이름이 없어도 조각이 하위 질의. 기능 지원 근거와 사용 절차를 구분해 넘긴다."""
+    p = plan_of("HL-L2464DW에서 팩스를 지원하나요? 그리고 MFC-L2805DW에서 팩스를 보내려면 어떻게 하나요?")
+    by = {s.attach_model: s for s in p.subqueries}
+    assert "support_statement" in by["HL-L2464DW"].expected_evidence_type
+    assert "procedure" in by["MFC-L2805DW"].expected_evidence_type
+    assert not by["MFC-L2805DW"].text.startswith("그리고")
+
+
+def test_weighted_fusion_subqueries_cannot_outvote_original():
+    """하위 질의 목록이 여러 개여도 합이 원래 목록 하나 무게라, 원래 1위를 다수결로 끌어내리지 못한다."""
+    original = [("orig1", 1.0), ("x", 0.9), ("y", 0.8)]
+    subs = [[("y", 1.0), ("orig1", 0.9), ("x", 0.1)]] * 3  # 하위 질의는 모두 y를 1위, 원래 1위를 2위로
+    fused = multi_query.weighted_rrf([original, *subs], [1.0] + [1 / 3] * 3, rrf_k=20)
+    assert fused[0][0] == "orig1"
+    from src.retrieval.hybrid import rrf
+    assert rrf([original, *subs], rrf_k=20)[0][0] != "orig1"  # 동일 가중 RRF였다면 밀림 (이전 방식)
+
+
+def test_run_subqueries_for_conditional_recovery():
+    """B05 조건부 복구용: 합치지 않고 요구사항별 하위 질의 결과를 돌려준다. only로 일부만 실행."""
+    p = plan_of("DCP-T830DW의 무선 설정 메뉴 경로는? 그리고 MFC-T930DW의 팩스 해상도는?")
+    calls = []
+    out = multi_query.run_subqueries(p, lambda t, ms: calls.append(ms) or [("c", 1.0)], only={"R2"})
+    assert list(out) == [("R2",)] and calls == [["MFC-T930DW"]]
