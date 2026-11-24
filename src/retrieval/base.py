@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -95,6 +96,11 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
             before_rank = {cid: r for r, (cid, _) in enumerate(b_order, 1)}
             rerank_info["before"] = {cid: {"rank": r, "score": round(s, 6)} for r, (cid, s) in enumerate(b_order, 1)}
         hits = interleave(lists, k) if len(lists) > 1 else lists[0][:k]
+        step = RETRIEVAL.get(base, {}).get("procedure_first_step")
+        # 비교 질문은 모델마다 절차가 따로 있어 1단계를 끼워 넣으면 다른 모델의 근거가 밀린다 (cmp11 CP07 실측)
+        comparison = len(filter_models) >= 2
+        if step and int(step.get("window", 0)) > 0 and not comparison:
+            hits = ensure_first_step(hits, store, int(step["window"]), k)
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))
@@ -102,6 +108,89 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
     return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
+
+
+_STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")
+
+
+def _step_span(text: str) -> tuple[int, int] | None:
+    """청크의 (첫 단계 번호, 이어지는 마지막 단계 번호). 번호가 없으면 None.
+
+    마지막 번호는 첫 번호에서 +1씩 이어지는 것만 센다 — 단계 안의 하위 목록('1. 2.')이 끼어도 흔들리지 않게.
+    """
+    nums = [int(n) for n in _STEP_NO.findall(text)]
+    if not nums:
+        return None
+    last = nums[0]
+    for n in nums[1:]:
+        if n == last + 1:
+            last = n
+    return nums[0], last
+
+
+def _first_step_map(store: ChunkStore) -> dict[str, str]:
+    """절차 청크 → 그 청크가 속한 절차의 '1.' 단계 청크.
+
+    문서·절·적용 모델이 같은 procedure 청크를 쪽·순번(#p321#01) 순서로 놓고, 단계 번호로 절차 경계를 나눈다.
+    - 첫 단계 번호가 1인 청크 = 새 절차의 시작 (같은 절 안에 독립 절차가 둘 이상 있어도 각자 자기 1단계로)
+    - 번호가 앞 청크보다 커지면 같은 절차, 번호 없는 청크(그림·주의 이어짐)도 같은 절차
+    - 번호가 줄어들거나 같으면(1이 아닌데) 어느 절차인지 모호 → 다음 1단계가 나올 때까지 매핑하지 않는다(삽입 안 함)
+    - 1단계보다 앞에 있는 청크도 매핑하지 않는다
+    """
+    # store 객체에 붙여 둔다. id(store)를 키로 쓰면 store가 사라진 뒤 같은 주소의 새 store가 옛 매핑을 받을 수 있다
+    cached = getattr(store, "_first_step_map", None)
+    if cached is None:
+        groups: dict[tuple, list] = {}
+        for c in store.all():
+            if c.chunk_type == "procedure":
+                groups.setdefault((c.document_id, c.section, tuple(c.applicable_models)), []).append(c)
+        out: dict[str, str] = {}
+        for chunks in groups.values():
+            chunks.sort(key=lambda c: (c.pdf_page, c.chunk_id))
+            start: str | None = None
+            last = 0
+            for c in chunks:
+                span = _step_span(c.text)
+                if span and span[0] == 1:
+                    start, last = c.chunk_id, span[1]
+                elif start is None:
+                    continue
+                elif span is None:
+                    out[c.chunk_id] = start
+                elif span[0] > last:
+                    out[c.chunk_id] = start
+                    last = span[1]
+                else:
+                    start = None  # 번호 역행: 다른 절차일 수 있어 끊는다
+        store._first_step_map = out
+        cached = out
+    return cached
+
+
+def ensure_first_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hits:
+    """상위 window 안에 어떤 절차의 2단계 이후만 있고 그 절차의 1단계가 없으면, 1단계를 그 바로 앞에 넣는다.
+
+    기획안 v1.4: 오류 해결 답변의 첫 조치는 원문 1단계. 생성에는 상위 5개만 들어가서, 같은 절차의 중간 단계가
+    1단계보다 높게 검색되면 첫 조치가 빠진다 (11/24 대표 시나리오: 321쪽 1단계 9위, 323·324쪽 단계는 Top5).
+    절차마다 한 번만, 전체 길이는 k 유지. 넣은 1단계의 점수는 바로 뒤 청크 점수를 쓴다(표시용).
+    """
+    first_of = _first_step_map(store)
+    out = list(hits)
+    done: set[str] = set()
+    i = 0
+    while i < min(window, len(out)):
+        cid, score = out[i]
+        first = first_of.get(cid)
+        top_ids = {c for c, _ in out[:window]}
+        if first and first not in done and first not in top_ids:
+            out = [h for h in out if h[0] != first]  # 더 아래에 있었다면 옮긴다
+            out.insert(i, (first, score))
+            done.add(first)
+            i += 1  # 넣은 1단계를 건너뛰고 원래 청크로
+        elif first:
+            done.add(first)
+        i += 1
+    return out[:k]
 
 
 def _group_query(query: str, group: list[str], filter_models: list[str], method: str) -> str:
