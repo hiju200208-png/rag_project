@@ -205,6 +205,8 @@ def main() -> None:
         show(args.show[0], int(args.show[1]))
         return
     for doc_meta in metadata()["documents"]:
+        if doc_meta.get("kind") == "qsg":  # 빠른 설정 가이드는 chunk_qsg.py가 PDF를 직접 읽는다
+            continue
         print(parse(doc_meta))
 
 

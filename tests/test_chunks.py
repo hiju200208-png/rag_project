@@ -54,7 +54,7 @@ def test_no_arrow_glyph_left(chunks):
 def test_chunk_id_format_matches_portal_example(chunks):
     # 포털 API 규격 v2 예시: "MAN-LASER-CVL2508#p622#01" (문서#p시작 쪽#순번)
     for c in chunks:
-        m = re.fullmatch(r"(MAN-[A-Z]+-[A-Z0-9]+)#p(\d+)#(\d{2,})", c["chunk_id"])
+        m = re.fullmatch(r"((?:MAN|QSG)-[A-Z]+-[A-Z0-9]+)#p(\d+)#(\d{2,})", c["chunk_id"])
         assert m, c["chunk_id"]
         assert m.group(1) == c["document_id"] and int(m.group(2)) == c["pdf_page"], c["chunk_id"]
 
