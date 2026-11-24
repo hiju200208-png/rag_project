@@ -35,8 +35,8 @@ from src.common.config import METADATA_PATH, PROCESSED_DIR, ROOT
 REQUIRED_PACKAGES = ["pydantic", "dotenv", "pymupdf", "kiwipiepy", "rank_bm25", "chromadb",
                      "fastapi", "uvicorn", "openai"]
 # 청킹 규칙 기준. 규칙이 바뀌면 같이 고친다.
-# 2026-11-24 Day-2: 설명서 1,781 (잉크젯 761 · 레이저 1,020) + 빠른 설정 가이드 46 (잉크젯 32 · 레이저 14)
-EXPECTED_CHUNKS = 1827
+# 2026-11-24 Day-2: 설명서 1,783 (잉크젯 763 · 레이저 1,020, #34 표 칸 분리 반영) + 빠른 설정 가이드 46 (잉크젯 32 · 레이저 14)
+EXPECTED_CHUNKS = 1829
 INDEX_LOCK = ROOT / "index" / ".build.lock"  # 검색 담당 src/retrieval/indexing.py의 LOCK_PATH와 같은 위치
 
 results: list[tuple[str, str, str]] = []  # (상태, 단계, 설명)
