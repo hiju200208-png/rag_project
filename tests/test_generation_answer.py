@@ -761,6 +761,42 @@ def test_other_model_negative_row_does_not_block_mfc_wired_claim(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+def test_network_spec_without_model_name_uses_applicable_models_metadata(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p462#05")
+    c.applicable_models = ["DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"]
+    c.text = "무선 LAN: IEEE 802.11a/b/g/n(인프라) IEEE 802.11a/g/n(Wi-Fi Direct)"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-T830DW는 무선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("DCP-T830DW는 무선 LAN을 지원합니까?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_other_model_network_row_is_not_borrowed_without_matching_model(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p462#05")
+    c.applicable_models = ["DCP-T830DW", "MFC-T930DW"]
+    c.text = "MFC-T930DW: 무선 LAN IEEE 802.11a/b/g/n"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-T830DW는 무선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("DCP-T830DW는 무선 LAN을 지원합니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p625#01")
     c.text = "팩스 스캔 너비 최대 208 mm, 인쇄 너비 최대 207.4 mm"
@@ -772,6 +808,42 @@ def test_numeric_claim_must_appear_in_its_cited_chunk(monkeypatch):
     )
 
     result = module.answer("MFC-L2885DW의 팩스 스캔 너비는 얼마입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_model_list_slashes_do_not_split_numeric_spec_label(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T730DW", "DCP-T830DW"]
+    c.text = "복사 해상도 (DCP-T730DW/DCP-T735DW/DCP-T830DW): 최대 1200 x 2400 dpi"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-T830DW의 복사 해상도는 최대 1200 x 2400 dpi입니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("DCP-T830DW의 복사 해상도는 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_model_list_slash_fix_still_rejects_wrong_numeric_spec(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T730DW", "DCP-T830DW"]
+    c.text = "복사 해상도 (DCP-T730DW/DCP-T735DW/DCP-T830DW): 최대 1200 x 2400 dpi"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-T830DW의 복사 해상도는 최대 1200 x 9999 dpi입니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("DCP-T830DW의 복사 해상도는 얼마입니까?")
 
     assert result.status == Status.GENERATION_ERROR
 
