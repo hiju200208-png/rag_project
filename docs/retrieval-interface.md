@@ -44,15 +44,15 @@ from src.retrieval.base import retrieve_detailed
 out = retrieve_detailed(question, method="C_rerank")
 out.result            # RetrievalResult — retrieve()와 같음 (candidates.score=재정렬 점수, before_rank=B 순위)
 out.llm_usage         # 검색 중 실제로 쓴 gpt-6-luna 토큰 (SDK 값). as_dict() → model·input/output/total_tokens·calls
-out.rerank            # fallback(실패 이유 또는 None)·latency_ms·prompt_version
+out.rerank            # fallback(실패 이유 또는 None)·latency_ms·prompt_version · skipped("comparison" 또는 "no_model"이면 재정렬 안 함)
 ```
 
 | 항목 | 약속 |
 |---|---|
 | usage 합산 | `/agent/invoke`의 `usage.input_tokens`·`output_tokens`에 `out.llm_usage` 값을 **더해야** 한다 (공지: 한 요청의 모든 LLM 호출 토큰 합산, 추정 금지). A·B는 0 |
-| 호출 수 | 질문당 gpt-6-luna 1회 (비교 질문도 1회) |
+| 호출 수 | 지정 모델이 정확히 1개면 gpt-6-luna 최대 1회. **비교 질문(2개 이상)·모델 미지정(0개)은 0회** — `single_model_only`(기본 켬)로 B 순서·B 점수 그대로, `out.rerank["skipped"]`는 각각 `"comparison"`·`"no_model"`, 토큰 0. 끄면 비교·모델 미지정 질문도 재정렬 대상 |
 | 실패 | 타임아웃(15초, 재시도 없음)·API 오류·응답 해석 실패 → **B 순서 그대로** 돌려주고 `out.rerank["fallback"]`에 이유. 오류로 올리지 않는다. 해석 실패라도 실제로 쓴 토큰은 `llm_usage`에 남는다 |
-| 시간 | 질문 임베딩 최악 ~17초 + 재정렬 최악 15초(=32초) → 생성에 약 28초 남김. 실측 재정렬 지연 중앙 4.8초·최대 9.6초 |
+| 시간 | 질문 임베딩 최악 ~17초 + 재정렬 최악 15초(=32초) → 생성에 약 28초 남김. 실측 재정렬 지연 중앙 4.8초·최대 9.6초 (11/24 4종 색인 288회: 중앙 4.8초·P95 10.3초·최대 14.4초) |
 | before_rank | 재정렬 전 **B_hybrid 최종 순위** (비교 질문도 모델별 지역 순위가 아니라 번갈아 섞은 최종 순위). k보다 크면 B top-k 밖에 있던 후보 |
 | 필터 | 재정렬은 순서만 바꾼다. 모델 필터 밖 청크가 새로 들어오지 않는다 |
 

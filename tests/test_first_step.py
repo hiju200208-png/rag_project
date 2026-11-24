@@ -120,7 +120,8 @@ def test_c_rerank_still_gets_step_one_when_llm_prefers_later_step(tmp_path):
     assert out.llm_usage.total_tokens == 540  # 재정렬 토큰은 그대로 집계
 
 
-def test_c_rerank_fallback_and_comparison_keep_b_behavior(tmp_path):
+def test_c_rerank_fallback_and_comparison_keep_b_behavior(tmp_path, monkeypatch):
+    from src.common import config
     from src.retrieval.base import search_with
     from src.retrieval.rerank import RerankFailed
     from tests.test_rerank import FakeLlm
@@ -130,8 +131,18 @@ def test_c_rerank_fallback_and_comparison_keep_b_behavior(tmp_path):
     b = search_with(q, method="B_hybrid", k=20, models=None, **env)
     c = search_with(q, method="C_rerank", k=20, models=None, llm_fn=FakeLlm(fail=RerankFailed("timeout")), **env)
     assert c.rerank["fallback"] == "timeout" and _ids(c) == _ids(b)
-    # 비교 질문은 1단계를 끼우지 않는다 (LLM 순서 그대로)
+    # 기본값: 비교 질문은 재정렬하지 않으며 B 순서·점수를 유지한다.
     cmp_q = "DCP-T830DW와 MFC-T930DW 용지 걸림 차이"
+    b_cmp = search_with(cmp_q, method="B_hybrid", k=20, models=None, **env)
+    llm = FakeLlm(FAV)
+    out = search_with(cmp_q, method="C_rerank", k=20, models=None, llm_fn=llm, **env)
+    assert out.rerank["skipped"] == "comparison" and llm.calls == 0
+    assert out.llm_usage.total_tokens == 0
+    assert [(c.chunk_id, c.score) for c in out.result.candidates] == [
+        (c.chunk_id, c.score) for c in b_cmp.result.candidates]
+
+    # 실험 옵션을 켜서 비교 재정렬을 강제하더라도 1단계는 끼우지 않는다.
+    monkeypatch.setitem(config.RETRIEVAL["C_rerank"], "single_model_only", False)
     out = search_with(cmp_q, method="C_rerank", k=20, models=None,
                       llm_fn=FakeLlm(FAV), **env)
     assert _ids(out)[0] == "p323#01" and _ids(out).index("p321#01") >= 5

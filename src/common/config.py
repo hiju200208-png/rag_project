@@ -96,7 +96,9 @@ RETRIEVAL = {
                  "max_chars_per_candidate": 300, "excerpt_mode": "head",
                  "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
                  # gpt-6-luna는 temperature 기본값(1)만 허용(0을 보내면 400) → None이면 보내지 않는다 (11/22 실호출 확인)
-                 "prompt_version": "rerank_v1", "temperature": None},
+                 "prompt_version": "rerank_v1", "temperature": None,
+                 # 지정 모델이 정확히 하나일 때만 C. 비교·모델 미지정은 B 순서 유지.
+                 "single_model_only": True},
 }
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 
