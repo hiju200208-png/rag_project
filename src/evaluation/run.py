@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import subprocess
 import sys
@@ -23,13 +24,14 @@ from pathlib import Path
 
 from src.common.config import QUESTIONS_PATH, RESULTS_DIR
 from src.evaluation import contract, metrics
-from src.evaluation.runner_client import invoke
+from src.evaluation.runner_client import get_health, invoke
 
 RUNS_DIR = RESULTS_DIR / "eval_runs"
 SCORES_CSV = RESULTS_DIR / "quality_scores.csv"
 KST = timezone(timedelta(hours=9))
 CSV_COLUMNS = ["run_id", "query_id", "config", "answer", "evidence", "hit5", "abstain_ok", "latency_ms", "cost"]
 REQUIRED_KEYS = {"query_id", "question"}
+HEALTH_TIMEOUT_S = 10.0  # Runner의 /health 제한과 같게
 
 
 # ------------------------------------------------------------------ 입력
@@ -55,6 +57,46 @@ def git_commit() -> str | None:
                               timeout=5, check=True).stdout.strip()
     except Exception:  # noqa: BLE001 - git 없는 환경에서도 평가는 돈다
         return None
+
+
+def file_sha256(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def server_commit(endpoint: str) -> str | None:
+    """서버 /health의 commit. 응답이 없거나 commit이 없으면 None (평가는 계속한다)."""
+    status, body, _ = get_health(endpoint, HEALTH_TIMEOUT_S)
+    if status != 200 or not isinstance(body, dict):
+        return None
+    commit = body.get("commit")
+    return str(commit) if commit else None
+
+
+def _same_commit(a: str | None, b: str | None) -> bool:
+    """짧은 SHA(7자리)와 긴 SHA를 앞자리로 비교한다."""
+    if not a or not b:
+        return False
+    n = min(len(a), len(b))
+    return a[:n].lower() == b[:n].lower()
+
+
+def commit_condition_notes(local: str | None, start: str | None, end: str | None) -> list[str]:
+    """평가 조건 경고: 서버 commit을 못 읽음 / 평가 도중 바뀜 / 작업 폴더 commit과 다름."""
+    notes = []
+    if start is None or end is None:
+        missing = [name for name, v in (("시작", start), ("끝", end)) if v is None]
+        notes.append(f"서버 /health commit 확인 실패({'·'.join(missing)}) - 어떤 코드로 평가했는지 보장 못 함")
+    if start and end and not _same_commit(start, end):
+        notes.append(f"평가 도중 서버 commit이 바뀜 ({start} → {end}) - 결과를 한 코드 기준으로 볼 수 없음")
+    server = start or end
+    if server and local and not _same_commit(server, local):
+        notes.append(f"작업 폴더 commit({local})과 서버 commit({server})이 다름 - 서버에 배포된 코드 기준 결과")
+    return notes
 
 
 def make_run_id(config: str, llm: str | None, note: str | None) -> str:
@@ -147,9 +189,12 @@ def save(rows: list[dict], summary: dict, meta: dict) -> Path:
     return log_path
 
 
-def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None) -> tuple[list, dict, Path]:
+def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None,
+        questions_path: Path | None = None) -> tuple[list, dict, Path]:
     run_id = make_run_id(config, llm, note)
     print(f"[실행] {run_id}  →  {endpoint}  ({len(questions)}문항, 문항당 60초·조건부 재시도 1회)")
+    commit_start = server_commit(endpoint)
+    print(f"[서버] /health commit (시작): {commit_start or '확인 실패'}")
     qmap = {q["query_id"]: q for q in questions}
     rows = []
     for q in questions:  # Runner처럼 한 문항씩 순서대로
@@ -157,12 +202,25 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
         r["scores"] = metrics.score_item(q, r)
         rows.append(r)
         print(_line(r), flush=True)
+    commit_end = server_commit(endpoint)
+    local_commit = git_commit()
+    notes = commit_condition_notes(local_commit, commit_start, commit_end)
     summary = metrics.summarize(rows)
     meta = {"run_id": run_id, "endpoint": endpoint, "config": config, "llm": llm, "note": note,
-            "commit": git_commit(), "started_at": datetime.now(KST).isoformat(timespec="seconds"),
+            # commit = 평가를 돌린 작업 폴더, server_commit = 실제로 답한 서버 (시작·끝이 같을 때만 값)
+            "commit": local_commit,
+            "server_commit_start": commit_start, "server_commit_end": commit_end,
+            "server_commit": commit_start if commit_start and _same_commit(commit_start, commit_end) else None,
+            "questions_file": str(questions_path) if questions_path else None,
+            "questions_sha256": file_sha256(questions_path),
+            "condition_notes": notes,
+            "started_at": datetime.now(KST).isoformat(timespec="seconds"),
             "questions": sorted(qmap)}
     path = save(rows, summary, meta)
     print_summary(summary)
+    print(f"  서버 commit               : 시작 {commit_start or '?'} · 끝 {commit_end or '?'} · 작업 폴더 {local_commit or '?'}")
+    for n in notes:
+        print(f"  [경고] {n}")
     print(f"\n[저장] {path}")
     return rows, summary, path
 
@@ -199,7 +257,7 @@ def main() -> None:
     if not a.endpoint:
         p.error("--endpoint가 필요합니다")
     only = set(a.only.split(",")) if a.only else None
-    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note)
+    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note, questions_path=a.questions)
 
 
 if __name__ == "__main__":
