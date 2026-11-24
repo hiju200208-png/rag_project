@@ -92,8 +92,11 @@ RETRIEVAL = {
                  # DEV10·QSG15·생성80 dev+val 불변 → Top5 근거 확보 개선이 없어 **기본 끔**
                  "query_decomposition": False,
                  # 제품군 비교 범위: "DCP 모델과 다른 점"처럼 모델군을 비교 대상으로 지목하면 같은 설명서의 그 모델군을
-                 # 별도 그룹으로 찾아 번갈아 섞는다 (multi_query.family_comparison_groups). 추가 임베딩 0
-                 "family_comparison_scope": False,
+                 # 별도 그룹으로 찾아 번갈아 섞는다 (multi_query.family_comparison_groups). 추가 임베딩 0.
+                 # 11/24 실측: B_hybrid 134문항 중 QSG-06만 변화(필수 근거 Top5 1/2 → 2/2), 나머지 동일.
+                 # C_rerank E2E 2문항(QSG-06·합성): 끔 → 둘 다 근거 부족 보류, 켬 → 둘 다 모델별 정확 인용 답변,
+                 # 재정렬 생략으로 토큰·시간 감소 → 기본 켬. 되돌릴 때 False
+                 "family_comparison_scope": True,
                  # 절차 다음 단계 보장: 질문이 순서("~한 다음")를 물을 때 상위 window 절차 청크의 다음 단계를 바로 뒤에.
                  # 쪽을 넘어 끊긴 절차용. 0이면 끔
                  "procedure_next_step": {"window": 0},
