@@ -98,6 +98,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         hits = interleave(lists, k) if len(lists) > 1 else lists[0][:k]
         step = RETRIEVAL.get(base, {}).get("procedure_first_step")
         # 비교 질문은 모델마다 절차가 따로 있어 1단계를 끼워 넣으면 다른 모델의 근거가 밀린다 (cmp11 CP07 실측)
+        comparison = len(filter_models) >= 2
         if step and int(step.get("window", 0)) > 0 and not comparison:
             hits = ensure_first_step(hits, store, int(step["window"]), k)
     result = RetrievalResult(
