@@ -810,6 +810,46 @@ def test_network_spec_without_model_name_uses_applicable_models_metadata(monkeyp
     assert result.status == Status.ANSWERED
 
 
+def test_korean_ethernet_spec_supports_only_applicable_wired_model(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p462#04")
+    c.applicable_models = ["DCP-T830DW", "DCP-T835DW", "MFC-T930DW"]
+    c.text = "LAN: 이더넷 UTP 케이블 범주 5 이상을 사용하십시오."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            "DCP-T530DW는 유선 LAN 지원 모델에 포함되지 않습니다. "
+            f"[{c.chunk_id}]\n"
+            f"DCP-T830DW는 유선 LAN을 지원합니다. [{c.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("DCP-T530DW와 DCP-T830DW 중 유선 LAN 지원 모델은 무엇입니까?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_korean_ethernet_spec_does_not_support_non_applicable_model(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p462#04")
+    c.applicable_models = ["DCP-T830DW", "DCP-T835DW", "MFC-T930DW"]
+    c.text = "LAN: 이더넷 UTP 케이블 범주 5 이상을 사용하십시오."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-T530DW는 유선 LAN을 지원합니다. [{c.chunk_id}]", 20, 7
+        ),
+    )
+
+    result = module.answer("DCP-T530DW는 유선 LAN을 지원합니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_other_model_network_row_is_not_borrowed_without_matching_model(monkeypatch):
     c = chunk("MAN-INKJET-CVT830#p462#05")
     c.applicable_models = ["DCP-T830DW", "MFC-T930DW"]
