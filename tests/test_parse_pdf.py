@@ -47,3 +47,31 @@ def test_footnote_at_line_end_is_not_split():
     # "첫장 인쇄 시간 ⁴"처럼 각주 번호로 끝나는 칸은 그대로
     line = [span(55.8, 548.4, 120, 9.5, "첫장 인쇄 시간 "), span(120, 547.0, 126.1, 7.6, "4")]
     assert texts(split_cells(line)) == ["첫장 인쇄 시간 4"]
+
+
+# ---- 글자 간격으로 표 칸 나누기 (SPEC-05 · 06: 항목 이름 칸과 값 칸이 span 하나로 나옴)
+def raw_line(size, *cells, gap=6.2, x0=180.0):
+    """cells를 gap 간격으로 이어 붙인 rawdict 줄 (글자 폭 5pt, 칸 안 띄어쓰기는 공백 글자)."""
+    from src.data.parse_pdf import raw_spans  # noqa: F401 - 아래 테스트에서 씀
+    chars, x = [], x0
+    for i, cell in enumerate(cells):
+        if i:
+            x += gap
+        for ch in cell:
+            chars.append({"c": ch, "bbox": (x, 77.0, x + 5, 88.0)})
+            x += 5
+    return {"spans": [{"size": size, "font": "Gulim", "bbox": (x0, 77.0, x, 88.0), "chars": chars}]}
+
+
+def test_raw_spans_split_table_cell_at_wide_gap():
+    from src.data.parse_pdf import raw_spans
+    spans = raw_spans(raw_line(9.5, "최대 용지 용량", "일반 용지 최대 250매"))
+    assert [s["text"] for s in spans] == ["최대 용지 용량", "일반 용지 최대 250매"]
+    assert [s["cell_start"] for s in spans] == [False, True]
+    assert texts(split_cells(spans)) == ["최대 용지 용량", "일반 용지 최대 250매"]
+
+
+def test_raw_spans_keep_spaces_and_body_text():
+    from src.data.parse_pdf import raw_spans
+    assert len(raw_spans(raw_line(9.5, "일반 용지, 재생 용지", gap=0))) == 1  # 칸 경계 없음
+    assert len(raw_spans(raw_line(10.0, "본문 문장", "다음 낱말"))) == 1  # 본문 글자 크기는 나누지 않음
