@@ -861,4 +861,3 @@ def test_grounded_subset_drops_only_unsupported_lines():
     assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.8) is None
     assert _grounded_subset(good, ms, [c], 0.5) is None  # 이미 전부 통과하면 부분 답변이 아니다
     assert _grounded_subset(bad, ms, [c], 0.5) is None  # 남는 줄이 없으면 만들지 않는다
-
