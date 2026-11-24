@@ -68,7 +68,7 @@ def capture() -> Iterator[RequestTrace]:
         _REQUEST.reset(token)
 
 
-def observe(stage: str, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+def observe[**P, T](stage: str, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """Measure a call without changing its result, arguments or exception."""
     trace = _ACTIVE.get()
     if trace is None:
@@ -127,7 +127,7 @@ def _finish(trace: SearchTrace, outcome) -> None:
         trace.context_k = context.context_k
 
 
-def trace_search(fn: Callable[P, T]) -> Callable[P, T]:
+def trace_search[**P, T](fn: Callable[P, T]) -> Callable[P, T]:
     """Observe search_with (method is keyword-only); do not change ranking."""
     @wraps(fn)
     def wrapped(*args: P.args, **kwargs: P.kwargs) -> T:

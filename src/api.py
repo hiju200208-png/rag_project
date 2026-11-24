@@ -88,7 +88,6 @@ def to_runner(r: AgentResult) -> InvokeResponse:
 def invoke(req: InvokeRequest) -> InvokeResponse:
     # 평가 모드: 되묻지 않는다. 모델은 질문 문장에서만 찾는다.
     from src.generation.answer import answer, is_abstainable_failure, is_grounding_failure
-
     from src.retrieval import telemetry
 
     started = time.perf_counter()
