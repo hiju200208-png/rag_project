@@ -338,9 +338,57 @@ AI로 만든 문항이나 직접 쓴 문항을 S7에 올려 바로 테스트할 
 | 공식 순위표 | `data/official/results.json` | 우리 팀 행 한 줄 추가 (`status`, `composite`, 항목별 %, `rank`), 캡처는 `data/official/captures/` — [data/official/README.md](../data/official/README.md) |
 | 채점 규칙 공지 | `data/official/scoring.json` | Composite 가중치, 일별·Final·발표 배점, 날짜별 단계 이름 |
 | 문항 유형 비율 · 100점 기준 | `data/official/question_mix.json` | 생성 구성(presets), 랜덤 30 비율, 품질 기준 |
-| 강 님 평가기 업데이트 | `src/evaluation/` | `git pull` 후 API·화면 재시작 → 결과 탭이 새 평가기로 다시 채점 |
+| 강 님 평가기 업데이트 | `src/evaluation/` | `git pull` 후 화면 재시작 → 결과 탭이 새 평가기로 다시 채점 (아래 "강 님 평가기 업데이트가 반영되는 방식") |
 
 공지 파일이 없는 날짜는 직전 공지 규칙을 **임시로** 쓰고 PASS를 주지 않습니다. 공지 파일이 깨져 있으면 경고를 띄웁니다.
+
+### 강 님 평가기 업데이트가 반영되는 방식
+
+S7은 채점기를 따로 만들지 않고 강 님 코드(`src/evaluation`)를 그대로 씁니다. 강 님이 평가기를 올리면 S7 코드를 고치지 않아도 반영됩니다.
+
+| S7 기능 | 쓰는 강 님 코드 | 반영 시점 |
+|---|---|---|
+| 결과·오류 분석 (모든 실행 다시 채점) | `metrics.score_item` · `metrics.summarize` | `git pull` 후 **화면(터미널 2) 재시작** |
+| 날짜별 검증 — 응답 계약 검사 | `contract.validate` | `git pull` 후 화면 재시작 |
+| 제출 리허설 · 평가 실행 | `python -m src.evaluation.go_no_go` · `src.evaluation.run` (매번 새로 실행) | `git pull`만 하면 바로 |
+
+결과·오류 분석 탭 맨 위의 **"지금 평가기 (src/evaluation · 커밋 · 날짜)"** 로 강 님 버전이 들어왔는지 확인합니다.
+
+#### 주의 1 — S7이 main에 병합되기 전에는 브랜치에 main을 합쳐야 합니다
+
+강 님은 main에 올리고, S7은 PR #28이 병합되기 전까지 `ui/s1-s7-local` 브랜치에 있습니다.
+
+**병합 전** (지금) — 충돌이 나면 나경에게
+
+```powershell
+git switch ui/s1-s7-local
+git pull
+git merge origin/main
+```
+
+**병합 후** — main만 받으면 됩니다
+
+```powershell
+git switch main
+git pull
+```
+
+#### 주의 2 — 채점 기준이 아니라 출력 모양을 바꾸면 S7도 같이 고쳐야 합니다
+
+채점 기준(부분점수, 분모, 근거 인정 규칙)만 바뀌면 그대로 반영됩니다. 아래를 바꾸면 S7 화면이 값을 못 읽을 수 있으니 **PR 리뷰어에 나경을 넣어 주세요.**
+
+| S7이 읽는 것 | 예 |
+|---|---|
+| `go_no_go` · `run`이 찍는 줄 모양 | `[OK]` · `[경고]` · `[실패]` 줄, 맨 끝 `GO` / `NO-GO` 줄, `[실행] <run_id>` 줄 |
+| 함수 이름 · 인자 | `metrics.score_item(질문, 행)`, `metrics.summarize(행 목록)`, `contract.validate(응답, 헤더)` |
+| 문항 점수 항목 이름 | `answer` · `evidence` · `hit5` · `hit5_chunk` · `completed` · `abstained` · `abstain_ok` |
+| 요약 항목 이름 | `answer_accuracy` · `evidence_accuracy` · `composite_estimate` · `hit_at_5` · `latency_ms` 등 |
+
+**확인 방법**: 강 님 PR 브랜치에서 아래가 통과하면 S7이 읽는 부분은 그대로입니다.
+
+```powershell
+uv run pytest tests/test_ui_workspace.py tests/test_ui_qgen.py -q
+```
 
 ---
 
