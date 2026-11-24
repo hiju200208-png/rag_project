@@ -28,6 +28,7 @@ class BM25Index:
         if len(set(chunk_ids)) != len(chunk_ids):
             raise ValueError("chunk_id 중복")
         self.chunk_ids = chunk_ids
+        self._position = {cid: i for i, cid in enumerate(chunk_ids)}
         self.tokens = tokens
         self.k1, self.b, self.use_section, self.fingerprint = k1, b, use_section, fingerprint
         self._bm25 = BM25Okapi(tokens, k1=k1, b=b)
@@ -50,9 +51,13 @@ class BM25Index:
         q = q + list(extra_tokens) if q else q
         if not q or k <= 0:
             return []
-        scores = self._bm25.get_scores(q)
-        hits = [(i, s) for i, s in enumerate(scores)
-                if s > 0 and (allowed is None or self.chunk_ids[i] in allowed)]
+        if allowed is None:
+            scored = enumerate(self._bm25.get_scores(q))
+        else:
+            positions = [self._position[cid] for cid in allowed if cid in self._position]
+            # Keep corpus-wide IDF and length normalization while scoring only eligible rows.
+            scored = zip(positions, self._bm25.get_batch_scores(q, positions), strict=True)
+        hits = [(i, s) for i, s in scored if s > 0]
         hits.sort(key=lambda x: (-x[1], x[0]))
         return [(self.chunk_ids[i], float(s)) for i, s in hits[:k]]
 
