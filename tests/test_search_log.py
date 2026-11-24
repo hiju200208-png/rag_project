@@ -352,3 +352,17 @@ def test_page_metrics_unchanged_without_gold_chunks(env, tmp_path):  # noqa: F81
         assert a[k] == b[k]
     assert a["chunk_scored"] == 0
     assert all("chunk_hit5" not in r for r in read(tmp_path / "a.jsonl"))
+
+
+def test_load_gold_chunks_reads_evaluator_key_too(tmp_path):
+    """평가기와 같은 키 gold_chunk_ids도 읽는다 (자체29 라벨). 둘 다 있으면 gold_chunk_ids 우선, 빈 목록은 미측정."""
+    from src.retrieval.run_search import load_gold_chunks
+
+    qfile = tmp_path / "q.json"
+    qfile.write_text(json.dumps([
+        {"query_id": "A", "gold_chunk_ids": ["X#p1#01"]},
+        {"query_id": "B", "gold_chunks": ["X#p2#01"]},
+        {"query_id": "C", "gold_chunk_ids": ["X#p3#01"], "gold_chunks": ["X#p9#01"]},
+        {"query_id": "D", "gold_chunk_ids": []},
+    ]), encoding="utf-8")
+    assert load_gold_chunks(qfile) == {"A": ["X#p1#01"], "B": ["X#p2#01"], "C": ["X#p3#01"]}
