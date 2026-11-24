@@ -14,10 +14,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from src.common.config import RETRIEVAL
+from src.common.config import GENERATION, RETRIEVAL
+from src.common.errors import RetrievalError
 from src.common.model_codes import recognition
 from src.common.schemas import Candidate, Chunk, RetrievalResult
-from src.retrieval import multi_query
+from src.retrieval import adaptive, multi_query
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
@@ -41,6 +42,9 @@ class SearchOutcome:
     query_analysis: QueryAnalysis | None = None
     # B04-A 질의 분해 계획 (하위 질의 글·모델 범위·요구사항 ID). 분해하지 않았으면 None
     decomposition: multi_query.DecompositionPlan | None = None
+    # B05 internal only; lexical signals are not verified evidence.
+    context_decision: adaptive.ContextDecision | None = None
+    recovery: adaptive.RecoveryDecision | None = None
 
 
 def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
@@ -86,6 +90,9 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     analysis = analyze(query)
     hits: Hits = []
     decomp = None
+    context_decision = None
+    recovery = None
+    adaptive_on = False
     before_rank: dict[str, int] = {}
     usage, rerank_info = LlmUsage(), None
     if query.strip() and k > 0:
@@ -100,7 +107,10 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
         lists = [_search_one(_group_query(search_query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
-        if method != "A_vector" and RETRIEVAL[base].get("query_decomposition", False):
+        # B05 is opt-in and replaces eager B04 decomposition for the request.
+        adaptive_on = (method != "A_vector" and k >= adaptive.MAX_POOL
+                       and RETRIEVAL[base].get("adaptive_retrieval", False))
+        if method != "A_vector" and not adaptive_on and RETRIEVAL[base].get("query_decomposition", False):
             decomp = multi_query.plan(analysis, filter_models)
             if decomp is not None:
                 # 하위 질의는 원래 질문 임베딩을 재사용 (추가 임베딩 호출 0). BM25·사양 절 목록만 하위 질의 글로 찾는다
@@ -109,6 +119,30 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                     decomp, groups, lists,
                     lambda text, ms: _search_one(text, base, ms, store, bm25, vector, lambda _t: embed(orig_vq)),
                     rrf_k=RETRIEVAL[base]["rrf_k"])
+        if adaptive_on:
+            # Recovery may reuse a vector already embedded by the baseline only.
+            # Never issue a new embedding call or a second reranking LLM call.
+            orig_vq = (strip_model_codes(search_query)
+                       if filter_models and RETRIEVAL[base]["vector_strip_model_codes"] else search_query)
+            if orig_vq not in qvecs or time.perf_counter() - t0 >= adaptive.MAX_PRE_RECOVERY_S:
+                recovery = adaptive.RecoveryDecision("cache_or_request_budget")
+            else:
+                def rank_ids(rank_lists: list[Hits]) -> list[str]:
+                    order = (interleave(rank_lists, adaptive.MAX_POOL) if len(rank_lists) > 1
+                             else rank_lists[0][:adaptive.MAX_POOL])
+                    return [cid for cid, _ in order]
+
+                try:
+                    lists, recovery = adaptive.recover_lists(
+                        analysis, rank_ids(lists), store.get, multi_query.plan(analysis, filter_models),
+                        groups, lists,
+                        lambda text, ms: _search_one(text, base, ms, store, bm25, vector,
+                                                     lambda _t: qvecs[orig_vq]),
+                        lambda p, gs, ls, fn: multi_query.apply(
+                            p, gs, ls, fn, rrf_k=RETRIEVAL[base]["rrf_k"]),
+                        rank=rank_ids, started=time.perf_counter())
+                except RetrievalError:
+                    recovery = adaptive.RecoveryDecision("diagnostic_lookup_failed")
         rerank_cfg = RETRIEVAL["C_rerank"]
         skip_rerank = (method == "C_rerank" and rerank_cfg.get("single_model_only", False)
                        and len(filter_models) != 1)
@@ -130,6 +164,15 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         comparison = len(filter_models) >= 2
         if step and int(step.get("window", 0)) > 0 and not comparison:
             hits = ensure_first_step(hits, store, int(step["window"]), k)
+        if adaptive_on:
+            # Choose a prefix of the FINAL relatedness ranking, including safety
+            # step handling. This never moves a candidate or changes Hit@5.
+            try:
+                context_decision = adaptive.choose_context(
+                    analysis, [cid for cid, _ in hits], store.get, int(GENERATION["max_context_chunks"]))
+            except RetrievalError:
+                context_decision = adaptive.ContextDecision(
+                    int(GENERATION["max_context_chunks"]), "diagnostic_lookup_failed", ())
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))
@@ -137,7 +180,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
     return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info, query_analysis=analysis,
-                         decomposition=decomp)
+                         decomposition=decomp, context_decision=context_decision, recovery=recovery)
 
 
 _STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")
