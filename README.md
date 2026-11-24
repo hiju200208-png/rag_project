@@ -31,17 +31,93 @@ PDF·청크·색인은 재배포하지 않습니다. 아래 URL에서 받아 이
 |---|---|---|
 | MAN-INKJET-CVT830 | `data/raw/inkjet_common_ko.pdf` | https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf |
 | MAN-LASER-CVL2508 | `data/raw/laser_mono_common_ko.pdf` | https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf |
+| QSG-INKJET-CVT830 (Day-2 추가) | `data/raw/QSG-INKJET-CVT830.pdf` | https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf |
+| QSG-LASER-CVL2480 (Day-2 추가) | `data/raw/QSG-LASER-CVL2480.pdf` | https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf |
 
-## 실행 (단계별로 채워짐)
+QSG 2종은 BROTHER10-PUBLIC-v2 공지 값(SHA-256)과 같은지 직접 확인하세요. `metadata.json`·색인 반영 전에는 `verify_sources`가 QSG를 검사하지 않습니다.
+
+```powershell
+Get-FileHash data\raw\QSG-INKJET-CVT830.pdf -Algorithm SHA256   # 9c48b9b7…91c10 (7쪽, 8,463,180 bytes)
+Get-FileHash data\raw\QSG-LASER-CVL2480.pdf -Algorithm SHA256   # 46ae3f93…ee43b (2쪽, 2,087,017 bytes)
+```
+
+## 실행 (명령 요약)
 
 ```bash
-uv run python -m src.data.verify_sources          # PDF 해시 확인 (1일차)
-uv run python -m src.data.build_index             # 파싱 → 청킹 → 색인 (2일차)
-uv run streamlit run src/app.py                   # 화면 (3일차)
+uv run python -m src.data.verify_sources          # PDF 해시 확인
+uv run python -m src.data.build_index             # 파싱 → 청킹 → 색인
 uv run uvicorn src.api:app --port 8000            # /health, /agent/invoke
-uv run python -m src.evaluation.run --config C    # 공개 10문항 평가 (4일차)
+uv run streamlit run src/app.py                   # 기본 화면
+uv run streamlit run src/ui/app_local.py          # S1~S7 로컬 검증 화면 (아래 절)
+uv run python -m src.evaluation.run --endpoint http://127.0.0.1:8000 --config B_hybrid
 uv run pytest
 ```
+
+## 내 PC에서 검증 환경 띄우기 (팀원 4명 공통)
+
+공식 운영 서버(ngrok)를 복제하지 않고, 각자 PC의 localhost에서 같은 커밋을 돌려 결과를 비교합니다. 다른 PC끼리는 같은 포트(8000·8501)를 써도 충돌하지 않습니다.
+
+**1. 준비 (처음 한 번)**
+
+```powershell
+uv sync --python 3.13
+Copy-Item .env.example .env        # 본인 OPENAI_API_KEY만 입력. 키는 커밋·공유하지 않기
+# 위 '원본 자료 준비' 표대로 PDF를 data/raw/에 넣기
+uv run python -m src.data.verify_sources        # [일치]가 문서 수만큼 나와야 함
+```
+
+**2. 청크·색인** — 저장소에 없으므로 각자 만듭니다. 순서: 파싱 → 청킹 → 색인. 색인을 처음 만들 때만 임베딩 API 비용이 듭니다.
+
+```powershell
+uv run python -m src.data.parse_pdf             # PDF → data/processed/<문서ID>/pages.jsonl (API 호출 없음)
+uv run python -m src.data.chunk                 # → data/processed/chunks.jsonl (API 호출 없음)
+uv run python -m src.data.build_index           # → index/ (BM25 + Vector, 임베딩 API 호출)
+uv run python -m src.data.build_index --check   # 검증만: [OK] 청크 수 · fingerprint
+```
+
+`--check`의 청크 수·fingerprint가 팀원과 같으면 같은 색인입니다. 다르면 PDF·커밋부터 맞춰 주세요.
+
+**3. 로컬 API** (터미널 1, 켜 둔 채로)
+
+```powershell
+uv run uvicorn src.api:app --host 127.0.0.1 --port 8000
+```
+
+**4. 계약 검사·평가** (터미널 2). 문항마다 LLM 호출 비용이 듭니다.
+
+```powershell
+uv run python -m src.ops.check_endpoint http://127.0.0.1:8000 --local
+uv run python -m src.evaluation.run --endpoint http://127.0.0.1:8000 --config B_hybrid --note <내이름>
+uv run python -m src.evaluation.run --endpoint http://127.0.0.1:8000 --config B_hybrid --note <내이름> --questions data/questions_self_spec_v1.json
+```
+
+- `--config B_hybrid`는 결과에 붙이는 **이름**이고 API의 검색 구성을 바꾸지 않습니다. A/B/C 검색 비교는 `uv run python -m src.retrieval.run_search`.
+- 생성 모델이 temperature 1이라 같은 코드도 회차마다 1~2점 달라집니다. 개선 전후 비교는 2~3회씩 돌려 평균으로 봅니다.
+- 결과는 `results/eval_runs/`에 쌓입니다. 비교할 때는 커밋 SHA와 색인 fingerprint를 같이 적어 주세요.
+
+**5. 화면** (터미널 3)
+
+```powershell
+uv run streamlit run src/ui/app_local.py
+```
+
+- 상담 화면(S1~S6): http://localhost:8501 — 로컬 API(3번)의 `/agent/invoke`로 답변을 받습니다(공식 평가와 같은 경로). 상담 요청도 `logs/agent.jsonl`에 `ui-…` request_id로 남습니다.
+- 팀 검증(S7): http://localhost:8501/s7 — 메뉴에 없습니다. 로컬 API(3번)가 켜져 있어야 날짜별 검증·평가 실행이 됩니다.
+
+**6. 테스트**
+
+```powershell
+uv run pytest -q --basetemp=.pytest_tmp    # Windows에서 임시 폴더 권한 오류(PermissionError)가 나면 --basetemp 지정
+```
+
+**막힐 때**
+
+| 증상 | 확인 |
+|---|---|
+| `verify_sources`가 [없음]·[불일치] | 파일 이름이 위 표와 같은지, 공식 URL에서 다시 받았는지 |
+| 서버가 뜨자마자 RetrievalError | `build_index --check` 결과. 색인과 청크가 안 맞으면 다시 생성 |
+| `/agent/invoke`가 500 | 터미널 1 로그, `logs/agent.jsonl`(질문 원문은 남지 않음) |
+| S7 '로컬 API' 검사 FAIL | 3번 서버가 켜져 있는지, 주소가 `http://127.0.0.1:8000`인지 |
 
 ## 폴더 구조
 

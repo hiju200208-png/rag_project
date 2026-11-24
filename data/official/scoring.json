@@ -1,0 +1,29 @@
+{
+  "source": "Brother RAG League 최종 평가 및 채점 가이드 (2026-11-24 기준, 11/24 10:31 공지 반영)",
+  "composite": {"answer": 0.7, "evidence": 0.3},
+  "rank_order": "Answer → Evidence → P95(낮을수록) → Abstention → False Answer(낮을수록), 모두 같으면 공동 순위. Composite는 참고 표시",
+  "daily": {
+    "weight": 0.08,
+    "days": 7,
+    "representative": "그날 FINALIZED 제출 중 Composite 최고 (같으면 먼저 제출한 것)",
+    "stages": {
+      "2026-11-23": "BASELINE",
+      "2026-11-24": "SCALE",
+      "2026-11-25": "STRUCTURE",
+      "2026-11-26": "REASONING",
+      "2026-11-27": "MAXIMUM",
+      "2026-11-28": "WEEKEND IMPROVEMENT",
+      "2026-11-29": "FINAL PREPARATION"
+    }
+  },
+  "final": {"date": "2026-11-30", "weight": 0.24, "window": "09:00~12:00", "submissions": 1},
+  "presentation": {"date": "2026-11-30", "max": 20},
+  "item_rules": [
+    "정답형: 공식 문서의 핵심 사실·조건·절차 충족",
+    "근거 없는 질문: 추측하지 않고 거부해야 정답",
+    "다른 모델 정보 사용: 정확도 불이익",
+    "근거 누락·잘못된 근거: 근거 점수 0",
+    "부당 거부: 오답",
+    "오류·타임아웃·응답 누락: 답변 점수 0"
+  ]
+}

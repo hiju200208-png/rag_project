@@ -1,0 +1,15 @@
+{
+  "date": "2026-11-23",
+  "label": "Day-1",
+  "dataset": "Day-1 (공지 #529 설명서 2종)",
+  "source": "운영진 공지 #529 · #621",
+  "documents": {
+    "MAN-INKJET-CVT830": {"pages": 466, "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287"},
+    "MAN-LASER-CVL2508": {"pages": 633, "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280"}
+  },
+  "usage_required": false,
+  "usage_fields": [],
+  "models": {"generation": "gpt-6-luna", "embedding": "text-embedding-3-small"},
+  "submission": "KST 09:00~22:00 직전, 팀당 최대 2회",
+  "notes": ["과거 결과 재열람·기준선 분석용", "usage 누락은 경고 (필수는 11/24 09:00부터, 공지 #621)"]
+}
