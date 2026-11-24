@@ -294,6 +294,32 @@ def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch
     assert result.status == Status.ANSWERED
 
 
+def test_negative_comparison_cannot_borrow_other_models_parallel_spec_row():
+    first = chunk("MAN-LASER-CVL2508#p626#03")
+    first.chunk_type = "table_row"
+    first.section = "부록 > 사양 › 팩스 사양"
+    first.applicable_models = ["MFC-L2805DW"]
+    first.text = "동보 전송 (MFC-L2805DW): 260 위치"
+    second = chunk("MAN-LASER-CVL2508#p626#04")
+    second.chunk_type = "table_row"
+    second.section = first.section
+    second.applicable_models = ["MFC-L2885DW"]
+    second.text = "동보 전송 (MFC-L2885DW): 250 위치"
+    models = ["MFC-L2805DW", "MFC-L2885DW"]
+
+    wrong = (
+        f"MFC-L2805DW: 동보 전송 260 위치 [{first.chunk_id}]\n"
+        f"MFC-L2885DW: 적용되지 않습니다 [{first.chunk_id}]"
+    )
+    correct = (
+        f"MFC-L2805DW: 동보 전송 260 위치 [{first.chunk_id}]\n"
+        f"MFC-L2885DW: 동보 전송 250 위치 [{second.chunk_id}]"
+    )
+
+    assert not module._claims_are_grounded(wrong, models, [first, second])
+    assert module._claims_are_grounded(correct, models, [first, second])
+
+
 @pytest.mark.parametrize(
     "negative",
     ["이 단계는 해당하지 않습니다", "이 단계는 해당되지 않습니다", "이 단계는 적용되지 않습니다"],
