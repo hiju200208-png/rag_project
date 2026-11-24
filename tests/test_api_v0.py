@@ -145,3 +145,34 @@ def test_llm_generation_error_still_http_500(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         api.invoke(SimpleRequest("질문"))
     assert exc.value.status_code == 500
+
+
+def test_generation_incomplete_becomes_abstention_not_http_error(monkeypatch):
+    """재생성까지 빈 답이면 장애가 아니라 보류: 200, abstained=true, 사용한 토큰은 그대로 보고."""
+    from src.generation import answer as answer_module
+
+    failed = answered().model_copy(update={
+        "status": Status.GENERATION_ERROR,
+        "answer": "답변 생성 단계에서 답변 본문을 만들지 못했습니다.",
+        "failed_stage": "generation",
+        "error": answer_module.GENERATION_INCOMPLETE_PREFIX + "간결 지시로 재생성한 답변도 비어 있습니다",
+    })
+    monkeypatch.setattr(answer_module, "answer", lambda question: failed)
+    response = api.invoke(SimpleRequest("질문"))
+    assert response.abstained is True
+    assert response.evidence == []
+    assert "근거를 확인할 수 없습니다" in response.answer
+    assert response.usage.total_tokens == 27
+
+
+@pytest.mark.parametrize("question", ["", "   "])
+def test_blank_question_returns_abstention_without_search(monkeypatch, question):
+    from src.generation import answer as answer_module
+    from src.retrieval import base
+
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: (_ for _ in ()).throw(AssertionError("검색 호출")))
+    monkeypatch.setattr(answer_module, "_call_llm", lambda *a, **k: (_ for _ in ()).throw(AssertionError("LLM")))
+    response = api.invoke(SimpleRequest(question))
+    assert response.abstained is True
+    assert response.evidence == []
+    assert response.usage.total_tokens == 0

@@ -87,13 +87,14 @@ def to_runner(r: AgentResult) -> InvokeResponse:
 @app.post("/agent/invoke")
 def invoke(req: InvokeRequest) -> InvokeResponse:
     # 평가 모드: 되묻지 않는다. 모델은 질문 문장에서만 찾는다.
-    from src.generation.answer import answer, is_grounding_failure
+    from src.generation.answer import answer, is_abstainable_failure, is_grounding_failure
 
     started = time.perf_counter()
     result = answer(req.question)
     grounding_failure = is_grounding_failure(result)
-    if grounding_failure:
-        # 근거로 입증하지 못한 답은 장애(500)가 아니라 보류다. 사용한 토큰은 그대로 보고한다.
+    if is_abstainable_failure(result):
+        # 근거로 입증하지 못한 답·재생성까지 빈 답은 장애(500)가 아니라 보류다. 사용한 토큰은 그대로 보고한다.
+        # RateLimit·연결 실패 같은 다른 LLM 장애는 아래에서 그대로 500 (Runner 재시도 대상).
         result = result.model_copy(update={
             "status": Status.INSUFFICIENT_EVIDENCE,
             "answer": "제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
