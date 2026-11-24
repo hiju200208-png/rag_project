@@ -75,3 +75,63 @@ def test_each_procedure_gets_its_own_step_one_once():
     hits = [("D#p323#01", 0.9), ("D#p337#02", 0.8), ("D#p324#01", 0.7)]
     out = ids(ensure_first_step(hits, STORE, 5, 10))
     assert out == ["p321#01", "p323#01", "p337#01", "p337#02", "p324#01"]
+
+
+# --- C_rerank 뒤에도 1단계 보장 (가짜 임베딩·가짜 LLM, API 비용 0) ---
+def _env(tmp_path, chunks):
+    from src.retrieval.bm25 import BM25Index
+    from src.retrieval.embedding import EmbeddingCache
+    from src.retrieval.vector import VectorIndex
+    from tests.test_vector_index import FakeEmbed
+
+    store = ChunkStore(chunks)
+    vec, _ = VectorIndex.build(store.all(), path=tmp_path / "chroma", embed_fn=FakeEmbed(),
+                               cache=EmbeddingCache(tmp_path / "c.npz"))
+    return {"store": store, "bm25": BM25Index.build(store.all()), "vector": vec}
+
+
+JAM = "문제 해결 > 용지 걸림 › DCP-T830DW"
+C_CHUNKS = [
+    _c("01", 321, "1. 전기 콘센트에서 제품의 플러그를 뽑습니다. 2. 용지함을 꺼냅니다.", section=JAM,
+       models=("DCP-T830DW", "MFC-T930DW")),
+    _c("01", 323, "7. 걸린 용지를 꺼냅니다. 8. 프린트 헤드를 이동합니다. 용지 걸림", section=JAM,
+       models=("DCP-T830DW", "MFC-T930DW")),
+    *[_c("01", p, f"용지 걸림 관련 안내 {p}", ctype="text", section="문제 해결 > 용지 걸림",
+         models=("DCP-T830DW", "MFC-T930DW")) for p in (330, 331, 332, 333, 334)],
+]
+FAV = {"D#p323#01": 10, "D#p330#01": 9, "D#p331#01": 8, "D#p332#01": 7, "D#p333#01": 6, "D#p334#01": 5,
+       "D#p321#01": 0}  # LLM이 중간 단계를 1위, 1단계를 꼴찌(6위 밖)로
+
+
+def _ids(out):
+    return [c.chunk_id.split("#", 1)[1] for c in out.result.candidates]
+
+
+def test_c_rerank_still_gets_step_one_when_llm_prefers_later_step(tmp_path):
+    from src.retrieval.base import search_with
+    from tests.test_rerank import FakeLlm
+
+    env = _env(tmp_path, C_CHUNKS)
+    llm = FakeLlm(FAV)
+    out = search_with("DCP-T830DW 용지 걸림", method="C_rerank", k=20, models=None, llm_fn=llm, **env)
+    assert out.rerank["fallback"] is None and llm.calls == 1
+    assert _ids(out)[:3] == ["p321#01", "p323#01", "p330#01"]  # 재정렬 순서에서 1단계를 중간 단계 바로 앞에 끼움
+    assert len(_ids(out)) == len(C_CHUNKS)
+    assert out.llm_usage.total_tokens == 540  # 재정렬 토큰은 그대로 집계
+
+
+def test_c_rerank_fallback_and_comparison_keep_b_behavior(tmp_path):
+    from src.retrieval.base import search_with
+    from src.retrieval.rerank import RerankFailed
+    from tests.test_rerank import FakeLlm
+
+    env = _env(tmp_path, C_CHUNKS)
+    q = "DCP-T830DW 용지 걸림"
+    b = search_with(q, method="B_hybrid", k=20, models=None, **env)
+    c = search_with(q, method="C_rerank", k=20, models=None, llm_fn=FakeLlm(fail=RerankFailed("timeout")), **env)
+    assert c.rerank["fallback"] == "timeout" and _ids(c) == _ids(b)
+    # 비교 질문은 1단계를 끼우지 않는다 (LLM 순서 그대로)
+    cmp_q = "DCP-T830DW와 MFC-T930DW 용지 걸림 차이"
+    out = search_with(cmp_q, method="C_rerank", k=20, models=None,
+                      llm_fn=FakeLlm(FAV), **env)
+    assert _ids(out)[0] == "p323#01" and _ids(out).index("p321#01") >= 5

@@ -111,7 +111,6 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
 
 
 _STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")
-_FIRST_STEP_CACHE: dict[int, dict[str, str]] = {}
 
 
 def _step_span(text: str) -> tuple[int, int] | None:
@@ -138,8 +137,9 @@ def _first_step_map(store: ChunkStore) -> dict[str, str]:
     - 번호가 줄어들거나 같으면(1이 아닌데) 어느 절차인지 모호 → 다음 1단계가 나올 때까지 매핑하지 않는다(삽입 안 함)
     - 1단계보다 앞에 있는 청크도 매핑하지 않는다
     """
-    key = id(store)
-    if key not in _FIRST_STEP_CACHE:
+    # store 객체에 붙여 둔다. id(store)를 키로 쓰면 store가 사라진 뒤 같은 주소의 새 store가 옛 매핑을 받을 수 있다
+    cached = getattr(store, "_first_step_map", None)
+    if cached is None:
         groups: dict[tuple, list] = {}
         for c in store.all():
             if c.chunk_type == "procedure":
@@ -162,8 +162,9 @@ def _first_step_map(store: ChunkStore) -> dict[str, str]:
                     last = span[1]
                 else:
                     start = None  # 번호 역행: 다른 절차일 수 있어 끊는다
-        _FIRST_STEP_CACHE[key] = out
-    return _FIRST_STEP_CACHE[key]
+        store._first_step_map = out
+        cached = out
+    return cached
 
 
 def ensure_first_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hits:
