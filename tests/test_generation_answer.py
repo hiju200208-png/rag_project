@@ -1178,6 +1178,91 @@ def test_c_rerank_usage_is_added_to_generation_usage(monkeypatch):
     assert result.metrics.output_tokens == 11
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected_status"),
+    [
+        (GenerationError("generation failed"), Status.GENERATION_ERROR),
+        (TimeoutError("generation timed out"), Status.TIMEOUT),
+    ],
+)
+def test_c_rerank_usage_is_preserved_when_initial_generation_fails(
+    monkeypatch, failure, expected_status
+):
+    from src.retrieval import base
+    from src.retrieval.rerank import LlmUsage
+
+    c = chunk()
+    outcome = base.SearchOutcome(
+        result=retrieval([c.chunk_id]),
+        llm_usage=LlmUsage(input_tokens=500, output_tokens=40, calls=1),
+    )
+    monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
+    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: (_ for _ in ()).throw(failure))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?", config="C_rerank")
+
+    assert result.status == expected_status
+    assert result.metrics.input_tokens == 500
+    assert result.metrics.output_tokens == 40
+
+
+def test_c_rerank_usage_is_preserved_when_context_loading_fails(monkeypatch):
+    from src.retrieval import base
+    from src.retrieval.rerank import LlmUsage
+
+    c = chunk()
+    outcome = base.SearchOutcome(
+        result=retrieval([c.chunk_id]),
+        llm_usage=LlmUsage(input_tokens=500, output_tokens=40, calls=1),
+    )
+    monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
+    monkeypatch.setattr(
+        base,
+        "get_chunks",
+        lambda got: (_ for _ in ()).throw(RetrievalError("context failed")),
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: pytest.fail("LLM must not run"))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?", config="C_rerank")
+
+    assert result.status == Status.RETRIEVAL_ERROR
+    assert result.metrics.input_tokens == 500
+    assert result.metrics.output_tokens == 40
+
+
+def test_c_rerank_and_empty_answer_usage_survive_retry_failure(monkeypatch):
+    from src.retrieval import base
+    from src.retrieval.rerank import LlmUsage
+
+    c = chunk()
+    outcome = base.SearchOutcome(
+        result=retrieval([c.chunk_id]),
+        llm_usage=LlmUsage(input_tokens=500, output_tokens=40, calls=1),
+    )
+    monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
+    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    calls = 0
+
+    def call(prompt):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise module.IncompleteGenerationError(
+                "empty", finish_reason="length", input_tokens=30, output_tokens=2000
+            )
+        raise GenerationError("retry failed")
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW LCD 크기는?", config="C_rerank")
+
+    assert result.status == Status.GENERATION_ERROR
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 530
+    assert result.metrics.output_tokens == 2040
+
+
 def test_out_of_scope_skips_retrieval(monkeypatch):
     from src.retrieval import base
 

@@ -649,6 +649,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     empty_output_tokens = 0
     retry_count = 0
 
+    def failure_metrics() -> Metrics:
+        """실패 전에 SDK가 확인해 준 토큰만 보존한다 (추정값은 넣지 않는다)."""
+        return Metrics(
+            latency_ms=round((time.perf_counter() - started) * 1000, 1),
+            retry_count=retry_count,
+            input_tokens=rerank_input_tokens + empty_input_tokens,
+            output_tokens=rerank_output_tokens + empty_output_tokens,
+            cache="off",
+        )
+
     def incomplete_result(exc: IncompleteGenerationError, reason: str) -> AgentResult:
         return AgentResult(
             status=Status.GENERATION_ERROR,
@@ -657,13 +667,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             retrieved_chunk_ids=ids[:20],
             failed_stage="generation",
             error=f"{GENERATION_INCOMPLETE_PREFIX}{reason} (finish_reason={exc.finish_reason})",
-            metrics=Metrics(
-                latency_ms=round((time.perf_counter() - started) * 1000, 1),
-                retry_count=retry_count,
-                input_tokens=rerank_input_tokens + empty_input_tokens,
-                output_tokens=rerank_output_tokens + empty_output_tokens,
-                cache="off",
-            ),
+            metrics=failure_metrics(),
         )
 
     try:
@@ -695,7 +699,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             answer="검색 근거를 불러오는 중 오류가 발생했습니다.",
             failed_stage="retrieval",
             error=str(exc),
-            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+            metrics=failure_metrics(),
         )
     except TimeoutError as exc:
         return AgentResult(
@@ -705,7 +709,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             answer="답변 생성 시간이 제한을 초과했습니다.",
             failed_stage="timeout",
             error=str(exc),
-            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+            metrics=failure_metrics(),
         )
     except GenerationError as exc:
         return AgentResult(
@@ -715,7 +719,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             answer="답변 생성 단계에서 오류가 발생했습니다.",
             failed_stage="generation",
             error=str(exc),
-            metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
+            metrics=failure_metrics(),
         )
 
     input_tokens = rerank_input_tokens + empty_input_tokens + reply.input_tokens
