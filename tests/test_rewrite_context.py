@@ -41,6 +41,16 @@ def test_negated_direct_does_not_expand_excluded_method():
     assert "Wi-Fi Direct" not in terms
 
 
+@pytest.mark.parametrize("question, direct_expected", [
+    ("무선 LAN이 아니라 Wi-Fi Direct로 연결", True),
+    ("와이파이 없이 USB로 연결", False),
+])
+def test_negated_wlan_does_not_expand_excluded_method(question, direct_expected):
+    terms = rewrite.expansion_terms(question)
+    assert "무선 LAN Wi-Fi" not in terms
+    assert ("Wi-Fi Direct" in terms) is direct_expected
+
+
 @pytest.mark.parametrize("question", ["스캔 속도가 느려요", "복사 속도", "팩스 전송 속도", "인터넷 연결 속도"])
 def test_speed_expansion_does_not_introduce_print(question):
     terms = rewrite.expansion_terms(question)

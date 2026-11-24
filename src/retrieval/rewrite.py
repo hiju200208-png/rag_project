@@ -13,11 +13,11 @@ from src.retrieval.tokenizer import tokenize
 
 _SPEED = "속도 분당 인쇄 속도"
 _WLAN = "무선 LAN Wi-Fi"
+_WLAN_PATTERN = r"와이파이|wi-?fi|무선\s*(?:랜|lan)"
 _DIRECT = re.compile(r"(?:wi-?fi|와이파이)\s*[- ]?\s*(?:direct|다이렉트)", re.IGNORECASE)
-_EXCLUDED_DIRECT = re.compile(
-    _DIRECT.pattern + r"\s*(?:(?:가|이|는|을|를)\s*)?(?:아니라|말고|없이|대신|제외)",
-    re.IGNORECASE,
-)
+_EXCLUSION_SUFFIX = r"\s*(?:(?:가|이|는|을|를)\s*)?(?:아니라|말고|없이|대신|제외)"
+_EXCLUDED_DIRECT = re.compile(_DIRECT.pattern + _EXCLUSION_SUFFIX, re.IGNORECASE)
+_EXCLUDED_WLAN = re.compile(rf"(?:{_WLAN_PATTERN}){_EXCLUSION_SUFFIX}", re.IGNORECASE)
 _PRINT = re.compile(r"인쇄|프린트|출력|\bprint(?:ing)?\b", re.IGNORECASE)
 _OTHER_SPEED = re.compile(r"스캔|복사|팩스|인터넷|네트워크|통신|연결|전송|\b(?:scan|copy|fax)\b", re.IGNORECASE)
 
@@ -33,7 +33,7 @@ _BASE_SYNONYMS: tuple[tuple[str, str], ...] = (
     (r"시끄|소리|조용", "소음 저소음"),
     (r"전기|전력|전기세", "소비 전력"),
     (r"랜선|이더넷|유선\s*(?:랜|lan)", "유선 LAN 이더넷"),
-    (r"와이파이|wi-?fi|무선\s*(?:랜|lan)", _WLAN),
+    (_WLAN_PATTERN, _WLAN),
     (r"사이즈|치수|부피|본체\s*크기|크기\s*비교|가로.*세로|세로.*높이", "크기 치수 개요 mm"),
     (r"잉크\s*(?:가\s*)?(?:없|떨어|부족)", "잉크 부족 잉크 보충"),
     (r"토너\s*(?:가\s*)?(?:없|떨어|부족)", "토너 부족 토너 카트리지 교체"),
@@ -50,10 +50,10 @@ def expansion_terms(query: str) -> list[str]:
     for pattern, terms in _COMPILED:
         if not pattern.search(query):
             continue
-        if terms == _WLAN and _DIRECT.search(query):
-            # Direct is a different connection method. Retain general WLAN only
-            # if independently mentioned, including a comparison of both.
-            if pattern.search(_DIRECT.sub(" ", query)):
+        if terms == _WLAN:
+            # Handle each mode independently so a comparison retains both,
+            # while an explicitly excluded mention adds no lexical hint.
+            if pattern.search(_EXCLUDED_WLAN.sub(" ", _DIRECT.sub(" ", query))):
                 out.append(terms)
             if _DIRECT.search(_EXCLUDED_DIRECT.sub(" ", query)):
                 out.append("Wi-Fi Direct")
