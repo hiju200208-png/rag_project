@@ -19,8 +19,8 @@ from src.ui import page_consult, page_workspace
 
 st.set_page_config(page_title=T.APP_TITLE, layout="wide")
 # 기획안: 시연 패널(S7)은 일반 사용자 화면에 노출하지 않는다 → 메뉴를 숨기고 /s7 주소로만 연다
-nav = st.navigation([
-    st.Page(page_consult.render, title="기술지원 상담", url_path="consult", default=True),
-    st.Page(page_workspace.render, title="S7 팀 검증", url_path="s7"),
-], position="hidden")
+consult = st.Page(page_consult.render, title="기술지원 상담", url_path="consult", default=True)
+# S7 → 상담 링크는 앱 안 이동(page_link)이어야 세션(로컬 API 주소 등)이 이어진다. 주소창 이동은 새 세션
+page_workspace.CONSULT_PAGE = consult
+nav = st.navigation([consult, st.Page(page_workspace.render, title="S7 팀 검증", url_path="s7")], position="hidden")
 nav.run()

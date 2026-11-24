@@ -1,8 +1,7 @@
 """상담 화면(S1~S6)의 판단 로직. Streamlit에 의존하지 않아 테스트할 수 있다.
 
-화면은 src.generation.answer.answer()를 그대로 부른다 (팀 규칙: 화면과 /agent/invoke는 같은 answer()).
-answer()는 아직 conditions 인자를 쓰지 않으므로, 사용자가 답한 조건은 질문 문장 끝에 붙여 넘긴다.
-공식 /agent/invoke 계약은 바꾸지 않는다.
+화면은 로컬 /agent/invoke를 부른다 (평가와 같은 경로). 계약에 conditions 인자가 없으므로
+사용자가 답한 조건은 질문 문장 끝에 붙여 넘긴다. 공식 /agent/invoke 계약은 바꾸지 않는다.
 """
 from __future__ import annotations
 
@@ -33,6 +32,18 @@ def model_groups(meta: dict | None = None) -> list[tuple[str, list[str]]]:
                 seen.add(code)
                 groups.setdefault(key, []).append(code)
     return [(titles[k], v) for k, v in groups.items()]
+
+
+def scope_text(meta: dict | None = None) -> tuple[str, str]:
+    """(S1 하단 안내, 근거 부족 안내) — 색인 문서 목록(metadata)에서 만든다. 문서가 늘어도 화면 문구를 고치지 않게."""
+    docs = (meta or metadata())["documents"]
+    mans = [d["title"] for d in docs if d.get("kind", "manual") != "qsg"]
+    qsgs = [d["title"] for d in docs if d.get("kind") == "qsg"]
+    n_models = len({c for d in docs for c in d["target_models"]})
+    kinds = [f"사용자 설명서 {len(mans)}종"] + ([f"빠른 설정 가이드 {len(qsgs)}종"] if qsgs else [])
+    s1 = f"지원 모델 {n_models}종의 한국어 공식 {'과 '.join(kinds)}을 기준으로 답해요."
+    info = f"확인한 자료 범위: {', '.join(mans + qsgs)} (지원 모델 {n_models}종)"
+    return s1, info
 
 
 def search_models(query: str) -> list[tuple[str, list[str]]]:

@@ -117,7 +117,7 @@ def _render_start() -> None:
         st.html('<span class="ts-label">예시</span>', width="content")
         for label, q in T.S1_EXAMPLES.items():
             st.button(label, on_click=_fill, args=(q,))
-    st.html(f'<div class="ts-foot">{Y.e(T.S1_SCOPE)}</div>')
+    st.html(f'<div class="ts-foot">{Y.e(C.scope_text()[0])}</div>')
     if model_clicked:
         _model_dialog()
     if submitted:
@@ -231,17 +231,19 @@ def _lookup_chunk(chunk_id: str):
         return None
 
 
-def _pipeline(question: str, pass_model: str | None, models: list[str], progress: dict, request_id: str):
+def _pipeline(question: str, pass_model: str | None, models: list[str], progress: dict, request_id: str,
+              endpoint: str):
     """로컬 /agent/invoke 한 번 호출 (공식 평가와 같은 경로, 서버 로그 logs/agent.jsonl에 request_id로 남음).
 
     예전에는 화면이 retrieve()를 먼저 부르고 answer()가 다시 검색해 질문 임베딩·검색이 두 번 돌았다.
+    작업 스레드에서 돌므로 session_state를 읽지 않는다 (스크립트 문맥이 없어 기본값만 보임) → endpoint를 인자로 받는다.
     """
     import requests
 
     progress["step"] = 1
     q = C.api_question(question, pass_model)
     try:
-        resp = requests.post(f"{_endpoint()}/agent/invoke", json={"question": q, "request_id": request_id},
+        resp = requests.post(f"{endpoint}/agent/invoke", json={"question": q, "request_id": request_id},
                              timeout=TIMEOUT_SECONDS)
         try:
             body = resp.json()
@@ -255,7 +257,8 @@ def _pipeline(question: str, pass_model: str | None, models: list[str], progress
 
 
 def _endpoint() -> str:
-    return S.get("ws_endpoint") or "http://127.0.0.1:8000"
+    # S7 입력칸(위젯 키)은 페이지를 옮기면 지워지므로 위젯이 아닌 키에 보관한 값을 읽는다
+    return S.get("api_endpoint") or "http://127.0.0.1:8000"
 
 
 def _run_answer() -> None:
@@ -277,7 +280,7 @@ def _run_answer() -> None:
     import uuid
 
     S.request_id = f"ui-{uuid.uuid4().hex[:12]}"
-    fut = _POOL.submit(_pipeline, q, d.pass_model, d.applied, progress, S.request_id)
+    fut = _POOL.submit(_pipeline, q, d.pass_model, d.applied, progress, S.request_id, _endpoint())
     started = time.perf_counter()
     shown = -1
     while not fut.done():
@@ -330,7 +333,7 @@ def _render_result() -> None:
     if status in ("out_of_scope", "insufficient_evidence"):
         with st.container(key="card_5"):
             msg = r.answer if status == "out_of_scope" and r.answer else title
-            extra = T.SCOPE_INFO if status == "insufficient_evidence" else ""
+            extra = C.scope_text()[1] if status == "insufficient_evidence" else ""
             st.html(f'<div class="ts-notice warn">{Y.e(msg)}'
                     + (f"<small>{Y.e(extra)}</small>" if extra else "") + "</div>")
             with st.expander("지원 모델 10종 보기"):

@@ -142,3 +142,16 @@ def test_answer_type_and_partial():
     assert C.partial_models(["A", "B"], ["A"]) == (["A"], ["B"])
     assert C.partial_models(["A", "B"], ["A", "B"]) is None
     assert C.pdf_link("https://x/PDF.pdf", 321) == "https://x/PDF.pdf#page=321"
+
+
+def test_scope_text_counts_documents_by_kind():
+    meta = {"documents": [
+        {"title": "잉크젯 설명서", "target_models": ["A", "B"]},
+        {"title": "레이저 설명서", "target_models": ["C"]},
+        {"title": "잉크젯 가이드", "kind": "qsg", "target_models": ["A"]},
+    ]}
+    s1, info = C.scope_text(meta)
+    assert s1 == "지원 모델 3종의 한국어 공식 사용자 설명서 2종과 빠른 설정 가이드 1종을 기준으로 답해요."
+    assert info == "확인한 자료 범위: 잉크젯 설명서, 레이저 설명서, 잉크젯 가이드 (지원 모델 3종)"
+    s1, _ = C.scope_text({"documents": meta["documents"][:2]})
+    assert s1 == "지원 모델 3종의 한국어 공식 사용자 설명서 2종을 기준으로 답해요."

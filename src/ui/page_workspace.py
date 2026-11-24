@@ -42,6 +42,9 @@ def _key_configured() -> bool:
 
 
 # ------------------------------------------------------------------ 상단: 날짜·담당자
+CONSULT_PAGE = None  # app_local이 넣는다 (st.Page)
+
+
 def _header() -> tuple[W.DateProfile, str, str]:
     # 상담 화면과 같은 상단 바 (오른쪽은 '팀 내부' 표시 + 상담 화면으로)
     with st.container(key="topbar", horizontal=True, vertical_alignment="center"):
@@ -50,7 +53,10 @@ def _header() -> tuple[W.DateProfile, str, str]:
                 width="content")
         st.space("stretch")
         with st.container(key="s7link", width="content"):
-            st.markdown("[← 상담 화면](/consult)")
+            if CONSULT_PAGE is not None:
+                st.page_link(CONSULT_PAGE, label="← 상담 화면")
+            else:
+                st.markdown("[← 상담 화면](/consult)")
     st.html('<div class="ts-eyebrow">YG920 · TEAM QUALITY WORKSPACE</div>'
             '<div class="ts-h2">RAG 테스트 및 업무 연결</div>'
             '<div class="ts-hint">메뉴에 없고 /s7 주소로만 열려요. 여기 점수는 <b>자체 추정치이며 공식 점수가 아님</b>.</div>')
@@ -61,7 +67,8 @@ def _header() -> tuple[W.DateProfile, str, str]:
         date = a.selectbox("검증 날짜", dates, index=dates.index(today) if today in dates else 1,
                            format_func=lambda d: f"{W.profile_for(d).label} · {d[5:].replace('-', '/')}")
         person = b.radio("기준 담당자", list(W.PEOPLE), horizontal=True, key="ws_person")
-        endpoint = c.text_input("로컬 API", value=S.get("ws_endpoint", "http://127.0.0.1:8000"), key="ws_endpoint")
+        endpoint = c.text_input("로컬 API", value=S.get("api_endpoint", "http://127.0.0.1:8000"), key="ws_endpoint")
+        S["api_endpoint"] = endpoint  # 상담 화면(/)도 같은 주소를 쓰게 (위젯 키는 페이지 이동 시 지워짐)
         p = W.profile_for(date)
         docs = len(p.required_docs) + len(p.unknown_docs)
         warn = "" if p.confirmed else ' · <span class="warn">공지 미확인</span>'
