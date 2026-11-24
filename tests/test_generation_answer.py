@@ -503,6 +503,37 @@ def test_negative_prefix_applies_to_all_models_in_a_list(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+def test_negative_list_rejects_model_that_positive_chunk_applies_to(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "유선 LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "적용되지 않는 모델: DCP-L2605DW, "
+        f"MFC-L2805DW [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-L2605DW와 MFC-L2805DW 중 유선 LAN 지원 모델은?"
+    )
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_negative_claim_for_applicable_model_requires_explicit_negative_source(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["HL-L2464DW"]
+    c.text = "유선 LAN (HL-L2464DW): 지원하지 않음"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = f"HL-L2464DW는 유선 LAN을 지원하지 않습니다. [{c.chunk_id}]"
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW는 유선 LAN을 지원하나요?")
+
+    assert result.status == Status.ANSWERED
+
+
 def test_negative_prefix_applies_to_three_models_in_a_list(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p627#15")
     c.applicable_models = ["MFC-L2805DW"]
