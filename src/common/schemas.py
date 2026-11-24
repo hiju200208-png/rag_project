@@ -179,6 +179,7 @@ class Usage(BaseModel):
 
     model: Literal["gpt-6-luna"] = "gpt-6-luna"
     embedding_model: Literal["text-embedding-3-small"] = "text-embedding-3-small"
+    cache_hit: bool = False
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     total_tokens: int = Field(ge=0)
