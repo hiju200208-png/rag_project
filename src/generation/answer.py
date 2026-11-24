@@ -56,6 +56,10 @@ QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|
 MULTI_VALUE_REQUEST_RE = re.compile(
     rf"(?:{VALUE_LABEL_PATTERN})\s*(?:와|과|및)\s*.{{0,40}}(?:{VALUE_LABEL_PATTERN})|각각"
 )
+EXPLICIT_COMPOUND_REQUEST_RE = re.compile(
+    r"각각|그리고|(?:해야|놓아야|보여야|되어야)\s*하고.{0,100}(?:얼마|어느|무엇|몇|범위)",
+    re.IGNORECASE,
+)
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
@@ -82,6 +86,16 @@ GROUNDING_RETRY_INSTRUCTION = """
 제공된 근거만 사용하여 답변 전체를 처음부터 한 번 다시 작성하라.
 각 주장 바로 뒤에 정확한 [chunk_id]를 붙이고, 근거가 충분하지 않으면 다른 설명 없이
 INSUFFICIENT_EVIDENCE만 출력하라.
+""".strip()
+INSUFFICIENT_RETRY_INSTRUCTION = """
+
+<보류 재검토 지시>
+직전 답변은 INSUFFICIENT_EVIDENCE였지만, 제공된 근거에 질문한 모델별 또는 항목별 정보가
+서로 다른 청크로 나뉘어 있을 수 있다. 각 근거의 적용 모델과 본문을 다시 확인하라.
+여러 모델이면 모델마다 한 줄, 여러 항목이면 항목마다 한 줄로 답하고 각 줄 바로 뒤에
+정확한 [chunk_id]를 붙여라. 그래도 질문한 결론을 근거만으로 완성할 수 없으면 다른 설명 없이
+INSUFFICIENT_EVIDENCE만 출력하라.
+</보류 재검토 지시>
 """.strip()
 LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
@@ -182,6 +196,17 @@ def _context(chunks) -> str:
     return "\n\n".join(blocks)
 
 
+def _should_retry_insufficient(question: str, requested_models: list[str], chunks) -> bool:
+    """모델별 근거가 모두 있거나 명시적 복합 질문일 때만 즉시 보류를 한 번 재검토한다."""
+    if len(requested_models) >= 2:
+        return all(any(model in chunk.applicable_models for chunk in chunks) for model in requested_models)
+    return bool(
+        requested_models
+        and EXPLICIT_COMPOUND_REQUEST_RE.search(question)
+        and any(requested_models[0] in chunk.applicable_models for chunk in chunks)
+    )
+
+
 def _citation(chunk, number: int) -> Citation:
     return Citation(
         id=f"c{number}",
@@ -219,6 +244,12 @@ def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> b
     return False
 
 
+def _has_negative_support_marker(text: str) -> bool:
+    """기능 미지원 결론만 찾고, '스캔 불가능 영역' 같은 공식 항목명은 제외한다."""
+    normalized = re.sub(r"불가능\s*영역", "", text)
+    return any(marker in normalized for marker in NEGATIVE_SUPPORT_MARKERS)
+
+
 def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
@@ -244,11 +275,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 continue
             mentioned.add(model)
             model_claim = _model_claim_segment(plain_claim, model, requested_models)
-            positive_support_claim = (
-                any(marker in model_claim for marker in POSITIVE_SUPPORT_MARKERS)
-                and not any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
-            )
-            negative = any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            negative = _has_negative_support_marker(model_claim)
             model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
             # applicable_models는 이 청크가 모델에 적용된다는 뜻이지, 답변의 부정 결론까지
             # 자동으로 뒷받침한다는 뜻은 아니다. 긍정 사양 행을 인용해 "미지원"이라고
@@ -258,7 +285,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 for chunk in model_chunks
             ):
                 return False
-            if positive_support_claim and _is_network_support_claim(model_claim) and not any(
+            if not negative and _is_network_support_claim(model_claim) and not any(
                 _directly_supports_network_model(chunk.text, model, model_claim)
                 for chunk in model_chunks
             ):
@@ -405,13 +432,14 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
 
 def _is_network_support_claim(claim: str) -> bool:
     compact = re.sub(r"\s+", "", claim).lower()
-    return "유선lan" in compact or "무선lan" in compact
+    return any(marker in compact for marker in ("유선lan", "무선lan", "유선ethernet", "유선이더넷"))
 
 
 def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     """Require a positive model-specific wired/wireless LAN specification."""
     claim_compact = re.sub(r"\s+", "", claim).lower()
-    kind = "wired" if "유선lan" in claim_compact else "wireless"
+    wired_claim = any(marker in claim_compact for marker in ("유선lan", "유선ethernet", "유선이더넷"))
+    kind = "wired" if wired_claim else "wireless"
     label = "유선" if kind == "wired" else "무선"
     indicators = ("10base", "100base", "ethernet", "이더넷") if kind == "wired" else ("802.11", "wi-fi", "wifi")
     rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text)]
@@ -754,6 +782,39 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
+    if reply.text.strip() == INSUFFICIENT_MARKER and _should_retry_insufficient(
+        question, requested_models, chunks
+    ):
+        retry_count += 1
+        try:
+            reconsidered = _call_llm(f"{prompt}\n\n{INSUFFICIENT_RETRY_INSTRUCTION}")
+        except IncompleteGenerationError as exc:
+            input_tokens += exc.input_tokens
+            output_tokens += exc.output_tokens
+            return insufficient_result()
+        except TimeoutError as exc:
+            return AgentResult(
+                status=Status.TIMEOUT,
+                requested_models=requested_models,
+                retrieved_chunk_ids=ids[:20],
+                answer="답변 재검토 시간이 제한을 초과했습니다.",
+                failed_stage="timeout",
+                error=str(exc),
+                metrics=current_metrics(),
+            )
+        except GenerationError as exc:
+            return AgentResult(
+                status=Status.GENERATION_ERROR,
+                requested_models=requested_models,
+                retrieved_chunk_ids=ids[:20],
+                answer="답변 재검토 단계에서 오류가 발생했습니다.",
+                failed_stage="generation",
+                error=str(exc),
+                metrics=current_metrics(),
+            )
+        input_tokens += reconsidered.input_tokens
+        output_tokens += reconsidered.output_tokens
+        reply = reconsidered
     if reply.text.strip() == INSUFFICIENT_MARKER:
         return insufficient_result()
     cleaned_reply, grounding_models = _without_missing_value_lines(

@@ -1164,6 +1164,152 @@ def test_natural_language_insufficient_message_is_not_the_output_contract(monkey
     assert result.citations == []
 
 
+def test_comparison_with_model_specific_chunks_reconsiders_initial_abstention(monkeypatch):
+    dcp = chunk("MAN-INKJET-CVT830#p55#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    dcp.text = "DCP-T530DW: 메뉴 > 일반 설정 > 용지 확인"
+    mfc = chunk("MAN-INKJET-CVT830#p432#01")
+    mfc.applicable_models = ["MFC-T930DW"]
+    mfc.text = "MFC-T930DW: 설정 > 일반 설정 > 용지함 설정 > 용지 확인"
+    patch_retrieval(monkeypatch, [dcp.chunk_id, mfc.chunk_id], [dcp, mfc])
+    corrected = (
+        f"DCP-T530DW: 메뉴 > 일반 설정 > 용지 확인 [{dcp.chunk_id}]\n"
+        f"MFC-T930DW: 설정 > 일반 설정 > 용지함 설정 > 용지 확인 [{mfc.chunk_id}]"
+    )
+    replies = iter([
+        module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3),
+        module.LlmReply(corrected, 30, 12),
+    ])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: next(replies))
+
+    result = module.answer(
+        "DCP-T530DW와 MFC-T930DW에서 용지 확인 설정은 각각 어느 메뉴에 있습니까?"
+    )
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 50
+    assert len(result.citations) == 2
+
+
+def test_comparison_reconsideration_can_still_abstain(monkeypatch):
+    dcp = chunk("MAN-INKJET-CVT830#p55#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    mfc = chunk("MAN-INKJET-CVT830#p432#01")
+    mfc.applicable_models = ["MFC-T930DW"]
+    patch_retrieval(monkeypatch, [dcp.chunk_id, mfc.chunk_id], [dcp, mfc])
+    replies = iter([
+        module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3),
+        module.LlmReply(module.INSUFFICIENT_MARKER, 30, 3),
+    ])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: next(replies))
+
+    result = module.answer("DCP-T530DW와 MFC-T930DW의 공개되지 않은 제조 원가는 각각 얼마입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.metrics.retry_count == 1
+    assert result.citations == []
+
+
+def test_comparison_does_not_reconsider_when_one_models_evidence_is_missing(monkeypatch):
+    dcp = chunk("MAN-INKJET-CVT830#p55#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    patch_retrieval(monkeypatch, [dcp.chunk_id], [dcp])
+    prompts = []
+
+    def fake_llm(prompt):
+        prompts.append(prompt)
+        return module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3)
+
+    monkeypatch.setattr(module, "_call_llm", fake_llm)
+
+    result = module.answer(
+        "DCP-T530DW와 MFC-T930DW에서 용지 확인 설정은 각각 어느 메뉴에 있습니까?"
+    )
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.metrics.retry_count == 0
+    assert len(prompts) == 1
+
+
+def test_simple_single_value_abstention_is_not_reconsidered(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p55#01")
+    c.applicable_models = ["DCP-T530DW"]
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    prompts = []
+
+    def fake_llm(prompt):
+        prompts.append(prompt)
+        return module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3)
+
+    monkeypatch.setattr(module, "_call_llm", fake_llm)
+
+    result = module.answer("DCP-T530DW의 공개되지 않은 제조 원가는 얼마입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.metrics.retry_count == 0
+    assert len(prompts) == 1
+
+
+def test_explicit_compound_question_reconsiders_initial_abstention(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p52#01")
+    c.applicable_models = ["DCP-L2640DW"]
+    c.text = "ADF: 인쇄면이 위로 향하게 놓습니다. 지원 평량은 60~105 g/m²입니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    corrected = (
+        f"원고는 인쇄면이 위로 향하게 놓습니다. [{c.chunk_id}]\n"
+        f"지원 평량은 60~105 g/m²입니다. [{c.chunk_id}]"
+    )
+    replies = iter([
+        module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3),
+        module.LlmReply(corrected, 30, 12),
+    ])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: next(replies))
+
+    result = module.answer(
+        "DCP-L2640DW ADF에 원고를 어느 면이 보이게 놓아야 하고, 종이 평량은 어느 범위인가요?"
+    )
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 1
+
+
+def test_scan_impossible_area_is_not_a_negative_model_claim():
+    c = chunk("MAN-INKJET-CVT830#p67#02")
+    c.applicable_models = ["DCP-T835DW"]
+    c.text = (
+        "용도 › 문서 크기 › 상단 (1) 하단 (3): 왼쪽 (2) 오른쪽 (4)\n"
+        "복사 › 모든 용지 크기 › 3mm: 3mm\n"
+        "스캔 › 1mm: 1mm"
+    )
+    answer_text = (
+        "DCP-T835DW의 스캔 불가능 영역은 위아래 1 mm, 좌우 1 mm입니다. "
+        f"[{c.chunk_id}]"
+    )
+
+    assert module._claims_are_grounded(answer_text, ["DCP-T835DW"], [c])
+
+
+def test_wired_ethernet_wording_still_requires_direct_model_support(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p628#03")
+    c.applicable_models = ["HL-L2464DW"]
+    c.text = "지원되는 네트워크 프로토콜은 모델에 따라 다릅니다. Ethernet 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"HL-L2464DW의 유선 Ethernet 규격은 10Base-T/100Base-TX입니다. [{c.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("HL-L2464DW의 유선 Ethernet 규격은 무엇입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_applied_models_excludes_models_not_requested(monkeypatch):
     c = chunk()
     c.applicable_models = ["MFC-L2885DW", "DCP-L2640DW"]
