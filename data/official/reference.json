@@ -5,15 +5,14 @@
     "date": "2026-11-23",
     "set": "day1-2026-11-23",
     "snapshot": "2026-11-23 19:25",
-    "composite": 84.70,
-    "answer": 0.800,
+    "composite": 84.7,
+    "answer": 0.8,
     "evidence": 0.957,
     "hit5": 0.846,
     "abstention": 0.867,
     "false_answer": 0.25,
     "p95_ms": 3453,
-    "tokens": 94831,
-    "capture": "captures/2026-11-23_day1_board_1st.webp"
+    "tokens": 94831
   },
   {
     "team": "RPM (Pacemaker)",
@@ -23,12 +22,11 @@
     "snapshot": "2026-11-24 11:23",
     "composite": 60.33,
     "answer": 0.433,
-    "evidence": 1.000,
+    "evidence": 1.0,
     "hit5": 0.731,
-    "abstention": 0.500,
+    "abstention": 0.5,
     "false_answer": 0.0,
     "p95_ms": 3625,
-    "tokens": 44436,
-    "capture": "captures/2026-11-24_day2_rpm_reference.webp"
+    "tokens": 44436
   }
 ]
