@@ -420,6 +420,68 @@ def test_negative_predicate_before_model_is_grounded(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+@pytest.mark.parametrize(
+    "negative_line",
+    [
+        "유선 LAN을 지원하지 않는 모델은 HL-L2464DW입니다.",
+        "미지원 모델: HL-L2464DW",
+    ],
+)
+def test_dev06_negative_word_before_model_is_accepted(monkeypatch, negative_line):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN (MFC-L2805DW): 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"{negative_line} [{c.chunk_id}]\n"
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.ANSWERED
+
+
+def test_swapped_supported_model_is_rejected(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "LAN (MFC-L2805DW): 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "유선 LAN을 지원하는 모델은 HL-L2464DW이고, "
+        f"MFC-L2805DW는 지원하지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("HL-L2464DW와 MFC-L2805DW 중 유선 LAN을 지원하는 모델은?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
+def test_quoted_lcd_message_is_not_missing_value_declaration():
+    question = "무선 LAN 속도가 느리고 연결이 끊길 때 해결 방법은?"
+    answer_text = "LCD에 '액세스 포인트를 찾을 수 없습니다'가 표시되면 공유기를 다시 시작합니다."
+
+    cleaned, models = module._without_missing_value_lines(
+        question, answer_text, ["MFC-T930DW"]
+    )
+
+    assert cleaned == answer_text
+    assert models == ["MFC-T930DW"]
+
+
+def test_explicit_width_question_with_missing_value_abstains():
+    cleaned, models = module._without_missing_value_lines(
+        "MFC-L2885DW의 팩스 인쇄 너비는?",
+        "팩스 인쇄 너비는 제공된 근거에서 확인할 수 없습니다.",
+        ["MFC-L2885DW"],
+    )
+
+    assert cleaned is None
+    assert models == []
+
+
 def test_conditional_network_menu_is_not_positive_support_evidence(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p581#01")
     c.applicable_models = ["HL-L2464DW"]

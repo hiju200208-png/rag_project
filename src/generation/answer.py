@@ -37,12 +37,17 @@ NEGATIVE_SUPPORT_MARKERS = (
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
 VALUE_REQUEST_RE = re.compile(
-    r"몇\s*(?:페이지|매|개|장|분|초|시간|곳|위치|그룹)?|얼마(?:입니까|인가요|인가|인지|나|예요|에요)?"
+    r"몇\s*(?:페이지|매|개|장|분|초|시간|곳|위치|그룹)?|"
+    r"얼마(?:입니까|인가요|인가|인지|나|예요|에요)?|"
+    r"(?:페이지\s*수|매수|수량|용량|수명|속도|해상도|소비\s*전력|전력|중량|무게|"
+    r"크기|치수|길이|너비|폭|높이|온도|소음|전압|전류|메모리|위치\s*수|그룹\s*수)"
+    r"(?:은|는|이|가|을|를)?\s*(?:\?|얼마|몇|무엇|알려|어떻게\s*되|인가요|입니까|예요|에요)"
 )
 MISSING_VALUE_RE = re.compile(
     r"(?:명시|기재|제공)되어\s*있지\s*않|나와\s*있지\s*않|"
     r"(?:설명서|문서|근거|제공된\s*자료).{0,40}(?:확인|찾).*수\s*없"
 )
+QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|「[^」\n]*」")
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
@@ -237,7 +242,7 @@ def _without_missing_value_lines(question: str, answer_text: str,
     if not VALUE_REQUEST_RE.search(question):
         return answer_text, requested_models
     lines = [line for line in re.split(r"\r?\n+", answer_text) if line.strip()]
-    kept = [line for line in lines if not MISSING_VALUE_RE.search(line)]
+    kept = [line for line in lines if not MISSING_VALUE_RE.search(QUOTED_RE.sub("", line))]
     if len(kept) == len(lines):
         return answer_text, requested_models
     if not kept:
