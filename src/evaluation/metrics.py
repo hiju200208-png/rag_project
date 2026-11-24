@@ -17,6 +17,7 @@
 - evidence_match: "all"이면 근거가 여러 쪽에 나뉜 문항에서 정답 쪽을 모두 찾아야 만점(찾은 비율).
   Hit@5도 모든 쪽이 상위 5개에 있어야 True.
 - gold_chunk_ids가 있으면 청크 단위 Hit@5(hit5_chunk)도 계산 — 같은 쪽의 다른 모델·항목 행과 구분.
+  gold_chunk_match가 "all"이면 모든 라벨 청크가 Top5에 있어야 True.
 """
 from __future__ import annotations
 
@@ -157,11 +158,13 @@ def hit_at_k(retrieved_chunk_ids: list[str] | None, gold: list[dict], k: int = H
 
 
 def chunk_hit_at_k(retrieved_chunk_ids: list[str] | None, gold_chunk_ids: list[str] | None,
-                   k: int = HIT_K) -> bool | None:
+                   k: int = HIT_K, *, require_all: bool = False) -> bool | None:
     """정답 청크(사양 행) 자체가 상위 k개에 있는지. 정답 청크 라벨이나 검색 ID가 없으면 None."""
     if not gold_chunk_ids or not retrieved_chunk_ids:
         return None
-    return bool(set(gold_chunk_ids) & set(retrieved_chunk_ids[:k]))
+    gold = set(gold_chunk_ids)
+    top = set(retrieved_chunk_ids[:k])
+    return gold <= top if require_all else bool(gold & top)
 
 
 def score_item(question: dict, row: dict) -> dict:
@@ -188,7 +191,10 @@ def score_item(question: dict, row: dict) -> dict:
 
     s["hit5"] = hit_at_k(row.get("retrieved_chunk_ids"), question.get("gold_evidence", []),
                          require_all=require_all)
-    s["hit5_chunk"] = chunk_hit_at_k(row.get("retrieved_chunk_ids"), question.get("gold_chunk_ids"))
+    s["hit5_chunk"] = chunk_hit_at_k(
+        row.get("retrieved_chunk_ids"), question.get("gold_chunk_ids"),
+        require_all=question.get("gold_chunk_match") == "all",
+    )
     if abstained:  # 정답형 거부 = 오답, Evidence 분모에서 제외
         s["unjust_refusal"] = True
         return s
