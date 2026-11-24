@@ -413,7 +413,7 @@ def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     claim_compact = re.sub(r"\s+", "", claim).lower()
     kind = "wired" if "유선lan" in claim_compact else "wireless"
     label = "유선" if kind == "wired" else "무선"
-    indicators = ("10base", "100base", "ethernet") if kind == "wired" else ("802.11", "wi-fi", "wifi")
+    indicators = ("10base", "100base", "ethernet", "이더넷") if kind == "wired" else ("802.11", "wi-fi", "wifi")
     rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text)]
     for row in rows:
         # 사양표 청크는 적용 모델을 본문이 아니라 applicable_models 메타데이터에만 둔다.
