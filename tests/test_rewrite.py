@@ -66,3 +66,15 @@ def test_wired_lan_in_latin_letters_adds_ethernet():
     assert set(tokenize("이더넷")) <= set(expansion_tokens("DCP-T830DW 유선 LAN 지원되나요?"))
     assert set(tokenize("이더넷")) <= set(expansion_tokens("유선랜 되나요"))
     assert set(tokenize("Wi-Fi")) <= set(expansion_tokens("무선 LAN 설정"))
+
+
+def test_setup_questions_add_quick_setup_guide_terms():
+    # 11/24 Day-2 빠른 설정 가이드: '설치할 때 먼저 제거할 것'이 가이드 p1(포장 풀기·보호 테이프)을 Top20에서 놓쳤음
+    unbox = set(expansion_tokens("DCP-T835DW를 설치할 때 제품에서 먼저 제거해야 하는 것은 무엇입니까?"))
+    assert set(tokenize("보호 테이프 필름 포장")) <= unbox
+    assert {"점검", "보호", "테이프"} <= set(expansion_tokens("포장을 푼 다음 뭘 해야 하나요"))  # '포장'은 질문에 이미 있어 안 붙음
+    assert set(tokenize("빠른 설정 가이드")) <= set(expansion_tokens("DCP-T830DW 처음 설치하고 잉크 채우는 법"))
+    assert set(tokenize("LINE 콘센트")) <= set(expansion_tokens("MFC-T930DW를 팩스기로 사용할 때 전화선은?"))
+    # 설치와 무관한 일반 질문에는 붙지 않는다
+    for q in ("HL-L2464DW 토너 카트리지 교체 방법", "MFC-L2805DW 용지 걸림 해결", "DCP-T830DW의 무게는?"):
+        assert not set(tokenize("포장 테이프 가이드 콘센트")) & set(expansion_tokens(q))
