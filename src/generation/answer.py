@@ -208,6 +208,17 @@ def _cited_chunks(text: str, chunks) -> list:
     return cited
 
 
+def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> bool:
+    """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다."""
+    claim_tokens = _word_tokens(claim.replace(model, ""))
+    for row in re.split(r"[\r\n|;•]+", text):
+        if not any(marker in row for marker in NEGATIVE_SUPPORT_MARKERS):
+            continue
+        if model in row or claim_tokens & _word_tokens(row):
+            return True
+    return False
+
+
 def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
@@ -237,7 +248,16 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 any(marker in model_claim for marker in POSITIVE_SUPPORT_MARKERS)
                 and not any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
             )
+            negative = any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
             model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
+            # applicable_models는 이 청크가 모델에 적용된다는 뜻이지, 답변의 부정 결론까지
+            # 자동으로 뒷받침한다는 뜻은 아니다. 긍정 사양 행을 인용해 "미지원"이라고
+            # 뒤집은 비교 오답을 차단하고, 원문에 명시적 부정이 있을 때만 허용한다.
+            if negative and model_chunks and not any(
+                _chunk_supports_negative_model_claim(chunk.text, model, model_claim)
+                for chunk in model_chunks
+            ):
+                return False
             if positive_support_claim and _is_network_support_claim(model_claim) and not any(
                 _directly_supports_network_model(chunk.text, model, model_claim)
                 for chunk in model_chunks
@@ -247,7 +267,6 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 continue
             # 같은 줄에 다른 모델의 부정 결론이 있어도 현재 모델의 결론으로 가져오지 않는다.
             # 비교 답변은 모델별 구간에서만 긍정·부정을 판정해야 모델-지원 여부 연결이 유지된다.
-            negative = any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
             other_requested_is_supported = any(
                 set(chunk.applicable_models) & (set(requested_models) - {model}) for chunk in cited
             )
