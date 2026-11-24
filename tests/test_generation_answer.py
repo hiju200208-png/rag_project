@@ -286,7 +286,10 @@ def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch
     assert result.status == Status.ANSWERED
 
 
-@pytest.mark.parametrize("negative", ["해당하지 않습니다", "해당되지 않습니다", "적용되지 않습니다"])
+@pytest.mark.parametrize(
+    "negative",
+    ["이 단계는 해당하지 않습니다", "이 단계는 해당되지 않습니다", "이 단계는 적용되지 않습니다"],
+)
 def test_comparison_accepts_explicit_non_applicability_wording(monkeypatch, negative):
     c = chunk("QSG-INKJET-CVT830#p5#02")
     c.applicable_models = ["MFC-T930DW"]
@@ -294,7 +297,7 @@ def test_comparison_accepts_explicit_non_applicability_wording(monkeypatch, nega
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
     text = (
         f"MFC-T930DW에는 날짜 및 시간 설정 단계가 있습니다. [{c.chunk_id}]\n"
-        f"DCP-T830DW에는 이 단계가 {negative} [{c.chunk_id}]"
+        f"DCP-T830DW에는 {negative} [{c.chunk_id}]"
     )
     monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
 
