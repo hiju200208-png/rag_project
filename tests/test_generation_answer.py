@@ -286,6 +286,40 @@ def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch
     assert result.status == Status.ANSWERED
 
 
+@pytest.mark.parametrize("negative", ["해당하지 않습니다", "해당되지 않습니다", "적용되지 않습니다"])
+def test_comparison_accepts_explicit_non_applicability_wording(monkeypatch, negative):
+    c = chunk("QSG-INKJET-CVT830#p5#02")
+    c.applicable_models = ["MFC-T930DW"]
+    c.text = "MFC 모델: 날짜 및 시간을 설정합니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"MFC-T930DW에는 날짜 및 시간 설정 단계가 있습니다. [{c.chunk_id}]\n"
+        f"DCP-T830DW에는 이 단계가 {negative} [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW와 MFC-T930DW 중 날짜 및 시간 설정 단계가 있는 모델은?")
+
+    assert result.status == Status.ANSWERED
+    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+
+
+def test_negative_wording_for_other_model_does_not_validate_positive_claim(monkeypatch):
+    c = chunk("QSG-INKJET-CVT830#p5#02")
+    c.applicable_models = ["MFC-T930DW"]
+    c.text = "MFC 모델: 날짜 및 시간을 설정합니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"DCP-T830DW에는 날짜 및 시간 설정 단계가 있습니다. "
+        f"MFC-T930DW에는 해당되지 않습니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW와 MFC-T930DW 중 날짜 및 시간 설정 단계가 있는 모델은?")
+
+    assert result.status == Status.GENERATION_ERROR
+
+
 def test_conditional_network_menu_is_not_positive_support_evidence(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p581#01")
     c.applicable_models = ["HL-L2464DW"]

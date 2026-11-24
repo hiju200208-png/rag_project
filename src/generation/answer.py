@@ -31,7 +31,8 @@ NUMBER_RE = re.compile(
 WORD_RE = re.compile(r"[가-힣]{2,}|[A-Za-z]{2,}")
 NEGATIVE_SUPPORT_MARKERS = (
     "지원하지 않", "지원하지 못", "지원되지", "미지원",
-    "포함되지 않", "포함되어 있지 않", "없습니다", "불가",
+    "포함되지 않", "포함되어 있지 않", "해당하지 않", "해당되지 않",
+    "적용되지 않", "없습니다", "불가",
 )
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
@@ -195,7 +196,9 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 return False
             if model_chunks:
                 continue
-            negative = any(marker in plain_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            # 같은 줄에 다른 모델의 부정 결론이 있어도 현재 모델의 결론으로 가져오지 않는다.
+            # 비교 답변은 모델별 구간에서만 긍정·부정을 판정해야 모델-지원 여부 연결이 유지된다.
+            negative = any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
             other_requested_is_supported = any(
                 set(chunk.applicable_models) & (set(requested_models) - {model}) for chunk in cited
             )
@@ -277,7 +280,11 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
     has_own_predicate = any(
         marker in segment for marker in POSITIVE_SUPPORT_MARKERS + NEGATIVE_SUPPORT_MARKERS
     )
-    if later_models and not has_own_predicate:
+    # "A와 B는 지원합니다"처럼 모델 나열 뒤에 공통 술어가 오는 경우만 뒤쪽 술어를 공유한다.
+    # "A에는 있습니다. B에는 해당되지 않습니다"처럼 앞 모델 문장이 이미 끝났다면
+    # 뒤 모델의 부정 결론을 앞 모델에 붙이면 안 된다.
+    segment_has_sentence_end = bool(re.search(r"[.!?。]\s*$", segment.strip()))
+    if later_models and not has_own_predicate and not segment_has_sentence_end:
         last_model_end = max(claim.rfind(item) + len(item) for item in requested_models if item in claim)
         segment += claim[last_model_end:]
     return segment
