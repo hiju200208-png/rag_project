@@ -36,6 +36,8 @@ NEGATIVE_SUPPORT_MARKERS = (
 )
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
+MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+", re.IGNORECASE)
+MODEL_LIST_SLASH_RE = re.compile(r"(?<=[A-Z0-9])/(?=(?:DCP|MFC|HL)-)", re.IGNORECASE)
 VALUE_LABEL_PATTERN = (
     r"페이지\s*수|매수|수량|용량|수명|속도|해상도|소비\s*전력|전력|중량|무게|"
     r"크기|치수|길이|너비|폭|높이|온도|소음|전압|전류|메모리|위치\s*수|그룹\s*수|기간"
@@ -393,8 +395,22 @@ def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     kind = "wired" if "유선lan" in claim_compact else "wireless"
     label = "유선" if kind == "wired" else "무선"
     indicators = ("10base", "100base", "ethernet") if kind == "wired" else ("802.11", "wi-fi", "wifi")
-    rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text) if model.lower() in row.lower()]
+    rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text)]
     for row in rows:
+        # 사양표 청크는 적용 모델을 본문이 아니라 applicable_models 메타데이터에만 둔다.
+        # 호출부에서 이미 해당 모델에 적용되는 청크만 넘기므로, 모델 코드가 없는 사양 행도 검사한다.
+        # 반대로 다른 모델 코드가 명시된 행을 현재 모델의 근거로 빌려 쓰지는 않는다.
+        row_models = MODEL_CODE_RE.findall(row)
+        if row_models and model.lower() not in {item.lower() for item in row_models}:
+            continue
+        if not row_models:
+            explicit_label = (
+                re.search(r"유선\s*LAN|^\s*LAN\s*:", row, re.IGNORECASE)
+                if kind == "wired"
+                else re.search(r"무선\s*LAN", row, re.IGNORECASE)
+            )
+            if not explicit_label:
+                continue
         if CONDITIONAL_NETWORK_MODEL_RE.search(row):
             continue
         negative = re.search(
@@ -438,6 +454,11 @@ def _normalize_numeric_text(text: str) -> str:
     return re.sub(r"(?<=\d),(?=\d)", "", text)
 
 
+def _normalize_model_list_separators(text: str) -> str:
+    """모델 목록의 슬래시는 수치 항목 절 경계가 아니므로 공백으로 바꾼다."""
+    return MODEL_LIST_SLASH_RE.sub(" ", text)
+
+
 def _normalize_unit(unit: str | None) -> str:
     return re.sub(r"\s+", "", unit or "").lower()
 
@@ -463,7 +484,10 @@ def _numeric_clause_token_sets(text: str) -> list[set[str]]:
 
 def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
-    cited_texts = [_normalize_numeric_text(chunk.text) for chunk in chunks]
+    cited_texts = [
+        _normalize_numeric_text(_normalize_model_list_separators(chunk.text))
+        for chunk in chunks
+    ]
     normalized_claim = _normalize_numeric_text(claim)
     for match in NUMBER_RE.finditer(normalized_claim):
         number = match.group("number")
