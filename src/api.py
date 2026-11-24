@@ -88,9 +88,11 @@ def to_runner(r: AgentResult) -> InvokeResponse:
 def invoke(req: InvokeRequest) -> InvokeResponse:
     # 평가 모드: 되묻지 않는다. 모델은 질문 문장에서만 찾는다.
     from src.generation.answer import answer, is_abstainable_failure, is_grounding_failure
+    from src.retrieval import telemetry
 
     started = time.perf_counter()
-    result = answer(req.question)
+    with telemetry.capture() as trace:
+        result = answer(req.question)
     grounding_failure = is_grounding_failure(result)
     if is_abstainable_failure(result):
         # 근거로 입증하지 못한 답·재생성까지 빈 답은 장애(500)가 아니라 보류다. 사용한 토큰은 그대로 보고한다.
@@ -102,14 +104,14 @@ def invoke(req: InvokeRequest) -> InvokeResponse:
         })
     if result.status in ERROR_STATUSES:
         code = 504 if result.status == Status.TIMEOUT else 500
-        _log_request(req, result, code, grounding_failure, started)
+        _log_request(req, result, code, grounding_failure, started, trace.snapshot())
         raise HTTPException(status_code=code, detail=result.status.value)
-    _log_request(req, result, 200, grounding_failure, started)
+    _log_request(req, result, 200, grounding_failure, started, trace.snapshot())
     return to_runner(result)
 
 
 def _log_request(req: InvokeRequest, result: AgentResult, http_status: int, grounding_failure: bool,
-                 started: float) -> None:
+                 started: float, retrieval_trace: dict | None = None) -> None:
     """요청 한 줄 기록 (logs/agent.jsonl). 질문 원문은 남기지 않는다. 실패해도 응답에 영향 없음."""
     from src.ops import request_log
 
@@ -121,6 +123,6 @@ def _log_request(req: InvokeRequest, result: AgentResult, http_status: int, grou
         request_log.write_record(request_log.build_record(
             question=req.question, request_id=req.request_id, commit=commit, http_status=http_status,
             result=result, grounding_failure=grounding_failure,
-            latency_ms=(time.perf_counter() - started) * 1000))
+            latency_ms=(time.perf_counter() - started) * 1000, retrieval_trace=retrieval_trace))
     except Exception as e:  # noqa: BLE001 - 기록 실패가 Runner 응답을 막으면 안 된다
         print(f"[request_log] 기록 실패: {type(e).__name__}: {e}", file=sys.stderr)
