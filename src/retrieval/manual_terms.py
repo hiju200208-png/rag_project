@@ -17,8 +17,12 @@ MAN_RULES: tuple[tuple[str, str], ...] = (
     (r"무선\s*(?:설정|연결)\s*위저드|wireless\s+setup\s+wizard", "무선 설정 마법사"),
 )
 _COMPILED = tuple((re.compile(pattern, re.IGNORECASE), terms) for pattern, terms in MAN_RULES)
+_DRUM_RESET = re.compile(r"초기화|재설정|리셋|\breset\b", re.IGNORECASE)
 
 
 def manual_expansion_terms(query: str) -> list[str]:
     """Only add lexical equivalents of explicitly mentioned concepts."""
-    return [terms for pattern, terms in _COMPILED if pattern.search(query)]
+    return [
+        terms for pattern, terms in _COMPILED
+        if pattern.search(query) and not (terms == "드럼 유니트" and _DRUM_RESET.search(query))
+    ]

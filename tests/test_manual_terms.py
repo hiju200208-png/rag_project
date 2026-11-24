@@ -7,6 +7,10 @@ from src.retrieval.qsg_setup_terms import QSG_RULES, qsg_expansion_terms
 SETUP = QSG_RULES[1][1]
 
 
+def test_drum_reset_does_not_add_generic_component_alias():
+    assert "드럼 유니트" not in manual_expansion_terms("드럼 유닛을 초기화하려면?")
+
+
 @pytest.mark.parametrize("question, term", [
     ("조작 패널에서 설정하려면?", "제어판"),
     ("조작부 버튼이 안 눌려요", "제어판"),
