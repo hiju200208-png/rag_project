@@ -1,0 +1,9 @@
+# QSG intent guard — isolated experiment (2026-11-24)
+
+- Parent: #43 HEAD 980f3a7; no changes to main or any existing PR. Do not merge this experiment before the team integration and real-index regression.
+- Motivation: #43 reviewer reported QSG intrusions for transport/repacking, reset, and telephone interference/compatibility. All six checked questions still had the correct page in Top5, so this is a preventative experiment, not proof of a new score gain.
+- Retain the three #43 trigger patterns and expansion terms; suppress each rule only when its own conflicting maintenance intent is present. Keep all non-QSG expansions, vector, C routing, generation, schema and index unchanged. No new API calls.
+- 33 isolated Python tests passed (0.08s), testing the rule module with real Python regex. This is not a full repository test; Kiwi, index and LLM were unavailable in this environment. Rule/test blobs must match the locally tested source.
+- Known limitation: rule-level exclusions are conservative; a mixed question with both setup and maintenance intent in the same category may lose QSG expansion. Original query remains intact. Verify independent mixed-intent questions before adoption.
+- Gate: compare #43 vs candidate with the same actual 1,829-chunk index and fingerprint, evaluation SHA, B and selective C. Use six reviewer risk questions, genuine setup questions, DEV10, self29, QSG15 and development/validation only. Do not use final holdout20. Check exact chunk and page Top5, not just order, and E2E where necessary. Reject regressions. 029 remains an independent task; this guard does not claim to solve it.
+- Existing #29/#30 are unchanged. Latest #30 already labels SPEC-05 and SPEC-06; the actual index must be checked before claiming ID/content validation. No source PDFs, generated question set, index, private run logs or other restricted data committed.
