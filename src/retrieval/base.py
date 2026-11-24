@@ -15,11 +15,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from src.common.config import RETRIEVAL
-from src.common.model_codes import extract
+from src.common.model_codes import recognition
 from src.common.schemas import Candidate, Chunk, RetrievalResult
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
+from src.retrieval.query_understanding import QueryAnalysis, analyze
 from src.retrieval.rerank import LlmFn, LlmUsage, rerank_lists
 from src.retrieval.rewrite import expansion_tokens
 from src.retrieval.tokenizer import family_tokens, remove_model_codes, strip_model_codes
@@ -35,6 +36,8 @@ class SearchOutcome:
     result: RetrievalResult
     llm_usage: LlmUsage = field(default_factory=LlmUsage)
     rerank: dict | None = None  # fallback 이유·지연·재정렬 전 순위/점수
+    # B03 질문 이해 (규칙 기반, 내부용). 모델 인식 상태·의도·모델별/항목별 요구사항. 검색 순서에는 아직 쓰지 않는다.
+    query_analysis: QueryAnalysis | None = None
 
 
 def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
@@ -72,7 +75,12 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     if method not in METHODS:
         raise ValueError(f"아직 없는 검색 구성: {method} (가능: {METHODS})")
     t0 = time.perf_counter()
-    filter_models = extract(query) if models is None else list(models)
+    rec = recognition(query)
+    filter_models = list(rec.targets) if models is None else list(models)
+    # 축약형·표기 변형(T830DW, dcp t830dw)은 정식 코드로 바꾼 질문으로 검색한다 (BM25 모델 토큰·벡터 질의 코드 제거·재정렬
+    # 프롬프트가 같은 코드를 보게). 범위 밖·미해결 언급이 섞이면 원문 그대로. 결과의 query는 항상 원문.
+    search_query = rec.normalized_query or query
+    analysis = analyze(query)
     hits: Hits = []
     before_rank: dict[str, int] = {}
     usage, rerank_info = LlmUsage(), None
@@ -86,7 +94,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
 
         base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
-        lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed)
+        lists = [_search_one(_group_query(search_query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
         rerank_cfg = RETRIEVAL["C_rerank"]
         skip_rerank = (method == "C_rerank" and rerank_cfg.get("single_model_only", False)
@@ -98,7 +106,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                            "usage": usage.as_dict(), "prompt_version": rerank_cfg["prompt_version"]}
         elif method == "C_rerank":
             b_order = _b_final_order(lists)  # 재정렬 전 B의 실제 최종 순서 (k로 자르기 전 전체)
-            lists, outcome = rerank_lists(query, filter_models, lists, store, llm_fn)
+            lists, outcome = rerank_lists(search_query, filter_models, lists, store, llm_fn)
             usage, rerank_info = outcome.usage, outcome.info()
             # before_rank·로그의 재정렬 전 순위는 모델별 지역 순위가 아니라 B 최종 순위 (k보다 클 수 있음 = B top-k 밖)
             before_rank = {cid: r for r, (cid, _) in enumerate(b_order, 1)}
@@ -115,7 +123,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                     for r, (cid, s) in enumerate(hits, 1)],
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
-    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
+    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info, query_analysis=analysis)
 
 
 _STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")

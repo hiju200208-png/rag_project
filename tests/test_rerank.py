@@ -239,7 +239,8 @@ def test_comparison_skips_rerank_by_default(env):  # noqa: F811
 
 @pytest.mark.parametrize(("q", "reason", "count"), [
     ("프린터 용지가 걸렸어요", "no_model", 0),
-    ("T830DW 연결 방법", "no_model", 0),
+    ("T830 연결 방법", "no_model", 0),  # 불완전 모델명: 추측하지 않음 (B03)
+    ("DCP-T830DWXL 연결 방법", "no_model", 0),  # 존재 불명: 안의 DCP-T830DW로 잘라 인식하지 않음 (B03)
     ("ABC-1234 모델 연결 방법", "no_model", 0),
     ("DCP-T535DW 연결 방법", "no_model", 0),
     ("MFC-L2805DW MFC-L2885DW DCP-T830DW LCD 비교", "comparison", 3),
@@ -254,6 +255,16 @@ def test_non_single_model_skips_rerank(env, q, reason, count):  # noqa: F811
     assert [(c.chunk_id, c.score) for c in out.result.candidates] == [
         (c.chunk_id, c.score) for c in b.result.candidates]
     assert all(c.before_rank is None for c in out.result.candidates)
+
+
+def test_unique_short_code_is_single_model_and_reranks(env):  # noqa: F811
+    """B03: 축약형 T830DW는 카탈로그에서 유일하면 DCP-T830DW로 확정 → 단일 모델 C. 재정렬 프롬프트에는 정식 코드."""
+    llm = FakeLlm()
+    out = C(env, "T830DW 연결 방법", llm)
+    assert out.result.filter_models == ["DCP-T830DW"]
+    assert out.result.query == "T830DW 연결 방법"  # 결과의 질문은 원문 그대로
+    assert llm.calls == 1 and out.rerank.get("skipped") is None
+    assert "DCP-T830DW 연결 방법" in llm.prompts[0]
 
 
 def test_repeated_model_still_reranks(env):  # noqa: F811
