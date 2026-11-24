@@ -372,6 +372,27 @@ def test_partial_missing_value_keeps_supported_model_answer(monkeypatch):
     assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
 
 
+def test_partial_missing_value_keeps_supported_item_for_same_model(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p626#01")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "MFC-L2805DW 팩스 메모리 전송: 최대 400페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        f"팩스 메모리 전송: 최대 400페이지입니다. [{c.chunk_id}]\n"
+        "팩스 보관 기간: 설명서에 명시되어 있지 않습니다."
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "MFC-L2805DW의 팩스 메모리 전송 페이지 수와 팩스 보관 기간은 각각 얼마입니까?"
+    )
+
+    assert result.status == Status.ANSWERED
+    assert "400페이지" in result.answer
+    assert "보관 기간" not in result.answer
+    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+
+
 def test_troubleshooting_file_not_found_is_not_treated_as_missing_value():
     question = "MFC-T930DW에서 USB 메모리의 사진을 찾을 수 없다고 나오면?"
     answer_text = "[파일을 찾을 수 없습니다]가 표시되면 USB 메모리를 다시 연결합니다."
