@@ -31,6 +31,14 @@ def retrieval(ids):
     )
 
 
+@pytest.fixture(autouse=True)
+def _b_path_by_default(monkeypatch, request):
+    """이 파일은 생성 · 근거 검증 로직 테스트라 검색은 B 경로(retrieve)를 흉내 낸다.
+    운영 기본값(config.AGENT_RETRIEVAL_CONFIG = C_rerank)은 test_default_config_* 테스트가 따로 확인한다."""
+    if "default_config" not in request.node.name:
+        monkeypatch.setattr(module, "AGENT_RETRIEVAL_CONFIG", "B_hybrid")
+
+
 def patch_retrieval(monkeypatch, ids, chunks=None):
     from src.retrieval import base
 

@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
-from src.common.config import GENERATION, PROMPT_DIR
+from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
@@ -447,8 +447,9 @@ def _base_result(*, status: Status, answer_text: str, requested_models: list[str
 
 
 def answer(question: str, model: str | None = None, conditions: dict | None = None,
-           config: str = "B_hybrid") -> AgentResult:
-    """B Hybrid 근거로 답한다. 평가 모드에서는 되묻지 않는다."""
+           config: str | None = None) -> AgentResult:
+    """검색 구성 config(기본: config.AGENT_RETRIEVAL_CONFIG) 근거로 답한다. 평가 모드에서는 되묻지 않는다."""
+    config = config or AGENT_RETRIEVAL_CONFIG
     del conditions  # v0 평가 모드는 질문 한 번으로 끝낸다.
     started = time.perf_counter()
     requested_models = [model] if model else extract(question)
