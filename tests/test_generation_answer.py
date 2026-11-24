@@ -294,6 +294,32 @@ def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch
     assert result.status == Status.ANSWERED
 
 
+def test_negative_comparison_cannot_borrow_other_models_parallel_spec_row():
+    first = chunk("MAN-LASER-CVL2508#p626#03")
+    first.chunk_type = "table_row"
+    first.section = "부록 > 사양 › 팩스 사양"
+    first.applicable_models = ["MFC-L2805DW"]
+    first.text = "동보 전송 (MFC-L2805DW): 260 위치"
+    second = chunk("MAN-LASER-CVL2508#p626#04")
+    second.chunk_type = "table_row"
+    second.section = first.section
+    second.applicable_models = ["MFC-L2885DW"]
+    second.text = "동보 전송 (MFC-L2885DW): 250 위치"
+    models = ["MFC-L2805DW", "MFC-L2885DW"]
+
+    wrong = (
+        f"MFC-L2805DW: 동보 전송 260 위치 [{first.chunk_id}]\n"
+        f"MFC-L2885DW: 적용되지 않습니다 [{first.chunk_id}]"
+    )
+    correct = (
+        f"MFC-L2805DW: 동보 전송 260 위치 [{first.chunk_id}]\n"
+        f"MFC-L2885DW: 동보 전송 250 위치 [{second.chunk_id}]"
+    )
+
+    assert not module._claims_are_grounded(wrong, models, [first, second])
+    assert module._claims_are_grounded(correct, models, [first, second])
+
+
 @pytest.mark.parametrize(
     "negative",
     ["이 단계는 해당하지 않습니다", "이 단계는 해당되지 않습니다", "이 단계는 적용되지 않습니다"],
@@ -1162,6 +1188,57 @@ def test_natural_language_insufficient_message_is_not_the_output_contract(monkey
 
     assert result.status == Status.INSUFFICIENT_EVIDENCE
     assert result.citations == []
+
+
+def test_irrelevant_model_chunks_do_not_retry_insufficient_menu_answer(monkeypatch):
+    dcp = chunk("MAN-INKJET-CVT830#p1#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    dcp.text = "DCP-T530DW 소비 전력 100 W"
+    mfc = chunk("MAN-INKJET-CVT830#p2#01")
+    mfc.applicable_models = ["MFC-T930DW"]
+    mfc.text = "MFC-T930DW 소비 전력 200 W"
+    patch_retrieval(monkeypatch, [dcp.chunk_id, mfc.chunk_id], [dcp, mfc])
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3)
+
+    monkeypatch.setattr(module, "_call_llm", fake_llm)
+    result = module.answer("DCP-T530DW와 MFC-T930DW의 용지 확인 메뉴는 각각 어디입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+    assert len(calls) == 1
+
+
+def test_scan_impossible_area_is_not_a_negative_model_claim():
+    c = chunk("MAN-INKJET-CVT830#p67#02")
+    c.applicable_models = ["DCP-T835DW"]
+    c.text = "용도 › 문서 크기 › 상단 (1) 하단 (3): 왼쪽 (2) 오른쪽 (4)\n스캔 › 1mm: 1mm"
+    answer_text = f"DCP-T835DW의 스캔 불가능 영역은 위아래 1 mm, 좌우 1 mm입니다. [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(answer_text, ["DCP-T835DW"], [c])
+
+
+def test_wired_ethernet_wording_still_requires_direct_model_support(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p628#03")
+    c.applicable_models = ["HL-L2464DW"]
+    c.text = "지원되는 네트워크 프로토콜은 모델에 따라 다릅니다. Ethernet 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"HL-L2464DW의 유선 Ethernet 규격은 10Base-T/100Base-TX입니다. [{c.chunk_id}]",
+            20,
+            7,
+        ),
+    )
+
+    result = module.answer("HL-L2464DW의 유선 Ethernet 규격은 무엇입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
 
 
 def test_applied_models_excludes_models_not_requested(monkeypatch):

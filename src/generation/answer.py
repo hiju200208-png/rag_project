@@ -244,6 +244,38 @@ def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> b
     return False
 
 
+def _has_negative_support_marker(text: str) -> bool:
+    """기능 미지원 결론만 찾고, '스캔 불가능 영역' 같은 공식 항목명은 제외한다."""
+    normalized = re.sub(r"불가능\s*영역", "", text)
+    return any(marker in normalized for marker in NEGATIVE_SUPPORT_MARKERS)
+
+
+def _table_row_item_label(text: str) -> str:
+    """사양표 행의 항목명. 모델 목록과 값은 모델별 동일 항목 비교에서 제외한다."""
+    heading = text.split(":", 1)[0]
+    heading = re.sub(r"\([^)]*\)", "", heading)
+    return re.sub(r"\s+", "", heading).lower()
+
+
+def _has_parallel_positive_table_row(model: str, cited, chunks) -> bool:
+    """인용한 다른 모델 행과 같은 항목에 요청 모델의 긍정 사양 행이 있으면 제외 결론을 차단한다."""
+    for source in cited:
+        if source.chunk_type != "table_row":
+            continue
+        label = _table_row_item_label(source.text)
+        if not label:
+            continue
+        for candidate in chunks:
+            if (candidate.chunk_id == source.chunk_id or candidate.chunk_type != "table_row"
+                    or candidate.document_id != source.document_id or candidate.section != source.section
+                    or model not in candidate.applicable_models
+                    or _table_row_item_label(candidate.text) != label):
+                continue
+            if not _has_negative_support_marker(candidate.text) and "없음" not in candidate.text:
+                return True
+    return False
+
+
 def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
@@ -269,11 +301,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 continue
             mentioned.add(model)
             model_claim = _model_claim_segment(plain_claim, model, requested_models)
-            positive_support_claim = (
-                any(marker in model_claim for marker in POSITIVE_SUPPORT_MARKERS)
-                and not any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
-            )
-            negative = any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            negative = _has_negative_support_marker(model_claim)
             model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
             # applicable_models는 이 청크가 모델에 적용된다는 뜻이지, 답변의 부정 결론까지
             # 자동으로 뒷받침한다는 뜻은 아니다. 긍정 사양 행을 인용해 "미지원"이라고
@@ -283,13 +311,17 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
                 for chunk in model_chunks
             ):
                 return False
-            if positive_support_claim and _is_network_support_claim(model_claim) and not any(
+            if not negative and _is_network_support_claim(model_claim) and not any(
                 _directly_supports_network_model(chunk.text, model, model_claim)
                 for chunk in model_chunks
             ):
                 return False
             if model_chunks:
                 continue
+            # 한 모델의 사양 행에만 인용을 달아 다른 모델을 "적용되지 않음"으로
+            # 단정해도, 컨텍스트에 같은 항목의 다른 모델 행이 있으면 그 부정은 거짓이다.
+            if negative and _has_parallel_positive_table_row(model, cited, chunks):
+                return False
             # 같은 줄에 다른 모델의 부정 결론이 있어도 현재 모델의 결론으로 가져오지 않는다.
             # 비교 답변은 모델별 구간에서만 긍정·부정을 판정해야 모델-지원 여부 연결이 유지된다.
             other_requested_is_supported = any(
@@ -430,13 +462,14 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
 
 def _is_network_support_claim(claim: str) -> bool:
     compact = re.sub(r"\s+", "", claim).lower()
-    return "유선lan" in compact or "무선lan" in compact
+    return any(marker in compact for marker in ("유선lan", "무선lan", "유선ethernet", "유선이더넷"))
 
 
 def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     """Require a positive model-specific wired/wireless LAN specification."""
     claim_compact = re.sub(r"\s+", "", claim).lower()
-    kind = "wired" if "유선lan" in claim_compact else "wireless"
+    wired_claim = any(marker in claim_compact for marker in ("유선lan", "유선ethernet", "유선이더넷"))
+    kind = "wired" if wired_claim else "wireless"
     label = "유선" if kind == "wired" else "무선"
     indicators = ("10base", "100base", "ethernet", "이더넷") if kind == "wired" else ("802.11", "wi-fi", "wifi")
     rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text)]
