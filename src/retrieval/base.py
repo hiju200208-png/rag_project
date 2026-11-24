@@ -17,6 +17,7 @@ import numpy as np
 from src.common.config import RETRIEVAL
 from src.common.model_codes import extract
 from src.common.schemas import Candidate, Chunk, RetrievalResult
+from src.retrieval import telemetry
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
@@ -66,6 +67,7 @@ def retrieve_with(query: str, *, method: str, k: int, models: list[str] | None,
                        llm_fn=llm_fn).result
 
 
+@telemetry.trace_search
 def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                 store: ChunkStore, bm25: BM25Index, vector: VectorIndex,
                 llm_fn: LlmFn | None = None) -> SearchOutcome:
@@ -81,10 +83,13 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
 
         def embed(text: str) -> np.ndarray:
             if text not in qvecs:
-                qvecs[text] = vector.embed(text)
+                qvecs[text] = telemetry.observe("embedding", vector.embed, text)
+            else:
+                telemetry.embedding_reuse()
             return qvecs[text]
 
         base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
+        telemetry.base_method(base)
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
         lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
@@ -108,7 +113,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         # 비교 질문은 모델마다 절차가 따로 있어 1단계를 끼워 넣으면 다른 모델의 근거가 밀린다 (cmp11 CP07 실측)
         comparison = len(filter_models) >= 2
         if step and int(step.get("window", 0)) > 0 and not comparison:
-            hits = ensure_first_step(hits, store, int(step["window"]), k)
+            hits = telemetry.observe("first_step", ensure_first_step, hits, store, int(step["window"]), k)
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))
@@ -230,14 +235,14 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
     cfg = RETRIEVAL[method]  # 구성마다 자기 설정만 읽는다 (A/B/C 독립 비교)
     vq = strip_model_codes(query) if models and cfg["vector_strip_model_codes"] else query
     if method == "A_vector":
-        return vector.search_vector(embed(vq), k=cfg["top_k"], models=models or None)
+        return telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["top_k"], models=models or None)
     allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
     # 질의 재작성: 사용자 말투("화면"·"무거워요")에 설명서 용어("LCD"·"무게 중량") 토큰을 덧붙인다 (BM25만)
     synonyms = expansion_tokens(query) if cfg.get("query_synonyms", False) else []
     extra = extra + synonyms
-    lexical = bm25.search(query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
-    semantic = vector.search_vector(embed(vq), k=cfg["vector_k"], models=models or None)
+    lexical = telemetry.observe("bm25", bm25.search, query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
+    semantic = telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["vector_k"], models=models or None)
     lists = [lexical, semantic]
     spec = cfg.get("spec_section")
     if spec and int(spec.get("k", 0)) > 0:
@@ -249,8 +254,9 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         # 사양 목록에는 모델군 토큰('mfc')을 붙이지 않는다: 모델 필터로 이미 범위가 정해졌고, 붙이면 "이 기능은 MFC 모델에서
         # 사용할 수 있습니다" 같은 짧은 각주가 사양 행보다 앞선다 (DEV-02 사양 목록 2위 → 1위)
         spec_extra = extra if spec.get("family_token", False) else synonyms
-        lists.append(bm25.search(query, k=int(spec["k"]), allowed=spec_allowed, extra_tokens=spec_extra))
-    return rrf(lists, rrf_k=cfg["rrf_k"])
+        lists.append(telemetry.observe("bm25_spec", bm25.search, query, k=int(spec["k"]),
+                                       allowed=spec_allowed, extra_tokens=spec_extra))
+    return telemetry.observe("rrf", rrf, lists, rrf_k=cfg["rrf_k"])
 
 
 def get_chunks(chunk_ids: Iterable[str]) -> list[Chunk]:
