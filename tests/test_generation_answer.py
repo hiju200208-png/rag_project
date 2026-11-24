@@ -340,6 +340,23 @@ def test_missing_requested_value_abstains_even_when_related_value_is_cited(monke
     assert result.citations == []
 
 
+def test_missing_requested_value_on_separate_line_still_abstains(monkeypatch):
+    c = chunk("MAN-INKJET-CVT830#p460#01")
+    c.applicable_models = ["DCP-T830DW"]
+    c.text = "교체용 잉크병의 대략적인 출력량: 검정 7,500페이지"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "기본 제공 잉크의 인쇄 가능 페이지 수는 설명서에 명시되어 있지 않습니다.\n"
+        f"교체용 검정 잉크병은 약 7,500페이지입니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer("DCP-T830DW 기본 제공 잉크로 몇 페이지 인쇄할 수 있나요?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.citations == []
+
+
 def test_explicit_unsupported_feature_is_not_mistaken_for_missing_value():
     answer_text = "HL-L2464DW는 지원 모델 목록에 명시되어 있지 않아 미지원입니다."
     cleaned, models = module._without_missing_value_lines(

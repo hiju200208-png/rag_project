@@ -48,6 +48,7 @@ MISSING_VALUE_RE = re.compile(
     r"(?:설명서|문서|근거|제공된\s*자료).{0,40}(?:확인|찾).*수\s*없"
 )
 QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|「[^」\n]*」")
+MULTI_VALUE_REQUEST_RE = re.compile(r"(?:와|과|및|각각)")
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
@@ -249,7 +250,13 @@ def _without_missing_value_lines(question: str, answer_text: str,
         return None, []
     cleaned = "\n".join(kept)
     kept_models = [model for model in requested_models if model in cleaned]
-    return cleaned, kept_models or requested_models
+    # 단일 모델·단일 항목 질문에서 값 없음 줄만 제거하면 교체품 등 대체 수치가 답으로 남을 수 있다.
+    # 동일 모델의 복수 항목 질문은 질문에 복수 연결 표현이 있을 때만 근거가 있는 항목을 유지한다.
+    if len(requested_models) == 1 and not MULTI_VALUE_REQUEST_RE.search(question):
+        return None, []
+    if kept_models:
+        return cleaned, kept_models
+    return cleaned, requested_models
 
 
 BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
