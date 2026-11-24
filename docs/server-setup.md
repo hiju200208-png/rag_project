@@ -193,6 +193,12 @@ uv run python -m src.ops.check_endpoint https://<우리 고정 주소>.ngrok-fre
 
 ## 4. 문제가 생기면
 
+서버는 `/agent/invoke` 요청마다 `logs/agent.jsonl`에 한 줄씩 남긴다(Git 제외). 시각·HTTP 상태·내부 상태·실패 단계와 이유·근거 검증 실패로 보류했는지·지연·토큰·인용 문서와 쪽을 기록하고, **질문과 답변 원문은 남기지 않는다**(질문은 sha256 앞 16자만).
+
+```powershell
+uv run python -m src.ops.request_log --since 2026-11-24T09:00   # 그 시각 이후 요청 요약
+```
+
 | 증상 | 확인 |
 |---|---|
 | `prepare_server`: PDF 해시 불일치 | 덮어쓰지 않고 멈춘다. `--redownload`로 기존 파일을 `*.mismatch.pdf`로 백업한 뒤 다시 받는다. 다시 받은 것도 다르면(`*.part`로 남음) 공식 PDF가 바뀐 것일 수 있으니 팀에 공유 |

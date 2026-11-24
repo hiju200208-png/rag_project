@@ -1,11 +1,11 @@
 """원본 로그 → 지표. 분모 규칙은 발제문 STEP 6 기준.
 
-- Answer Accuracy   = 답변 점수 합 / 전체 채점 문항 (오류·타임아웃·누락 0, 정답형 거부 = 오답)
+- Answer Accuracy = 답변 점수 합 / 전체 채점 문항 (오류·타임아웃·누락 0, 정답형 거부 = 오답)
 - Evidence Accuracy = 근거 점수 합 / 거부 제외 정답형 (실패 문항은 0점으로 포함)
-- Hit@5             = 상위 5개 안에 정답 근거 / 정답형 문항 수
-- Abstention Acc.   = (정답형 응답 + 근거없음 올바른 거부) / 전체
-- Latency           = 완료 응답의 평균·P50·P95 ms (+ 완료 n, 오류·타임아웃 건수)
-- Tokens / Cost     = 재시도 포함 합 / 전체 시도 문항 수
+- Hit@5 = 상위 5개 안에 정답 근거 / 정답형 문항 수
+- Abstention Acc. = (정답형 응답 + 근거없음 올바른 거부) / 전체
+- Latency = 완료 응답의 평균·P50·P95 ms (+ 완료 n, 오류·타임아웃 건수)
+- Tokens / Cost = 재시도 포함 합 / 전체 시도 문항 수
 - Success / Timeout = (정상 답변+처리된 거부) / 전체, 60초 초과 / 전체
 
 공식 점수(Composite) = 100 × (0.70 × Answer + 0.30 × Evidence). Hit@5·P95·토큰·비용은 참고 지표.
@@ -13,6 +13,10 @@
 [가정] 공식 채점기의 문항별 배점은 공개되지 않았다. 여기 값은 팀 내부 추정이다.
 - 답변 점수: questions.json의 key_facts(핵심 사실) 포함 비율. key_facts가 없으면 미채점(None).
 - 근거 점수: evidence 앞 5개 중 정답 (문서, PDF 쪽)이 있으면 1, pdf_page 없이 문서만 맞으면 DOC_ONLY_CREDIT.
+- model_claims가 있으면 답변 점수는 key_facts 대신 모델별 지원·미지원 판정이 맞은 비율.
+- evidence_match: "all"이면 근거가 여러 쪽에 나뉜 문항에서 정답 쪽을 모두 찾아야 만점(찾은 비율).
+  Hit@5도 모든 쪽이 상위 5개에 있어야 True.
+- gold_chunk_ids가 있으면 청크 단위 Hit@5(hit5_chunk)도 계산 — 같은 쪽의 다른 모델·항목 행과 구분.
 """
 from __future__ import annotations
 
@@ -52,31 +56,112 @@ def answer_score(answer: str | None, key_facts: list) -> float | None:
     return hit / len(key_facts)
 
 
+# ------------------------------------------------------------------ 모델별 지원 판정 (model_claims)
+# 비교 질문("A와 B 중 ~를 지원하는 모델은?")은 key_facts 부분 문자열로 채점하면
+# 판정을 뒤바꾼 답·"둘 다 지원"도 만점이 되고, 부정 표현이 목록과 다르면 정답이 0.5가 된다.
+# model_claims = [{"model": "MFC-L2885DW", "supported": true}, ...] 이면
+# 모델마다 자기 구간의 긍정·부정으로 채점한다.
+MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z]{1,2}\d{3,4}(?:DWXL|DW)")
+# 공백을 지운 문자열(_norm) 기준. 부정을 먼저 본다("지원하지 않" 안에 "지원"이 있으므로).
+NEG_RE = re.compile(r"지원하지않|지원되지않|지원안|미지원|불가|안됩니다|되지않"
+                    r"|않습니다|않음|않으며|않고|않아|않는"
+                    r"|없습니다|없음|없으며|없고|없어|없다|아닙니다|아님|아니며|아니고|아니다")
+POS_RE = re.compile(r"지원|가능|있습니다|있음|됩니다")
+CONNECTOR_RE = re.compile(r"^(?:와|과|,|및|그리고|와함께)$")
+
+
+def _polarity(text: str) -> bool | None:
+    t = _norm(text)
+    if NEG_RE.search(t):
+        return False
+    if POS_RE.search(t):
+        return True
+    return None
+
+
+# 절 경계: 줄바꿈·문장 끝·쉼표·세미콜론, 그리고 "~이고/하고/이며/하며" 뒤 공백
+CLAUSE_SPLIT_RE = re.compile(r"[\r\n]+|(?<=[.!?。])\s+|[,，;]|(?<=이고|하고|이며|하며)\s")
+
+
+def _model_segments(answer: str) -> list[tuple[str, str]]:
+    """절마다 모델 코드 위치에서 잘라 (모델, 그 모델 구간) 목록을 만든다.
+    절의 첫 모델은 절 앞부분도 포함("지원하는 모델은 X" 형태)."""
+    out: list[tuple[str, str]] = []
+    for sent in CLAUSE_SPLIT_RE.split(answer or ""):
+        found = list(MODEL_CODE_RE.finditer(sent))
+        for i, m in enumerate(found):
+            start = 0 if i == 0 else m.start()
+            end = found[i + 1].start() if i + 1 < len(found) else len(sent)
+            out.append((m.group(), sent[start:end]))
+    return out
+
+
+def model_claims_score(answer: str | None, claims: list[dict]) -> float | None:
+    """모델별 지원 여부 판정이 맞은 비율. 같은 모델의 구간이 서로 반대로 말하면 오답."""
+    if not claims:
+        return None
+    segs = _model_segments(answer or "")
+    pols: list[bool | None] = [_polarity(text) for _, text in segs]
+    # "A와 B 모두 지원"처럼 모델 뒤가 접속어뿐인 구간은 다음 구간의 판정을 따른다.
+    for i in range(len(segs) - 2, -1, -1):
+        model, text = segs[i]
+        tail = _norm(text.split(model, 1)[-1])
+        if pols[i] is None and CONNECTOR_RE.match(tail or ","):
+            pols[i] = pols[i + 1]
+    by_model: dict[str, set[bool]] = {}
+    for (model, _), p in zip(segs, pols):
+        if p is not None:
+            by_model.setdefault(model, set()).add(p)
+    hit = 0
+    for c in claims:
+        got = by_model.get(c["model"])
+        if got:
+            hit += got == {bool(c["supported"])}
+        elif not c["supported"]:
+            # 언급이 없는 모델의 미지원은 다른 모델을 "X만 지원"으로 한정한 경우만 인정
+            hit += any(p is True and f"{m}만" in _norm(t).upper()
+                       for (m, t), p in zip(segs, pols) if m != c["model"])
+    return hit / len(claims)
+
+
 def _gold_set(gold: list[dict]) -> set[tuple[str, int]]:
     return {(g["document_id"], int(g["pdf_page"])) for g in gold}
 
 
-def evidence_score(evidence: list[dict], gold: list[dict]) -> float:
+def evidence_score(evidence: list[dict], gold: list[dict], require_all: bool = False) -> float:
+    """require_all이면 정답 쪽이 여러 개일 때 찾은 쪽 비율(전부 찾아야 1)."""
     top = [e for e in (evidence or [])[:EVIDENCE_SCORED] if isinstance(e, dict)]
     gold_pages = _gold_set(gold)
-    if any((e.get("document_id"), e.get("pdf_page")) in gold_pages for e in top):
-        return 1.0
+    found = {(e.get("document_id"), e.get("pdf_page")) for e in top} & gold_pages
+    if found:
+        return len(found) / len(gold_pages) if require_all else 1.0
     gold_docs = {d for d, _ in gold_pages}
     if any(e.get("pdf_page") is None and e.get("document_id") in gold_docs for e in top):
         return DOC_ONLY_CREDIT
     return 0.0
 
 
-def hit_at_k(retrieved_chunk_ids: list[str] | None, gold: list[dict], k: int = HIT_K) -> bool | None:
-    """chunk_id(문서#p쪽#순번)에서 쪽을 읽어 정답 쪽이 상위 k개에 있는지. ID가 없으면 None."""
+def hit_at_k(retrieved_chunk_ids: list[str] | None, gold: list[dict], k: int = HIT_K,
+             require_all: bool = False) -> bool | None:
+    """chunk_id(문서#p쪽#순번)에서 쪽을 읽어 정답 쪽이 상위 k개에 있는지. ID가 없으면 None.
+    require_all이면 정답 쪽이 모두 상위 k개에 있어야 True."""
     if not retrieved_chunk_ids:
         return None
     gold_pages = _gold_set(gold)
+    pages = set()
     for cid in retrieved_chunk_ids[:k]:
         m = CHUNK_ID_PAGE.match(cid or "")
-        if m and (m["doc"], int(m["page"])) in gold_pages:
-            return True
-    return False
+        if m:
+            pages.add((m["doc"], int(m["page"])))
+    return gold_pages <= pages if require_all else bool(gold_pages & pages)
+
+
+def chunk_hit_at_k(retrieved_chunk_ids: list[str] | None, gold_chunk_ids: list[str] | None,
+                   k: int = HIT_K) -> bool | None:
+    """정답 청크(사양 행) 자체가 상위 k개에 있는지. 정답 청크 라벨이나 검색 ID가 없으면 None."""
+    if not gold_chunk_ids or not retrieved_chunk_ids:
+        return None
+    return bool(set(gold_chunk_ids) & set(retrieved_chunk_ids[:k]))
 
 
 def score_item(question: dict, row: dict) -> dict:
@@ -84,13 +169,16 @@ def score_item(question: dict, row: dict) -> dict:
     answerable = question.get("answerable", True)
     completed = row["kind"] == "ok" and not row.get("contract_fail", False)
     abstained = bool(row.get("abstained")) if completed else False
+    require_all = question.get("evidence_match") == "all"
     s = {"completed": completed, "abstained": abstained, "answer": 0.0, "evidence": None,
-         "hit5": None, "abstain_ok": False, "unjust_refusal": False}
+         "hit5": None, "hit5_chunk": None, "abstain_ok": False, "unjust_refusal": False}
 
     if not completed:  # 오류·타임아웃·형식 오류 = 0점 (답변·근거 분모 모두 포함)
         if answerable:
             s["hit5"] = False
             s["evidence"] = 0.0
+            if question.get("gold_chunk_ids"):
+                s["hit5_chunk"] = False
         return s
 
     if not answerable:
@@ -98,13 +186,19 @@ def score_item(question: dict, row: dict) -> dict:
         s["answer"] = 1.0 if abstained else 0.0
         return s
 
-    s["hit5"] = hit_at_k(row.get("retrieved_chunk_ids"), question.get("gold_evidence", []))
+    s["hit5"] = hit_at_k(row.get("retrieved_chunk_ids"), question.get("gold_evidence", []),
+                         require_all=require_all)
+    s["hit5_chunk"] = chunk_hit_at_k(row.get("retrieved_chunk_ids"), question.get("gold_chunk_ids"))
     if abstained:  # 정답형 거부 = 오답, Evidence 분모에서 제외
         s["unjust_refusal"] = True
         return s
     s["abstain_ok"] = True
-    s["answer"] = answer_score(row.get("answer"), question.get("key_facts", []))
-    s["evidence"] = evidence_score(row.get("evidence") or [], question.get("gold_evidence", []))
+    if question.get("model_claims"):
+        s["answer"] = model_claims_score(row.get("answer"), question["model_claims"])
+    else:
+        s["answer"] = answer_score(row.get("answer"), question.get("key_facts", []))
+    s["evidence"] = evidence_score(row.get("evidence") or [], question.get("gold_evidence", []),
+                                   require_all=require_all)
     return s
 
 
@@ -123,6 +217,8 @@ def summarize(rows: list[dict]) -> dict:
     unscored = sum(1 for s in sc if s["answer"] is None)
     ev = [s["evidence"] for s in sc if s["evidence"] is not None]
     hits = [r["scores"]["hit5"] for r in answerable if r["scores"]["hit5"] is not None]
+    chunk_hits = [r["scores"].get("hit5_chunk") for r in answerable
+                  if r["scores"].get("hit5_chunk") is not None]
     lat = [r["latency_ms"] for r in rows if r["scores"]["completed"]]
     tokens = [(r.get("usage") or {}).get("total_tokens") or 0 for r in rows]
 
@@ -140,6 +236,8 @@ def summarize(rows: list[dict]) -> dict:
         "evidence_n": len(ev),
         "hit_at_5": _avg([float(h) for h in hits]),
         "hit_n": len(hits),
+        "hit_at_5_chunk": _avg([float(h) for h in chunk_hits]),  # gold_chunk_ids 라벨이 있는 문항만
+        "hit_chunk_n": len(chunk_hits),
         "abstention_accuracy": _avg([float(s["abstain_ok"]) for s in sc]),
         "unjust_refusals": sum(s["unjust_refusal"] for s in sc),
         "success_rate": _avg([float(s["completed"]) for s in sc]),

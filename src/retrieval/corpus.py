@@ -77,6 +77,10 @@ class ChunkStore:
         """순서를 유지한다."""
         return [self.get(i) for i in chunk_ids]
 
+    def ids_in_section(self, prefix: str) -> set[str]:
+        """절(section)이 prefix로 시작하는 청크 (예: '부록 > 사양' = 두 설명서의 사양표)."""
+        return {i for i, c in self._by_id.items() if (c.section or "").startswith(prefix)}
+
     def ids_for_model(self, model: str) -> set[str]:
         """그 모델에 적용되는 청크만 (applicable_models에 모델 코드가 있는 것)."""
         return {i for i, c in self._by_id.items() if model in c.applicable_models}

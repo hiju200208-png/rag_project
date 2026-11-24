@@ -4,6 +4,7 @@
     "question": "DCP-T830DW는 어떤 방식의 프린터입니까?",
     "type": "spec",
     "gold_evidence": [{"document_id": "MAN-INKJET-CVT830", "pdf_page": 456}],
+    "key_facts": ["잉크젯"],
     "answerable": true
   },
   {
@@ -11,6 +12,7 @@
     "question": "MFC-L2885DW의 인쇄 방법은 무엇입니까?",
     "type": "spec",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+    "key_facts": [["전자사진"]],
     "answerable": true
   },
   {
@@ -18,6 +20,7 @@
     "question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?",
     "type": "spec",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+    "key_facts": [["920W", "920 W", "920와트"]],
     "answerable": true
   },
   {
@@ -25,6 +28,7 @@
     "question": "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
     "type": "spec",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 624}],
+    "key_facts": [["0°C~40°C", "0~40°C", "0℃~40℃", "0~40℃", "0도~40도", "0~40도", "0°C에서40°C", "0°C부터40°C", "0℃에서40℃", "0℃부터40℃", "0도에서40도", "0도부터40도"]],
     "answerable": true
   },
   {
@@ -32,6 +36,7 @@
     "question": "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
     "type": "spec",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}],
+    "key_facts": [["270W", "270와트"]],
     "answerable": true
   },
   {
@@ -39,6 +44,7 @@
     "question": "HL-L2464DW와 MFC-L2805DW 중 유선 LAN(이더넷)을 지원하는 모델은 무엇입니까?",
     "type": "model_distinction",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 627}],
+    "key_facts": ["MFC-L2805DW"],
     "answerable": true
   },
   {
@@ -46,6 +52,7 @@
     "question": "HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?",
     "type": "model_distinction",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 623}],
+    "key_facts": [["10.1kg", "10.1킬로그램"], ["11.4kg", "11.4킬로그램"]],
     "answerable": true
   },
   {
@@ -53,6 +60,7 @@
     "question": "MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?",
     "type": "compound",
     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 625}],
+    "key_facts": [["208mm", "208밀리"], ["207.4mm", "207.4밀리"]],
     "answerable": true
   },
   {
