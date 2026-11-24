@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
-from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR
+from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
@@ -614,14 +614,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
+    context_limit = int(GENERATION["max_context_chunks"])
+    # Preserve a separately adopted comparison-context baseline if configured.
+    if len(requested_models) >= 2:
+        context_limit = int(GENERATION.get("max_context_chunks_comparison", context_limit))
     try:
         rerank_input_tokens = 0
         rerank_output_tokens = 0
-        if config == "C_rerank":
+        if config == "C_rerank" or (config == "B_hybrid" and RETRIEVAL[config].get("adaptive_retrieval", False)):
             search = retrieve_detailed(question, method=config, models=requested_models or None)
             retrieval = search.result
             rerank_input_tokens = search.llm_usage.input_tokens
             rerank_output_tokens = search.llm_usage.output_tokens
+            context_decision = getattr(search, "context_decision", None)
+            if context_decision is not None:
+                context_limit = max(context_limit, context_decision.context_k)
         else:
             retrieval = retrieve(question, method=config, models=requested_models or None)
     except RetrievalError as exc:
@@ -671,7 +678,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     try:
-        chunks = get_chunks(ids[: int(GENERATION["max_context_chunks"])])
+        chunks = get_chunks(ids[:context_limit])
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,

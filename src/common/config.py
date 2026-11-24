@@ -99,7 +99,9 @@ RETRIEVAL = {
                  "family_comparison_scope": True,
                  # 절차 다음 단계 보장: 질문이 순서("~한 다음")를 물을 때 상위 window 절차 청크의 다음 단계를 바로 뒤에.
                  # 쪽을 넘어 끊긴 절차용. 0이면 끔
-                 "procedure_next_step": {"window": 0}},
+                 "procedure_next_step": {"window": 0},
+                 # B05: lexical candidate diagnosis, prefix context, bounded recovery; validate before enabling.
+                 "adaptive_retrieval": False},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.
