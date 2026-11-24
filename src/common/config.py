@@ -90,7 +90,13 @@ RETRIEVAL = {
                  # (src/retrieval/multi_query.py, 하위 질의 합 = 원래 질의 1개 무게). 추가 임베딩 호출 0.
                  # 11/24 실측(B_hybrid): 분해 12문항(조건 변형) Top5 근거·Recall@20 불변, MRR 자체29 0.891 → 0.897,
                  # DEV10·QSG15·생성80 dev+val 불변 → Top5 근거 확보 개선이 없어 **기본 끔**
-                 "query_decomposition": False},
+                 "query_decomposition": False,
+                 # 제품군 비교 범위: "DCP 모델과 다른 점"처럼 모델군을 비교 대상으로 지목하면 같은 설명서의 그 모델군을
+                 # 별도 그룹으로 찾아 번갈아 섞는다 (multi_query.family_comparison_groups). 추가 임베딩 0
+                 "family_comparison_scope": False,
+                 # 절차 다음 단계 보장: 질문이 순서("~한 다음")를 물을 때 상위 window 절차 청크의 다음 단계를 바로 뒤에.
+                 # 쪽을 넘어 끊긴 절차용. 0이면 끔
+                 "procedure_next_step": {"window": 0}},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.

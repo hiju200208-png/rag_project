@@ -65,6 +65,23 @@ def family_models(model: str) -> tuple[str, ...]:
     return (model,)
 
 
+def family_comparison_groups(analysis: QueryAnalysis | None, filter_models: list[str]) -> list[list[str]]:
+    """확정 모델과 다른 모델군을 비교 대상으로 지목한 질문("DCP 모델과 다른 점")의 추가 모델 그룹.
+
+    같은 설명서(metadata.json)의 지정 모델 중 그 모델군 접두어를 가진 모델들. 범위 밖·다른 설명서 모델은 넣지 않는다.
+    fallback·모델 미확정이면 빈 목록 (기존 검색).
+    """
+    if analysis is None or analysis.fallback_required or not filter_models or not analysis.compared_families:
+        return []
+    manual = dict.fromkeys(m for t in filter_models for m in family_models(t))
+    out = []
+    for fam in analysis.compared_families:
+        group = [m for m in manual if m.split("-")[0] == fam and m not in filter_models]
+        if group:
+            out.append(group)
+    return out
+
+
 def _label_rx(label: str) -> re.Pattern:
     # 더 긴 낱말의 일부("저소음" 안의 "소음")는 지우지 않는다. 뒤에 조사가 붙는 것은 허용
     return re.compile(r"(?<![가-힣A-Za-z0-9])" + r"\s*".join(re.escape(p) for p in label.split()), re.IGNORECASE)

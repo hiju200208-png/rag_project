@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 import numpy as np
 
@@ -86,6 +87,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     analysis = analyze(query)
     hits: Hits = []
     decomp = None
+    family_groups: list[list[str]] = []
     before_rank: dict[str, int] = {}
     usage, rerank_info = LlmUsage(), None
     if query.strip() and k > 0:
@@ -98,6 +100,11 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
 
         base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
+        # 제품군 비교 ("MFC-T930DW … DCP 모델과 다른 점"): 지목한 모델군을 별도 그룹으로 찾아 번갈아 섞는다.
+        # filter_models(결과 계약)는 그대로, 비교 질문처럼 재정렬·1단계 보장은 하지 않는다
+        family_groups = (multi_query.family_comparison_groups(analysis, filter_models)
+                         if method != "A_vector" and RETRIEVAL[base].get("family_comparison_scope", False) else [])
+        groups = groups + family_groups
         lists = [_search_one(_group_query(search_query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
         if method != "A_vector" and RETRIEVAL[base].get("query_decomposition", False):
@@ -111,10 +118,11 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                     rrf_k=RETRIEVAL[base]["rrf_k"])
         rerank_cfg = RETRIEVAL["C_rerank"]
         skip_rerank = (method == "C_rerank" and rerank_cfg.get("single_model_only", False)
-                       and len(filter_models) != 1)
+                       and (len(filter_models) != 1 or bool(family_groups)))
         if skip_rerank:
             # 모델 미지정·비교 질문은 B 순서 유지. 재정렬 LLM 호출·토큰 0.
-            reason = "comparison" if len(filter_models) >= 2 else "no_model"
+            reason = ("comparison" if len(filter_models) >= 2 else "family_comparison" if family_groups
+                      else "no_model")
             rerank_info = {"skipped": reason, "fallback": None, "fallback_detail": None, "latency_ms": 0.0,
                            "usage": usage.as_dict(), "prompt_version": rerank_cfg["prompt_version"]}
         elif method == "C_rerank":
@@ -127,9 +135,13 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         hits = interleave(lists, k) if len(lists) > 1 else lists[0][:k]
         step = RETRIEVAL.get(base, {}).get("procedure_first_step")
         # 비교 질문은 모델마다 절차가 따로 있어 1단계를 끼워 넣으면 다른 모델의 근거가 밀린다 (cmp11 CP07 실측)
-        comparison = len(filter_models) >= 2
+        comparison = len(filter_models) >= 2 or bool(family_groups)
         if step and int(step.get("window", 0)) > 0 and not comparison:
             hits = ensure_first_step(hits, store, int(step["window"]), k)
+        nxt = RETRIEVAL.get(base, {}).get("procedure_next_step")
+        if (nxt and int(nxt.get("window", 0)) > 0 and not comparison
+                and any("pre_post_step" in r.attributes for r in analysis.requirements)):
+            hits = ensure_next_step(hits, store, int(nxt["window"]), k)
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))
@@ -219,6 +231,47 @@ def ensure_first_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hit
             i += 1  # 넣은 1단계를 건너뛰고 원래 청크로
         elif first:
             done.add(first)
+        i += 1
+    return out[:k]
+
+
+def _next_step_map(store: ChunkStore) -> dict[str, str]:
+    """절차 청크 → 같은 절차의 바로 다음 청크 (_first_step_map과 같은 절차 경계). 쪽을 넘어 끊긴 절차를 잇기 위해."""
+    cached = getattr(store, "_next_step_map", None)
+    if cached is None:
+        first_of = _first_step_map(store)
+        starts = set(first_of.values())
+        groups: dict[tuple, list] = {}
+        for c in store.all():
+            if c.chunk_type == "procedure":
+                groups.setdefault((c.document_id, c.section, tuple(c.applicable_models)), []).append(c)
+        out: dict[str, str] = {}
+        for chunks in groups.values():
+            chunks.sort(key=lambda c: (c.pdf_page, c.chunk_id))
+            for a, b in pairwise(chunks):
+                pa = a.chunk_id if a.chunk_id in starts else first_of.get(a.chunk_id)
+                if pa and pa == first_of.get(b.chunk_id):
+                    out[a.chunk_id] = b.chunk_id
+        store._next_step_map = out
+        cached = out
+    return cached
+
+
+def ensure_next_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hits:
+    """질문이 순서("~한 다음")를 묻고 상위 window 안 절차 청크의 다음 단계 청크가 window 밖이면, 그 바로 뒤에 넣는다.
+
+    ensure_first_step과 같은 방식 (길이 k 유지, 점수는 앞 청크 점수). 정답 위치가 아니라 같은 절차의 연속성만 쓴다.
+    """
+    next_of = _next_step_map(store)
+    out = list(hits)
+    i = 0
+    while i < min(window, len(out)):
+        cid, score = out[i]
+        nxt = next_of.get(cid)
+        if nxt and nxt not in {c for c, _ in out[:window]}:
+            out = [h for h in out if h[0] != nxt]
+            out.insert(i + 1, (nxt, score))
+            i += 1
         i += 1
     return out[:k]
 
