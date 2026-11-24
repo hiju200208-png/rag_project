@@ -267,3 +267,16 @@ def test_official_dev_evidence_pages_unchanged(chunks, page, needle, models):
     assert hits, (page, needle)
     if models is not None:
         assert any(c["applicable_models"] == models for c in hits)
+
+
+# ---- 글자 간격으로 표 칸 나누기 (자체 사양셋 SPEC-05 · 06 정답 행)
+@pytest.mark.parametrize("doc, page, needle", [
+    (INK, 462, "자동 양면 인쇄 › 용지 크기: A4, Letter, Executive, A5"),   # SPEC-05
+    (LASER, 625, "용지함 (표준) › 최대 용지 용량: 일반 용지(80 g/m2) 최대 250매"),  # SPEC-06
+    (INK, 460, "용지 부족 수신: 최대 170매"),
+    (INK, 459, "문서 크기 › ADF 너비: 139.7 - 215.9mm"),
+    (LASER, 624, "문서 크기 › 스캐너 유리 길이: 최대 300 mm"),
+    (LASER, 625, "수동 급지 슬롯 › 용지 유형: 일반 용지"),
+])
+def test_table_cells_split_by_character_gap(chunks, doc, page, needle):
+    assert needle in text_on(chunks, doc, page)

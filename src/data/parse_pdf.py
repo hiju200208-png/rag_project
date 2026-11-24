@@ -56,6 +56,40 @@ def _is_superscript(span: dict, base_size: float) -> bool:
     return span["size"] < base_size * 0.9 and re.fullmatch(r"[\s\d]+", span["text"]) is not None
 
 
+CELL_GAP = 3.0  # 표 칸(9.5pt) 안 글자 사이가 이만큼 벌어지면 다른 칸 (실측 6.2pt, 띄어쓰기는 공백 글자라 0)
+INLINE_MODELS = re.compile(r"^\(\s*(DCP|MFC|HL)-")
+
+
+def raw_spans(line: dict) -> list[dict]:
+    """rawdict 줄의 span을 dict 형식(text 포함)으로 바꾸고, 표 칸 크기(9.5pt) span은 글자 간격으로 칸을 나눈다.
+
+    잉크젯 462쪽 "자동 양면 인쇄용지 종류일반 용지, 재생 용지", 레이저 625쪽 "최대 용지 용량일반 용지(80 g/m2)
+    최대 250매"는 항목 이름 칸과 값 칸이 span 하나로 나온다. 칸 경계에만 6.2pt 간격이 있어서 그 자리에서 자르고,
+    뒤 조각에 cell_start 표시를 붙인다 (split_cells가 새 칸으로 나눔). 두 설명서 24줄 (2026-11-24 조사).
+    """
+    out = []
+    for s in line["spans"]:
+        chars = s["chars"]
+        pieces: list[list[dict]] = [[]]
+        for i, c in enumerate(chars):
+            prev = chars[i - 1] if i else None
+            if (prev is not None and round(s["size"], 1) == 9.5 and c["c"].strip() and prev["c"].strip()
+                    and c["bbox"][0] - prev["bbox"][2] >= CELL_GAP):
+                pieces.append([])
+            pieces[-1].append(c)
+        # 머리 칸 뒤 괄호 모델 목록("자동 양면 송신" + "(MFC-L2885DW/…)")은 같은 칸으로 둔다 (table_rows가 행 범위로 씀)
+        for j in range(len(pieces) - 1, 0, -1):
+            if INLINE_MODELS.match("".join(c["c"] for c in pieces[j])):
+                pieces[j - 1] += pieces.pop(j)
+        for j, p in enumerate(pieces):
+            if not p:
+                continue
+            bbox = s["bbox"] if len(pieces) == 1 else (p[0]["bbox"][0], s["bbox"][1], p[-1]["bbox"][2], s["bbox"][3])
+            out.append({**{k: v for k, v in s.items() if k != "chars"}, "bbox": bbox,
+                        "text": "".join(c["c"] for c in p), "cell_start": j > 0})
+    return out
+
+
 def split_cells(spans: list[dict]) -> list[list[dict]]:
     """한 줄로 추출됐지만 실제로는 표의 다른 칸에 있는 span들을 칸별로 나눈다.
 
@@ -77,7 +111,7 @@ def split_cells(spans: list[dict]) -> list[list[dict]]:
         bullet = s["text"].strip() == "•" and last_ink is not None
         after_note = (gap and last_ink is not None and _is_superscript(last_ink, base)
                       and not _is_superscript(s, base))
-        if bullet or after_note:
+        if bullet or after_note or (s.get("cell_start") and last_ink is not None):
             groups.append([])
         groups[-1].append(s)
         gap, last_ink = False, s
@@ -86,9 +120,10 @@ def split_cells(spans: list[dict]) -> list[list[dict]]:
 
 def page_lines(page: pymupdf.Page) -> list[dict]:
     lines = []
-    for block in page.get_text("dict")["blocks"]:
+    for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
-            groups = split_cells(line["spans"]) if line["spans"] else []
+            spans = raw_spans(line)
+            groups = split_cells(spans) if spans else []
             whole = len(groups) == 1
             for spans in groups:
                 text = "".join(s["text"] for s in spans).strip()
