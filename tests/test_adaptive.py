@@ -7,9 +7,9 @@ from src.retrieval.adaptive import choose_context, diagnose, recover_lists
 
 
 def req(rid="R1", model="DCP-A123", item="인쇄 속도", **kw):
-    data = dict(requirement_id=rid, model=model, item=item, scope_kind="model_specific",
-                answer_type="value", expected_evidence_type=("spec_table",), conditions=(),
-                attributes=(), clause="인쇄 속도는 얼마인가요?")
+    data = {"requirement_id": rid, "model": model, "item": item, "scope_kind": "model_specific",
+                "answer_type": "value", "expected_evidence_type": ("spec_table",), "conditions": (),
+                "attributes": (), "clause": "인쇄 속도는 얼마인가요?"}
     return NS(**(data | kw))
 
 

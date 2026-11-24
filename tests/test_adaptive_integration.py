@@ -59,7 +59,7 @@ def mock_search(monkeypatch, *, missing=False):
     monkeypatch.setattr(base, "ensure_first_step", lambda hits, *a: hits)
     monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "query_decomposition", False)
     monkeypatch.setitem(config.GENERATION, "max_context_chunks", 5)
-    env = dict(store=NS(get=chunks.__getitem__), bm25=NS(), vector=NS(embed=embedding))
+    env = {"store": NS(get=chunks.__getitem__), "bm25": NS(), "vector": NS(embed=embedding)}
     return env, embedding_calls, search_calls
 
 
