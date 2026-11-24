@@ -16,7 +16,7 @@ for c in context:
 | 항목 | 약속 |
 |---|---|
 | `retrieve()` 반환 | `RetrievalResult`. `candidates`는 `rank` 1부터, 최대 `k`개 |
-| 모델 필터 | `models=None`이면 `model_codes.extract(question)`. 찾은 모델이 `applicable_models`에 있는 청크만 후보. 모델이 없으면 필터 없음. 범위 밖 모델만 있는 질문도 필터 없이 검색하므로 out_of_scope 판정은 생성 쪽에서 `extract_out_of_scope()`로 |
+| 모델 필터 | `models=None`이면 `model_codes.extract(question)` (B03부터 경계 인식·유일한 축약형 확정, 자세히는 docs/query-understanding.md). 찾은 모델이 `applicable_models`에 있는 청크만 후보. 모델이 없으면 필터 없음. 범위 밖 모델만 있는 질문도 필터 없이 검색하므로 out_of_scope 판정은 생성 쪽에서 `extract_out_of_scope()`로 |
 | 비교 질문 | 모델 2개 이상이면 모델별 후보를 번갈아 섞어 상위 5개에 각 모델 근거가 들어가게 한다 |
 | `filter_models` | 실제로 적용한 모델 목록 (로그·화면용) |
 | 후보 0개 | 오류 아님. `candidates=[]` → 생성 쪽 근거 부족 판단 |
@@ -55,6 +55,12 @@ out.rerank            # fallback(실패 이유 또는 None)·latency_ms·prompt_
 | 시간 | 질문 임베딩 최악 ~17초 + 재정렬 최악 15초(=32초) → 생성에 약 28초 남김. 실측 재정렬 지연 중앙 4.8초·최대 9.6초 (11/24 4종 색인 288회: 중앙 4.8초·P95 10.3초·최대 14.4초) |
 | before_rank | 재정렬 전 **B_hybrid 최종 순위** (비교 질문도 모델별 지역 순위가 아니라 번갈아 섞은 최종 순위). k보다 크면 B top-k 밖에 있던 후보 |
 | 필터 | 재정렬은 순서만 바꾼다. 모델 필터 밖 청크가 새로 들어오지 않는다 |
+
+### 질문 이해 결과 (B03, 내부용)
+
+`out.query_analysis` (`src.retrieval.query_understanding.QueryAnalysis`, `as_dict()`로 JSON) — 모델 인식 상태, 의도,
+모델별·항목별 요구사항(`coverage_key=(model, item)`), fallback 여부. **검색 순서·필터·공식 API 응답은 바꾸지 않는다.**
+규칙 기반 추출값이며 공식 문서로 검증된 사실이 아니다. 정책·필드: docs/query-understanding.md
 
 색인 준비 (서버 PC):
 
