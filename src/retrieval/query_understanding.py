@@ -53,7 +53,7 @@ INTENTS: dict[str, re.Pattern] = {
     "maintenance": _rx(r"청소", r"세척", r"교체", r"클리닝", r"점검", r"보관", r"운반", r"소모품", r"토너", r"드럼",
                        r"보충", r"리필"),
     "comparison": _rx(r"비교", r"차이", r"다른\s*점", r"다르", r"둘\s*다", r"각각", r"어느\s*(?:쪽|모델|것)",
-                      r"같은가", r"동일"),
+                      r"같은가", r"동일", r"다른가", r"달라", r"다릅"),
     "condition_exception": _rx(r"경우", r"때(?:는|에|만)?\b", _IF, r"조건", r"제외", r"예외", r"제한", r"외에", r"만\s*가능"),
     "numeric_range": _rx(r"범위", r"최대", r"최소", r"이상", r"이하", r"부터", r"까지", r"몇", r"얼마"),
     "feature_relation": _rx(r"동시에", r"함께", r"같이\s*(?:사용|쓰|쓸)", r"병행", r"중\s*하나", r"또는", r"혹은",
@@ -128,6 +128,8 @@ RELATIONS: dict[str, re.Pattern] = {
 COMMON_SCOPE = _rx(r"모든\s*모델", r"전\s*모델", r"공통", r"제품군", r"시리즈", r"잉크젯\s*모델", r"레이저\s*모델",
                    r"모델\s*(?:전부|모두)")
 # 문장 끝·접속어·'~하고,' 연결에서 조각을 나눈다
+# 모델군 이름으로 비교 대상을 지목 ("DCP 모델과 다른 점"). 특정 모델 코드가 아니라 모델군 접두어 + 모델/제품
+_FAMILY_MENTION = re.compile(r"(?<![A-Za-z0-9-])(DCP|MFC|HL)\s*(?:모델|제품|기종|시리즈)", re.IGNORECASE)
 _CLAUSE_SPLIT = re.compile(r"[?？!]\s*|(?<=[.。])\s+|(?<=고),\s+|\s(?:그리고|또한|그리고\s*나서|그다음에?|그\s*다음에?)\s")
 # "일반 모드와 저소음 모드에서 각각" 같은 한 항목의 조건 변형 두 개
 _VARIANT = re.compile(r"(\S+(?:\s\S+)?)(?:와|과)\s+(\S+(?:\s\S+)?)")
@@ -170,6 +172,8 @@ class QueryAnalysis:
     confidence_status: str                             # high | medium | low
     fallback_required: bool                            # True = 분해 결과를 쓰지 말고 기존 검색 동작 유지
     fallback_reasons: tuple[str, ...] = ()
+    # 확정 모델과 다른 모델군을 비교 대상으로 지목 ("MFC-T930DW … DCP 모델과 다른 점" → ("DCP",)). 추출값일 뿐
+    compared_families: tuple[str, ...] = ()
     source: str = "rule_extraction"                    # 공식 문서로 검증된 사실이 아님
     extra: dict = field(default_factory=dict)
 
@@ -316,6 +320,11 @@ def analyze(question: str) -> QueryAnalysis:
         relations.append("multi_part")  # 조각마다 적용 모델이 다름 → 질문 전체에 같은 필터를 걸면 안 되는 질문
     if common_scope and targets:
         relations.append("model_plus_family_common")
+    own_families = {t.split("-")[0] for t in targets}
+    compared = tuple(dict.fromkeys(m.group(1).upper() for m in _FAMILY_MENTION.finditer(text)
+                                   if m.group(1).upper() not in own_families)) if targets and "comparison" in intents else ()
+    if compared:
+        relations.append("family_comparison")
 
     dependency = None
     if status == STATUS_NONE:
@@ -342,4 +351,4 @@ def analyze(question: str) -> QueryAnalysis:
         unresolved_mentions=unresolved, question_intents=tuple(intents), features=_features(text),
         relation_types=tuple(dict.fromkeys(relations)), requirements=tuple(requirements),
         model_dependency_hint=dependency, confidence_status=confidence, fallback_required=bool(reasons),
-        fallback_reasons=tuple(reasons), extra={"short_forms": rec.short_forms})
+        fallback_reasons=tuple(reasons), compared_families=compared, extra={"short_forms": rec.short_forms})

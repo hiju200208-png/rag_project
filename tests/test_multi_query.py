@@ -152,3 +152,48 @@ def test_run_subqueries_for_conditional_recovery():
     calls = []
     out = multi_query.run_subqueries(p, lambda t, ms: calls.append(ms) or [("c", 1.0)], only={"R2"})
     assert list(out) == [("R2",)] and calls == [["MFC-T930DW"]]
+
+
+# --- 제품군 비교 범위·절차 다음 단계 (11/24 미확보 근거 분석 후속) ---
+def test_family_comparison_groups_same_manual_only():
+    a = analyze("MFC-T930DW에서 무선 설정 순서는 무엇이고 DCP 모델과 다른 점은 무엇인가요?")
+    assert a.compared_families == ("DCP",) and "family_comparison" in a.relation_types
+    groups = multi_query.family_comparison_groups(a, ["MFC-T930DW"])
+    assert len(groups) == 1 and groups[0] and all(m.startswith("DCP-T") for m in groups[0])  # 같은 잉크젯 설명서만
+    assert "MFC-T930DW" not in groups[0]
+
+
+@pytest.mark.parametrize("q", [
+    "MFC-T930DW 같은 MFC 모델의 무게는?",       # 자기 모델군 언급은 비교 대상 아님
+    "DCP 모델의 무게는?",                       # 확정 모델 없음
+    "MFC-T930DW 무게와 DCP 모델",                # 비교 의도 없음
+])
+def test_no_family_comparison(q):
+    a = analyze(q)
+    assert multi_query.family_comparison_groups(a, list(a.requested_models)) == []
+
+
+def test_family_comparison_search_keeps_filter_and_skips_rerank(env, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "family_comparison_scope", True)
+    q = "MFC-T930DW 무선 설정은 DCP 모델과 어떻게 다른가요?"
+    out = search_with(q, method="C_rerank", k=20, models=None, llm_fn=lambda p: pytest.fail("rerank called"), **env)
+    assert out.result.filter_models == ["MFC-T930DW"]  # 결과 계약은 그대로
+    assert out.rerank["skipped"] == "family_comparison"
+
+
+def test_next_step_inserted_after_predecessor(env):  # noqa: F811
+    from src.retrieval.base import _next_step_map, ensure_next_step
+
+    store = env["store"]
+    nxt = _next_step_map(store)
+    if not nxt:
+        pytest.skip("fixture has no multi-chunk procedure")
+    a, b = next(iter(nxt.items()))
+    hits = [(a, 1.0)] + [(f"x{i}", 0.5) for i in range(10)]
+    out = ensure_next_step(hits, store, window=5, k=20)
+    assert out[0][0] == a and out[1][0] == b and len(out) == 12
+
+
+def test_next_step_default_off():
+    assert config.RETRIEVAL["B_hybrid"]["procedure_next_step"]["window"] == 0
+    assert config.RETRIEVAL["B_hybrid"]["family_comparison_scope"] is False
