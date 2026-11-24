@@ -782,8 +782,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
-    if reply.text.strip() == INSUFFICIENT_MARKER and _should_retry_insufficient(
-        question, requested_models, chunks
+    if (
+        reply.text.strip() == INSUFFICIENT_MARKER
+        and retry_count == 0
+        and time.perf_counter() - started < GROUNDING_RETRY_START_DEADLINE_S
+        and _should_retry_insufficient(question, requested_models, chunks)
     ):
         retry_count += 1
         try:
@@ -792,26 +795,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             input_tokens += exc.input_tokens
             output_tokens += exc.output_tokens
             return insufficient_result()
-        except TimeoutError as exc:
-            return AgentResult(
-                status=Status.TIMEOUT,
-                requested_models=requested_models,
-                retrieved_chunk_ids=ids[:20],
-                answer="답변 재검토 시간이 제한을 초과했습니다.",
-                failed_stage="timeout",
-                error=str(exc),
-                metrics=current_metrics(),
-            )
-        except GenerationError as exc:
-            return AgentResult(
-                status=Status.GENERATION_ERROR,
-                requested_models=requested_models,
-                retrieved_chunk_ids=ids[:20],
-                answer="답변 재검토 단계에서 오류가 발생했습니다.",
-                failed_stage="generation",
-                error=str(exc),
-                metrics=current_metrics(),
-            )
+        except (TimeoutError, GenerationError):
+            # 선택적 재검토가 실패해도 이미 얻은 정상 보류 응답을 장애로 바꾸지 않는다.
+            return insufficient_result()
         input_tokens += reconsidered.input_tokens
         output_tokens += reconsidered.output_tokens
         reply = reconsidered
@@ -840,6 +826,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
             evidence_chunks = _cited_chunks(subset, chunks)
             first_failed = False
+    if first_failed and retry_count:
+        # 보류 재검토 또는 빈 답 재생성 후에는 세 번째 LLM 호출을 시작하지 않는다.
+        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+        if not subset:
+            return grounding_error_result("재검토 답변의 근거 검증에 실패했습니다")
+        reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
+        first_failed = False
     if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
         if not subset:

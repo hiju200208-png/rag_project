@@ -1251,6 +1251,81 @@ def test_simple_single_value_abstention_is_not_reconsidered(monkeypatch):
     assert len(prompts) == 1
 
 
+def test_initial_abstention_is_not_reconsidered_after_time_budget(monkeypatch):
+    dcp = chunk("MAN-INKJET-CVT830#p55#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    mfc = chunk("MAN-INKJET-CVT830#p432#01")
+    mfc.applicable_models = ["MFC-T930DW"]
+    patch_retrieval(monkeypatch, [dcp.chunk_id, mfc.chunk_id], [dcp, mfc])
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3)
+
+    clock = iter([0.0, module.GROUNDING_RETRY_START_DEADLINE_S, 25.1])
+    monkeypatch.setattr(module, "_call_llm", fake_llm)
+    monkeypatch.setattr(module.time, "perf_counter", lambda: next(clock))
+
+    result = module.answer("DCP-T530DW와 MFC-T930DW의 메뉴는 각각 어디입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+
+
+def test_failed_abstention_reconsideration_does_not_make_third_call(monkeypatch):
+    dcp = chunk("MAN-INKJET-CVT830#p55#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    mfc = chunk("MAN-INKJET-CVT830#p432#01")
+    mfc.applicable_models = ["MFC-T930DW"]
+    patch_retrieval(monkeypatch, [dcp.chunk_id, mfc.chunk_id], [dcp, mfc])
+    replies = iter([
+        module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3),
+        module.LlmReply("근거 없이 두 모델 모두 가능합니다.", 30, 9),
+    ])
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return next(replies)
+
+    monkeypatch.setattr(module, "_call_llm", fake_llm)
+
+    result = module.answer("DCP-T530DW와 MFC-T930DW의 메뉴는 각각 어디입니까?")
+
+    assert result.status == Status.GENERATION_ERROR
+    assert module.is_grounding_failure(result)
+    assert result.metrics.retry_count == 1
+    assert (result.metrics.input_tokens, result.metrics.output_tokens) == (50, 12)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("retry_error", [TimeoutError("slow"), GenerationError("broken")])
+def test_optional_abstention_reconsideration_failure_preserves_abstention(monkeypatch, retry_error):
+    dcp = chunk("MAN-INKJET-CVT830#p55#01")
+    dcp.applicable_models = ["DCP-T530DW"]
+    mfc = chunk("MAN-INKJET-CVT830#p432#01")
+    mfc.applicable_models = ["MFC-T930DW"]
+    patch_retrieval(monkeypatch, [dcp.chunk_id, mfc.chunk_id], [dcp, mfc])
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return module.LlmReply(module.INSUFFICIENT_MARKER, 20, 3)
+        raise retry_error
+
+    monkeypatch.setattr(module, "_call_llm", fake_llm)
+
+    result = module.answer("DCP-T530DW와 MFC-T930DW의 메뉴는 각각 어디입니까?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.metrics.retry_count == 1
+    assert (result.metrics.input_tokens, result.metrics.output_tokens) == (20, 3)
+    assert len(calls) == 2
+
+
 def test_explicit_compound_question_reconsiders_initial_abstention(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p52#01")
     c.applicable_models = ["DCP-L2640DW"]
