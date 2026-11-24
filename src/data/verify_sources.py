@@ -26,12 +26,13 @@ def sha256(path: Path) -> str:
 
 
 def pdf_info(path: Path) -> dict:
-    """쪽수, 마지막 쪽의 판 표기(예: 'KOR 버전 0'), PDF 생성일."""
+    """쪽수, 판 표기(예: 'KOR 버전 0'), PDF 생성일.
+    판 표기는 설명서는 마지막 쪽, 빠른 설정 가이드는 첫 쪽에 있어 마지막 쪽 → 첫 쪽 순서로 찾는다."""
     import pymupdf
 
     doc = pymupdf.open(path)
-    last = doc[doc.page_count - 1].get_text()
-    m = re.search(r"([A-Z]{3})\s*\n?\s*버전\s*(\S+)", last)
+    pattern = re.compile(r"([A-Z]{3})\s*\n?\s*버전\s*(\S+)")
+    m = pattern.search(doc[doc.page_count - 1].get_text()) or pattern.search(doc[0].get_text())
     c = re.match(r"D:(\d{4})(\d{2})(\d{2})", doc.metadata.get("creationDate", ""))
     return {
         "pages": doc.page_count,
