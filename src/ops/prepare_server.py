@@ -34,7 +34,9 @@ from src.common.config import METADATA_PATH, PROCESSED_DIR, ROOT
 # import 이름 기준 (pyproject.toml의 dependencies 중 서버 실행에 필요한 것)
 REQUIRED_PACKAGES = ["pydantic", "dotenv", "pymupdf", "kiwipiepy", "rank_bm25", "chromadb",
                      "fastapi", "uvicorn", "openai"]
-EXPECTED_CHUNKS = 1781  # 2026-11-22 청킹 규칙 기준. 규칙이 바뀌면 같이 고친다.
+# 청킹 규칙 기준. 규칙이 바뀌면 같이 고친다.
+# 2026-11-24 Day-2: 설명서 1,781 (잉크젯 761 · 레이저 1,020) + 빠른 설정 가이드 46 (잉크젯 32 · 레이저 14)
+EXPECTED_CHUNKS = 1827
 INDEX_LOCK = ROOT / "index" / ".build.lock"  # 검색 담당 src/retrieval/indexing.py의 LOCK_PATH와 같은 위치
 
 results: list[tuple[str, str, str]] = []  # (상태, 단계, 설명)
@@ -274,8 +276,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.download or args.redownload:
         download(redownload=args.redownload)
     sources_ok = run("src.data.verify_sources")
+    n_docs = len(json.loads(METADATA_PATH.read_text(encoding="utf-8"))["documents"])
     report("[OK]" if sources_ok else "[실패]", "PDF 원본",
-           "2종 해시 일치" if sources_ok else "없거나 해시 불일치 → --download / --redownload")
+           f"{n_docs}종 해시 일치" if sources_ok else "없거나 해시 불일치 → --download / --redownload")
     if sources_ok and not args.check and not (run("src.data.parse_pdf") and run("src.data.chunk")):
         report("[실패]", "쪽 추출·청크", "실패 (위 출력 확인)")
     check_chunks()
