@@ -1,0 +1,34 @@
+[
+  {
+    "team": "RPM (Pacemaker)",
+    "why": "운영진 검증팀 (참고용 점수, 공식 순위 제외). 매일 상위권(약 5위)을 유지하는 기준선이라 날짜별 난이도 참고용",
+    "date": "2026-11-23",
+    "set": "day1-2026-11-23",
+    "snapshot": "2026-11-23 19:25",
+    "composite": 84.70,
+    "answer": 0.800,
+    "evidence": 0.957,
+    "hit5": 0.846,
+    "abstention": 0.867,
+    "false_answer": 0.25,
+    "p95_ms": 3453,
+    "tokens": 94831,
+    "capture": "captures/2026-11-23_day1_board_1st.webp"
+  },
+  {
+    "team": "RPM (Pacemaker)",
+    "why": "운영진 검증팀 (참고용 점수, 공식 순위 제외). 매일 상위권(약 5위)을 유지하는 기준선이라 날짜별 난이도 참고용",
+    "date": "2026-11-24",
+    "set": "day2-2026-11-24-v2",
+    "snapshot": "2026-11-24 11:23",
+    "composite": 60.33,
+    "answer": 0.433,
+    "evidence": 1.000,
+    "hit5": 0.731,
+    "abstention": 0.500,
+    "false_answer": 0.0,
+    "p95_ms": 3625,
+    "tokens": 44436,
+    "capture": "captures/2026-11-24_day2_rpm_reference.webp"
+  }
+]

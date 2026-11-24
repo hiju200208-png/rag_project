@@ -224,3 +224,121 @@ def test_official_results_file_loads():
     assert res and res[0]["commit"] == "cdf3317"
     r = res[0]
     assert abs(100 * (0.7 * r["answer"] + 0.3 * r["evidence"]) - r["composite"]) < 0.05
+
+
+# ------------------------------------------------------------------ 제출 리허설 (도구 출력 읽기)
+PREFLIGHT_OUT = """[usage 판정] 필수 (누락도 FAIL)
+[주소] http://127.0.0.1:8000
+  [경고] 127.0.0.1은 포털에 등록할 수 없습니다 (내 PC 확인용으로만 사용)
+[GET /health]
+  [OK] 200 · 0.02초
+[POST /agent/invoke]
+  질문: MFC-L2805DW의 피크 소비 전력은 얼마입니까?
+  [OK] usage.cache_hit = False
+
+[OK] PASS (경고 1개) - 포털 [사전 테스트]에서 한 번 더 확인하세요""".splitlines()
+
+GATE_OUT = """
+[1] 제출 주소
+  [경고] 127.0.0.1은 포털에서 닿지 않는 주소 (--local 리허설만 가능)
+
+[2] 제출 커밋 (제출한 main 커밋 == 서버에서 실행 중인 코드)
+  [실패] 커밋 안 된 변경이 있음 - 서버 코드가 커밋과 달라짐:
+M src/ui/page_workspace.py
+ M src/ui/workspace.py
+  [실패] HEAD abc1234 ≠ origin/main def5678 (지금 브랜치: ui/x) - main을 받아서 서버 재시작
+
+[3] GET /health
+  [OK]   200
+  [실패] 서버 실행 커밋 17eafa8 ≠ 로컬 HEAD abc1234 - 서버를 이 커밋으로 재시작
+
+[실행] r1  →  http://127.0.0.1:8000  (2문항)
+  DEV-01   1.2s  answer 1.00
+
+[4] DEV 전 문항 결과
+  [경고] DEV-01: 정답형인데 거부 (오답)
+  추정 Composite 92.7
+
+============================================================
+NO-GO  - 실패 2건. 고친 뒤 다시 실행하세요. (경고 1건)
+============================================================""".splitlines()
+
+
+def test_parse_preflight_output_skips_summary_and_keeps_sections():
+    items = W.parse_check_output(PREFLIGHT_OUT)
+    assert [(c.section.split()[0], c.level) for c in items] == [("[주소]", "WARN"), ("[GET", "OK"), ("[POST", "OK")]
+
+
+def test_gate_output_verdict_and_commit_only_failure():
+    items = W.parse_check_output(GATE_OUT)
+    fails = [c for c in items if c.level == "FAIL"]
+    assert len(fails) == 3 and all(W.is_commit_failure(c) for c in fails)
+    assert items[-1].message == "DEV-01: 정답형인데 거부 (오답)"  # 뒤 요약 줄이 붙지 않음
+    assert fails[0].message.endswith("M src/ui/page_workspace.py\nM src/ui/workspace.py")
+    assert W.gate_verdict(GATE_OUT, 1) == "NO-GO" and W.only_commit_check_failed(items)
+    assert W.gate_verdict(["GO  - 제출 커밋 abc1234 · 경고 0건"], 0) == "GO"
+    assert W.gate_verdict([], 0) == "GO" and W.gate_verdict([], 1) == "NO-GO"
+    items.append(W.CheckLine("[4] DEV 전 문항 결과", "FAIL", "DEV-01: 60초 초과"))
+    assert not W.only_commit_check_failed(items)
+
+
+def test_scoreboard_row_and_delta_like_official_board():
+    rows = [{**_orow("a", True), "usage": {"total_tokens": 1000}}, {**_orow("u", False, abstained=True),
+                                                                     "usage": {"total_tokens": 500}}]
+    s = {"composite_estimate": 80.0, "answer_accuracy": 0.8, "evidence_accuracy": 0.8, "hit_at_5": 1.0,
+         "latency_ms": {"p95": 4000}}
+    sb = W.scoreboard_row(rows, s)
+    assert sb["tokens"] == 1500 and sb["abstention"] == 1.0 and sb["false_answer"] == 0.0
+    base = {**sb, "composite": 82.92, "answer": 0.842, "evidence": 0.8, "p95_ms": 5063}
+    assert W.delta_text(sb, base, "r1") == ("Composite -2.92 · Answer -4.2%p · Evidence ±0.0%p · "
+                                            "P95 -1063 ms (빨라짐) (기준: r1)")
+    runs = [({"run_id": "1", "questions": ["A"]}, {"composite": 70}), ({"run_id": "2", "questions": ["A"]},
+                                                                       {"composite": 90}),
+            ({"run_id": "0", "questions": ["B"]}, {"composite": 99})]
+    assert W.previous_best(runs, {"run_id": "3", "questions": ["A"]})[0]["run_id"] == "2"
+    assert W.previous_best(runs, {"run_id": "1", "questions": ["A"]}) is None
+
+
+# ------------------------------------------------------------------ 공식 성적 현황 · 문항 세트
+def test_daily_representative_and_standing_match_official_guide():
+    res = W.load_official_results()
+    reps = W.daily_representatives(res)
+    assert reps["2026-11-23"]["submission"] == 2 and reps["2026-11-23"]["composite"] == 91.70
+    st = W.standing(res, W.load_scoring())
+    assert st["secured"] == 7.336 and st["max_possible"] == 99.336  # 가이드 9절 값
+    tie = [{"date": "d", "submission": 1, "composite": 90}, {"date": "d", "submission": 2, "composite": 90},
+           {"date": "d", "submission": 3, "composite": 99, "status": "평가 중"}]
+    assert W.daily_representatives(tie)["d"]["submission"] == 1  # 같으면 먼저 제출, 미확정은 제외
+
+
+def test_stage_names_from_scoring_file():
+    assert W.stage_for("2026-11-24") == "SCALE" and W.stage_for("2026-11-29") == "FINAL PREPARATION"
+
+
+def test_run_label_is_readable():
+    run = {"run_id": "20261124-121556_B_hybrid_gpt-6-luna_gate", "note": "gate", "commit": "26fc7c0",
+           "questions": [f"SPEC-{i:02d}" for i in range(29)]}
+    assert W.run_label(run).startswith("11/24 12:15 · 자체29 · 제출 리허설 · 코드 26fc7c0")
+    assert W.question_set({"questions": ["DEV-01", "SPEC-01"]}) == "혼합2"
+
+
+def test_validate_uploaded_questions():
+    assert W.validate_questions(W.QUESTION_EXAMPLE) == ([], [])
+    errors, warns = W.validate_questions([
+        {"query_id": "A", "question": "q", "gold_evidence": [{"document_id": "NOPE", "pdf_page": 1}]},
+        {"query_id": "A", "question": "q2", "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": "3"}]},
+        {"question": "no id"}])
+    assert any("공지에 없는 문서" in e for e in errors) and any("중복" in e for e in errors)
+    assert any("정수" in e for e in errors) and any("필수" in e for e in errors)
+    assert any("key_facts 없음" in w for w in warns)
+    assert W.validate_questions({"not": "list"})[0]
+
+
+def test_sample_like_official_keeps_ratio_and_is_stable():
+    qs = ([{"query_id": f"S{i:03d}", "type": "spec"} for i in range(60)]
+          + [{"query_id": f"P{i:03d}", "type": "procedure"} for i in range(30)]
+          + [{"query_id": f"U{i:03d}", "type": "unanswerable", "answerable": False} for i in range(10)])
+    a = W.sample_like_official(qs, 30, seed="2026-11-24")
+    assert len(a) == 30 and a == W.sample_like_official(qs, 30, seed="2026-11-24")
+    assert sum(q["query_id"].startswith("U") for q in a) == 3 and sum(q["query_id"].startswith("S") for q in a) == 18
+    assert W.sample_like_official(qs[:5], 30) == qs[:5]

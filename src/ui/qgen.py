@@ -1,0 +1,535 @@
+"""S7 문항 생성기: 공식 PDF 4종의 쪽 원문으로 평가 문항을 만들고 정답 라벨을 원문과 대조한다.
+
+- 유형·비율: data/official/question_mix.json (공개 DEV10 유형 이름 + Day-1 공식 30문항 유형 개수 + Day-2 빠른 설정 가이드).
+- 출처: 각 문항은 실제 PDF 쪽(pymupdf로 뽑은 원문)에서 만든다. 청크는 '어느 쪽·어느 모델'을 고르는 데만 쓴다
+  → 우리 청킹이 틀려도 라벨은 PDF 기준이라 청킹 오류를 잡아낼 수 있다.
+- 라벨 검증: key_facts의 각 항목은 그 쪽 원문에 글자 그대로(공백 무시) 있어야 한다. 없으면 버린다.
+  같은 값이 다른 문서(설명서 ↔ 가이드)에도 있으면 그 쪽도 정답 근거로 같이 넣는다.
+- 출력: 강 님 평가기(src.evaluation.run)가 그대로 읽는 문항 JSON. results/scratch/sets/ (이 PC에만, git 제외).
+  PDF에서 만든 파생 데이터라 저장소에 올리지 않는다 (공지: PDF·청크·임베딩 비공개).
+
+실행:
+    uv run python -m src.ui.qgen --n 100            # 새 100문항
+    uv run python -m src.ui.qgen --n 10 --dry-run   # LLM 없이 후보만 확인
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import sys
+import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
+
+from src.common.config import GENERATION, RESULTS_DIR, ROOT, metadata
+
+KST = timezone(timedelta(hours=9))
+MIX_PATH = ROOT / "data" / "official" / "question_mix.json"
+CHUNKS_PATH = ROOT / "data" / "processed" / "chunks.jsonl"
+DEV_PATH = ROOT / "data" / "questions.json"
+SETS_DIR = RESULTS_DIR / "scratch" / "sets"
+SPEC_PREFIX = "부록 > 사양"
+PAGE_CHARS = 3500
+VERSION = "qgen-1"
+
+
+# ------------------------------------------------------------------ 자료
+def load_mix(path: Path = MIX_PATH) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def supported_models(meta: dict | None = None) -> list[str]:
+    seen: list[str] = []
+    for d in (meta or metadata())["documents"]:
+        for m in d["target_models"]:
+            if m not in seen:
+                seen.append(m)
+    return seen
+
+
+def out_of_scope_models(meta: dict | None = None) -> list[str]:
+    sup = set(supported_models(meta))
+    return sorted({m for d in (meta or metadata())["documents"] for m in d.get("out_of_scope_models", [])} - sup)
+
+
+def load_chunks(path: Path = CHUNKS_PATH) -> list[dict]:
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            c = json.loads(line)
+            c["pdf_page"] = int(c["pdf_page"])
+            models = c.get("applicable_models")
+            if isinstance(models, str):  # 일부 청크 파일은 리스트를 문자열로 저장
+                models = re.findall(r"[A-Z]{2,3}-[A-Z]\d{3,4}[A-Z]*", models)
+            c["applicable_models"] = models or []
+            out.append(c)
+    return out
+
+
+@lru_cache(maxsize=4)
+def _pdf(doc_id: str):
+    import pymupdf
+
+    local = {d["document_id"]: d["local_file"] for d in metadata()["documents"]}
+    return pymupdf.open(ROOT / local[doc_id])
+
+
+@lru_cache(maxsize=2048)
+def page_text(doc_id: str, page: int) -> str:
+    """PDF 원문 (1부터 세는 쪽). 청크가 아니라 PDF에서 바로 뽑는다."""
+    return _pdf(doc_id)[page - 1].get_text("text")
+
+
+def norm(s: str) -> str:
+    return re.sub(r"\s+", "", s or "").lower()
+
+
+# ------------------------------------------------------------------ 씨앗 (어느 쪽 · 어느 모델로 만들지)
+@dataclass
+class Seed:
+    qtype: str
+    doc: str
+    page: int
+    models: list[str]
+    chunk_ids: list[str] = field(default_factory=list)
+    hint: str = ""  # 프롬프트에 줄 세부 지시 (예: 사양표 밖 기능 수치)
+
+
+def _has_number(text: str) -> bool:
+    return bool(re.search(r"\d", text))
+
+
+def build_seeds(chunks: list[dict], mix: dict, n_by_type: dict[str, int], rng: random.Random) -> list[Seed]:
+    """유형별 목표 개수의 약 2배 후보 (라벨 검증에서 떨어지는 몫까지)."""
+    sup = set(supported_models())
+    by_page: dict[tuple[str, int], list[dict]] = {}
+    for c in chunks:
+        by_page.setdefault((c["document_id"], c["pdf_page"]), []).append(c)
+
+    def models_of(cs: list[dict]) -> list[str]:
+        return sorted({m for c in cs for m in c["applicable_models"] if m in sup})
+
+    spec = [c for c in chunks if (c.get("section") or "").startswith(SPEC_PREFIX) and _has_number(c["text"])
+            and models_of([c])]
+    factual = [c for c in chunks if c["document_id"].startswith("MAN") and not (c.get("section") or "").startswith(SPEC_PREFIX)
+               and re.search(r"\d+\s*(?:개|매|장|시간|분|초|%|mm|kg|W|ppm|dpi|페이지|번)", c["text"]) and models_of([c])]
+    qsg = [c for c in chunks if c["document_id"].startswith("QSG") and models_of([c]) and len(c["text"]) > 60]
+    man_proc = [c for c in chunks if c["document_id"].startswith("MAN") and models_of([c])
+                and re.search(r"누르|선택하|여십시오|닫으십시오|연결하", c["text"]) and len(c["text"]) > 120
+                and not (c.get("section") or "").startswith(SPEC_PREFIX)]
+    multi_pages = [k for k, cs in by_page.items() if k[1] and any((c.get("section") or "").startswith(SPEC_PREFIX) for c in cs)
+                   and len(models_of(cs)) >= 2]
+    # 문제 해결·유지보수: 설명서 '문제 해결'·'일반 유지보수' 절 (증상 → 조치)
+    trouble = [c for c in chunks if c["document_id"].startswith("MAN") and models_of([c]) and len(c["text"]) > 80
+               and re.match(r"(?:문제 해결|일반 유지보수)", c.get("section") or "")]
+    # 각주·예외·적용 조건: '~모델에서만', '~경우에만', '지원되지 않', 사양 각주(측정 조건)
+    cond = [c for c in chunks if models_of([c]) and len(c["text"]) > 40
+            and re.search(r"모델에서만|모델만 해당|에만 해당|경우에만|지원되지 않|사용할 수 없|측정|기준으로|제외", c["text"])]
+
+    def balanced(pool: list[dict], k: int) -> list[dict]:  # 잉크젯·레이저 반반
+        ink = [c for c in pool if "INKJET" in c["document_id"]]
+        las = [c for c in pool if "LASER" in c["document_id"]]
+        out = rng.sample(ink, min(len(ink), (k + 1) // 2)) + rng.sample(las, min(len(las), k // 2))
+        rng.shuffle(out)
+        return out
+
+    seeds: list[Seed] = []
+    want = {t: max(2, int(n * 2)) for t, n in n_by_type.items()}
+    # spec: 사양표 80% + 일반 쪽 기능 수치 20%
+    k_fact = round(want.get("spec", 0) * float(mix.get("spec_non_appendix_ratio", 0.2)))
+    for c in balanced(spec, want.get("spec", 0) - k_fact):
+        seeds.append(Seed("spec", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
+    for c in balanced(factual, k_fact):
+        seeds.append(Seed("spec", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="사양표가 아닌 본문 쪽의 기능·수치(개수·시간·매수 등)를 묻는다"))
+    for c in balanced(spec, want.get("compound", 0)):
+        seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
+    pairs: set[tuple] = set()  # 두 모델이 나오는 사양 쪽이 적어 같은 쪽을 다른 모델 쌍으로 다시 쓴다
+    for _ in range(want.get("model_distinction", 0) * 4):
+        if not multi_pages or len(pairs) >= want.get("model_distinction", 0):
+            break
+        key = rng.choice(multi_pages)
+        pair = tuple(sorted(rng.sample(models_of(by_page[key]), 2)))
+        if (key, pair) in pairs:
+            continue
+        pairs.add((key, pair))
+        seeds.append(Seed("model_distinction", key[0], key[1], list(pair), [c["chunk_id"] for c in by_page[key]]))
+    k_qsg = round(want.get("procedure", 0) * float(mix.get("procedure_qsg_ratio", 0.7)))
+    for c in balanced(qsg, k_qsg):
+        seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="빠른 설정 가이드의 설치·초기 설정 단계"))
+    for c in balanced(man_proc, want.get("procedure", 0) - k_qsg):
+        seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
+    for c in balanced(trouble, want.get("troubleshooting", 0)):
+        seeds.append(Seed("troubleshooting", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))],
+                          [c["chunk_id"]]))
+    for c in balanced(cond, want.get("condition", 0)):
+        seeds.append(Seed("condition", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
+    # 근거 없는 질문: 지원 10종 밖 모델(실제 기능 질문) + 설명서에 없는 정보
+    k_oos = round(want.get("insufficient_info", 0) * float(mix.get("insufficient_out_of_scope_ratio", 0.4)))
+    oos = out_of_scope_models()
+    for c in rng.sample(spec + qsg, min(len(spec + qsg), k_oos)):
+        seeds.append(Seed("insufficient_info", c["document_id"], c["pdf_page"], [rng.choice(oos)], [c["chunk_id"]],
+                          hint="out_of_scope"))
+    for _ in range(want.get("insufficient_info", 0) - k_oos):
+        seeds.append(Seed("insufficient_info", "", 0, [rng.choice(sorted(sup))], hint="absent"))
+    return seeds
+
+
+# ------------------------------------------------------------------ 프롬프트
+_RULES = {
+    "spec": "대상 모델 1개의 값 하나를 묻는 질문. 답이 숫자·단위·이름처럼 짧고 분명해야 한다.",
+    "compound": "대상 모델 1개에 대해 서로 다른 두 항목을 한 질문에서 묻는다 (예: '~와 ~는 각각 얼마입니까?'). key_facts는 2개.",
+    "model_distinction": "두 대상 모델을 비교한다. 각 모델의 값을 묻거나('각각 얼마입니까?') 어느 모델이 지원하는지 묻는다. "
+                         "원문에서 두 모델의 값이 분명히 구분될 때만 만든다. key_facts는 모델별 값 2개(또는 지원 모델명).",
+    "procedure": "대상 모델의 설치·설정·연결 절차에서 사용자가 해야 할 구체적인 동작이나 메뉴 경로, 순서를 묻는다. "
+                 "key_facts는 원문의 핵심 동작·메뉴 이름·버튼 이름 1~2개.",
+    "troubleshooting": "사용자가 겪는 증상이나 LCD 오류 메시지를 말하고 무엇을 해야 하는지 묻는다 "
+                       "(예: '~라는 메시지가 떠요. 어떻게 해야 하나요?'). 증상은 원문 표현을 쓰되 사용자 말투로. "
+                       "key_facts는 원문의 핵심 조치(부품 이름·메뉴·버튼·확인할 것) 1~2개.",
+    "condition": "적용 조건·예외를 묻는다: 어떤 모델·상황에서만 되는지, 측정 조건(각주), 지원되지 않는 경우 등. "
+                 "(예: '~ 값은 어떤 조건에서 측정한 값입니까?', '~ 기능은 어떤 경우에 사용할 수 없습니까?'). "
+                 "key_facts는 원문의 조건·예외를 나타내는 핵심 표현 1~2개.",
+}
+_ABSENT = ("대상 모델에 대해 공식 사용자 설명서·빠른 설정 가이드에 절대 나오지 않을 정보를 묻는 자연스러운 질문을 만든다 "
+           "(예: 가격, 출시일, 판매량, A/S 센터 운영 시간, 특정 매장 재고, 다른 회사 제품과의 비교, 소모품 실제 구매처). "
+           "사양표에 있을 법한 값(속도·무게·전력 등)은 실제로 있을 수 있으니 묻지 마라.")
+
+
+def _dev_examples(qtype: str) -> str:
+    try:
+        dev = json.loads(DEV_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    ex = [q for q in dev if q.get("type") == qtype] or [q for q in dev if q.get("type") == "spec"]
+    return "\n".join(f"- {q['question']} → key_facts {json.dumps(q.get('key_facts'), ensure_ascii=False)}" for q in ex[:3])
+
+
+def build_prompt(seed: Seed) -> str:
+    head = ("너는 Brother 프린터 RAG 평가 문항 출제자다. 한국어로, 실제 사용자가 물을 법한 자연스러운 질문 1개를 만든다.\n"
+            f"공개 DEV 문항 예시 (말투·길이 참고):\n{_dev_examples(seed.qtype)}\n\n")
+    out_fmt = ('출력은 JSON 하나만: {"question": "...", "key_facts": [["값", "표기 변형"...], ...], "skip": false}\n'
+               "- key_facts의 각 항목은 '이 중 하나만 들어 있으면 정답'인 표기 목록이다. 첫 표기는 원문에 글자 그대로 있어야 한다.\n"
+               "- key_facts는 답의 핵심 값만 짧게 쓴다 (예: '34페이지', '920 W', '128 MB', '[Wi-Fi 네트워크 찾기]'). "
+               "문장·괄호 설명·'최대'·'약' 같은 꾸밈말은 빼고, 변형에는 공백·단위 표기 차이만 넣는다.\n"
+               "- '예', '확인' 같은 한두 글자 일반 단어는 key_facts로 쓰지 않는다.\n"
+               "- 원문만으로 확실히 답할 수 없거나 대상 모델 값이 분명하지 않으면 {\"skip\": true}.\n")
+    if seed.qtype == "insufficient_info" and seed.hint == "absent":
+        return (head + f"대상 모델: {seed.models[0]}\n규칙: {_ABSENT}\n"
+                '출력은 JSON 하나만: {"question": "...", "check_terms": ["설명서에 이 단어들이 함께 나오면 버릴 핵심어 2~3개"]}')
+    text = page_text(seed.doc, seed.page)[:PAGE_CHARS]
+    if seed.qtype == "insufficient_info":
+        return (head + f"아래 원문은 다른 형제 모델 기준이다. 질문의 대상 모델은 지원 범위 밖인 {seed.models[0]}이다.\n"
+                f"원문에 있는 기능·사양 하나를 {seed.models[0]} 모델에 대해 묻는 질문을 만든다 (모델명을 질문에 그대로 넣는다).\n"
+                f"원문 ({seed.doc} PDF {seed.page}쪽):\n<<<\n{text}\n>>>\n"
+                '출력은 JSON 하나만: {"question": "..."}')
+    models = " / ".join(seed.models)
+    return (head + f"유형 규칙: {_RULES[seed.qtype]}\n" + (f"추가 지시: {seed.hint}\n" if seed.hint else "")
+            + f"대상 모델: {models} (질문에 모델명을 그대로 넣는다. 원문에 이 모델에 해당하는 값이 없으면 skip)\n"
+            f"원문 ({seed.doc} PDF {seed.page}쪽):\n<<<\n{text}\n>>>\n" + out_fmt)
+
+
+# ------------------------------------------------------------------ LLM
+@lru_cache(maxsize=1)
+def _client():
+    from dotenv import load_dotenv
+    from openai import OpenAI
+
+    load_dotenv(ROOT / ".env")
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise RuntimeError("OPENAI_API_KEY가 없습니다 (.env)")
+    return OpenAI(timeout=60, max_retries=2)
+
+
+def call_llm(prompt: str) -> tuple[dict | None, int]:
+    kwargs = {}
+    if GENERATION.get("temperature") is not None:
+        kwargs["temperature"] = GENERATION["temperature"]
+    r = _client().chat.completions.create(model=GENERATION["model"], messages=[{"role": "user", "content": prompt}],
+                                          **kwargs)
+    tokens = int(getattr(r.usage, "total_tokens", 0) or 0)
+    text = (r.choices[0].message.content or "").strip()
+    m = re.search(r"\{.*\}", text, re.DOTALL)
+    try:
+        return (json.loads(m.group(0)) if m else None), tokens
+    except ValueError:
+        return None, tokens
+
+
+# ------------------------------------------------------------------ 검증 · 문항 만들기
+_CORE = re.compile(r"\d[\d,.]*\s*(?:[x×]\s*\d[\d,.]*\s*)?(?:페이지|매|장|개|시간|분|초|%|mm|cm|kg|g|W|V|Hz|MB|GB|dpi|ppm|dB|°C|℃)?")
+_GENERIC = {"예", "아니요", "확인", "ok", "선택", "누릅니다"}
+
+
+def _fact_groups(raw) -> list[list[str]]:
+    """key_facts 정리: 너무 짧거나 일반적인 표기는 빼고, '분당 최대 34페이지' 같은 표기에는 '34페이지' 핵심 변형을 더한다."""
+    groups = []
+    for g in raw or []:
+        opts = [str(x).strip() for x in (g if isinstance(g, list) else [g]) if str(x).strip()]
+        opts = [o for o in opts if len(norm(o)) >= 2 and norm(o) not in _GENERIC]
+        for o in list(opts):
+            m = _CORE.search(o)
+            core = m.group(0).strip() if m else ""
+            # 단위가 붙은 핵심 값만 더한다 ('148 - 355.6mm'에서 '148'처럼 숫자만 남으면 아무 답에나 맞음)
+            if core and norm(core) != norm(o) and re.search(r"[^\d\s.,x×-]", core) and core not in opts:
+                opts.append(core)
+        for o in list(opts):  # 답에서 흔히 바꿔 쓰는 기호: 1200 × 1800 ↔ x, 148 - 355.6 ↔ ~ · – (en dash)
+            for a, b in (("×", "x"), ("x", "×"), (" - ", "~"), ("-", "~"), ("-", "–"), ("~", "–")):
+                if a in o and re.search(r"\d\s*" + re.escape(a.strip()) + r"\s*\d", o):
+                    v = o.replace(a, b)
+                    if v not in opts:
+                        opts.append(v)
+            bare = re.sub(r"\s*\([^)]*\)", "", o).strip()  # 'IEEE 802.11a/b/g/n(인프라)' → 괄호 설명 없이도 정답
+            if bare and bare != o and len(norm(bare)) >= 2 and bare not in opts:
+                opts.append(bare)
+            m = re.fullmatch(r"(\d[\d,.]*)\s*([가-힣]+)", o)  # '200 위치' → '200개 위치'
+            if m and m.group(2) not in ("개", "매", "장", "회", "분", "초", "번", "시간", "페이지"):
+                v = f"{m.group(1)}개 {m.group(2)}"
+                if v not in opts:
+                    opts.append(v)
+        if len(opts) > 1:  # 숫자만 있는 표기는 다른 표기가 있으면 뺀다
+            opts = [o for o in opts if not re.fullmatch(r"[\d\s.,]+", o)] or opts
+        if opts:
+            groups.append(opts)
+    return groups
+
+
+def verify(seed: Seed, out: dict | None, chunks_by_id: dict[str, dict], all_chunks: list[dict],
+           seen: set[str]) -> tuple[dict | None, str]:
+    """(문항, 버린 이유). 라벨은 PDF 원문과 대조한다."""
+    if not out or out.get("skip"):
+        return None, "skip"
+    q = str(out.get("question") or "").strip()
+    if len(q) < 8:
+        return None, "질문 없음"
+    if norm(q) in seen:
+        return None, "중복"
+    for m in seed.models:
+        if m not in q:
+            return None, "모델명 누락"
+    if seed.qtype == "insufficient_info":
+        if seed.hint == "absent":
+            terms = [norm(t) for t in out.get("check_terms") or [] if str(t).strip()]
+            if not terms:
+                return None, "check_terms 없음"
+            hit = [c for c in all_chunks if all(t in norm(c["text"]) for t in terms)]
+            if hit:
+                return None, f"설명서에 있음({hit[0]['chunk_id']})"
+        return {"question": q, "answerable": False}, ""
+    groups = _fact_groups(out.get("key_facts"))
+    need = 2 if seed.qtype in ("compound", "model_distinction") else 1
+    if seed.qtype == "model_distinction" and len(groups) == 1 and any(m in o for o in groups[0] for m in seed.models):
+        need = 1  # '어느 모델이 지원합니까?' → 답이 모델명 하나
+    if len(groups) < need:
+        return None, "key_facts 부족"
+    page = norm(page_text(seed.doc, seed.page))
+    for g in groups:
+        if not any(norm(o) in page for o in g):
+            return None, f"원문에 없음: {g[0]}"
+        if len(norm(g[0])) < 1:
+            return None, "빈 값"
+    gold = [{"document_id": seed.doc, "pdf_page": seed.page}]
+    # 같은 값이 다른 문서(설명서 ↔ 가이드)의 같은 모델 쪽에도 있으면 정답 근거로 같이 인정
+    for c in all_chunks:
+        if c["document_id"] == seed.doc or not set(seed.models) & set(c["applicable_models"]):
+            continue
+        t = norm(c["text"])
+        if all(any(norm(o) in t for o in g) for g in groups):
+            e = {"document_id": c["document_id"], "pdf_page": c["pdf_page"]}
+            if e not in gold:
+                gold.append(e)
+        if len(gold) >= 3:
+            break
+    gold_pages = {(e["document_id"], e["pdf_page"]) for e in gold}
+    gold_chunks = [c["chunk_id"] for c in all_chunks if (c["document_id"], c["pdf_page"]) in gold_pages
+                   and all(any(norm(o) in norm(c["text"]) for o in g) for g in groups)]
+    item = {"question": q, "answerable": True, "key_facts": groups, "gold_evidence": gold}
+    if gold_chunks:
+        item["gold_chunk_ids"] = gold_chunks
+    review = _review_reasons(seed, groups, all_chunks)
+    if review:
+        item["review"] = review
+    return item, ""
+
+
+def _review_reasons(seed: Seed, groups: list[list[str]], all_chunks: list[dict]) -> list[str]:
+    """사람이 확인할 점. 값이 쪽에는 있지만 그 모델용 청크에서 확인되지 않으면 다른 모델 값일 수 있다."""
+    page_chunks = [c for c in all_chunks if c["document_id"] == seed.doc and c["pdf_page"] == seed.page]
+    out = []
+    for g in groups:
+        owners = {m for c in page_chunks if any(norm(o) in norm(c["text"]) for o in g) for m in c["applicable_models"]}
+        if not owners & set(seed.models):
+            out.append(f"'{g[0]}'이 {'/'.join(seed.models)} 청크에서 확인 안 됨 (다른 모델 값이거나 청킹 문제)")
+    if seed.qtype == "model_distinction" and len(groups) == 2 and norm(groups[0][0]) == norm(groups[1][0]):
+        out.append("두 모델 값이 같음 (비교 변별력 낮음)")
+    if seed.qtype in ("procedure", "troubleshooting", "condition") and any(
+            len(norm(g[0])) > 14 and "[" not in g[0] for g in groups):
+        out.append("정답 값이 긴 문장 (다르게 말하면 오답 처리될 수 있음)")
+    return out
+
+
+def preset(mix: dict, name: str | None = None) -> dict:
+    """question_mix.json의 생성 구성. 예전 파일(generate100만 있는 형식)도 읽는다."""
+    presets = mix.get("presets") or {}
+    name = name or mix.get("default_preset")
+    if name in presets:
+        return presets[name]
+    return {"label": "기본", "counts": mix.get("generate100", {}), "split": {"dev": 60, "val": 20, "holdout": 20}}
+
+
+def plan_counts(n: int, counts: dict[str, int]) -> dict[str, int]:
+    """구성 비율을 n문항으로 환산 (합이 정확히 n)."""
+    total = sum(counts.values()) or 1
+    out = {t: max(1, round(n * k / total)) for t, k in counts.items()}
+    while sum(out.values()) > n:
+        out[max(out, key=out.get)] -= 1
+    while sum(out.values()) < n:
+        out[max(counts, key=counts.get)] += 1
+    return out
+
+
+def assign_split(items: list[dict], split: dict[str, int], rng: random.Random) -> None:
+    """유형마다 같은 비율로 개발·검증·최종 독립을 나눈다 (최종 독립은 튜닝에 쓰지 않는 문항)."""
+    total = sum(split.values()) or 1
+    by_type: dict[str, list[dict]] = {}
+    for q in items:
+        by_type.setdefault(q.get("type", ""), []).append(q)
+    for qs in by_type.values():
+        rng.shuffle(qs)
+        k = {s: round(len(qs) * v / total) for s, v in split.items()}
+        names = list(split)
+        i = 0
+        for s in names[1:]:  # 작은 쪽(검증·독립)을 먼저 채우고 나머지는 개발용
+            for q in qs[i:i + k[s]]:
+                q["split"] = s
+            i += k[s]
+        for q in qs[i:]:
+            q["split"] = names[0]
+
+
+def generate(n: int, seed_value: str, mix: dict | None = None, workers: int = 6,
+             log=print, preset_name: str | None = None) -> tuple[list[dict], dict]:
+    mix = mix or load_mix()
+    conf = preset(mix, preset_name)
+    n_by_type = plan_counts(n, conf["counts"])
+    rng = random.Random(seed_value)
+    chunks = load_chunks()
+    by_id = {c["chunk_id"]: c for c in chunks}
+    log(f"[계획] 목표 {n}문항 {dict(n_by_type)} · 모델 {GENERATION['model']}")
+    got: dict[str, list[dict]] = {t: [] for t in n_by_type}
+    rejects: Counter = Counter()
+    seen: set[str] = set()
+    tokens = 0
+    started = time.time()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for rnd in range(1, 5):  # 라벨 검증에서 떨어진 유형만 후보를 다시 뽑는다 (최대 4회)
+            short = {t: k - len(got[t]) for t, k in n_by_type.items() if len(got[t]) < k}
+            if not short:
+                break
+            pending = build_seeds(chunks, mix, short, rng)
+            if rnd > 1:
+                log(f"[보충 {rnd}회차] 부족한 유형 {short} · 후보 {len(pending)}개")
+            tokens += _run_round(pool, pending, n_by_type, got, rejects, seen, by_id, chunks, workers, n, log)
+    items = [q for t in n_by_type for q in got[t]]
+    stamp = seed_value
+    for i, q in enumerate(items, 1):
+        q["query_id"] = f"GEN-{stamp}-{i:03d}"
+    items = [{"query_id": q.pop("query_id"), **q} for q in items]
+    assign_split(items, conf.get("split") or {"dev": 1}, random.Random(f"{seed_value}#split"))
+    meta = {"generator": VERSION, "seed": seed_value, "model": GENERATION["model"], "target": n_by_type,
+            "preset": preset_name or mix.get("default_preset"), "preset_label": conf.get("label"),
+            "split": dict(Counter(q.get("split") for q in items)),
+            "made": {t: len(v) for t, v in got.items()}, "rejected": dict(rejects), "tokens": tokens,
+            "seconds": round(time.time() - started, 1), "created_at": datetime.now(KST).isoformat(timespec="seconds")}
+    return items, meta
+
+
+def _run_round(pool, pending: list[Seed], n_by_type: dict, got: dict, rejects: Counter, seen: set, by_id: dict,
+               chunks: list[dict], workers: int, n: int, log) -> int:
+    """후보를 병렬로 LLM에 보내고 검증을 통과한 문항을 got에 채운다. 쓴 토큰 수를 돌려준다."""
+    used = 0
+    while pending:
+        batch = []
+        for s in list(pending):  # 유형마다 남은 자리만큼만 보낸다. 못 보낸 후보는 다음 묶음에 (앞 묶음이 떨어질 수 있으니)
+            if len(got[s.qtype]) + sum(1 for b in batch if b.qtype == s.qtype) < n_by_type[s.qtype]:
+                batch.append(s)
+                pending.remove(s)
+            if len(batch) >= workers * 2:
+                break
+        if not batch:
+            break  # 남은 후보는 이미 다 채운 유형 것
+        futs = {pool.submit(call_llm, build_prompt(s)): s for s in batch}
+        for f in as_completed(futs):
+            s = futs[f]
+            try:
+                out, tk = f.result()
+            except Exception as e:  # noqa: BLE001 - 한 문항 실패로 전체를 멈추지 않는다
+                rejects[f"호출 실패 {type(e).__name__}"] += 1
+                continue
+            used += tk
+            if len(got[s.qtype]) >= n_by_type[s.qtype]:
+                continue
+            item, why = verify(s, out, by_id, chunks, seen)
+            if item is None:
+                rejects[why.split("(")[0].split(":")[0]] += 1
+                continue
+            seen.add(norm(item["question"]))
+            item.update({"type": s.qtype, "source": {"generator": VERSION, "doc": s.doc or None,
+                                                     "page": s.page or None, "models": s.models,
+                                                     "hint": s.hint or None}})
+            got[s.qtype].append(item)
+            done = sum(len(v) for v in got.values())
+            log(f"  [{done:3d}/{n}] {s.qtype:17s} {item['question'][:60]}")
+    return used
+
+
+def save(items: list[dict], meta: dict, out_dir: Path = SETS_DIR) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^0-9A-Za-z가-힣_-]+", "-", meta.get("name") or "").strip("-")[:40]
+    path = out_dir / f"gen_{meta['seed']}{'_' + slug if slug else ''}_{len(items)}.json"
+    path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    path.with_suffix(".meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def main(argv: list[str] | None = None) -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    p = argparse.ArgumentParser(description="공식 PDF 원문으로 평가 문항 생성 (S7)")
+    p.add_argument("--n", type=int, default=100)
+    p.add_argument("--seed", default=None, help="같은 seed면 같은 쪽·모델 후보 (기본: 지금 시각)")
+    p.add_argument("--workers", type=int, default=6)
+    p.add_argument("--preset", default=None, help="question_mix.json presets 이름 (기본: default_preset)")
+    p.add_argument("--name", default=None, help="세트 이름 (파일 이름·S7 목록에 표시)")
+    p.add_argument("--dry-run", action="store_true", help="LLM 없이 후보·프롬프트만")
+    a = p.parse_args(argv)
+    seed = a.seed or datetime.now(KST).strftime("%m%d%H%M")
+    if a.dry_run:
+        mix = load_mix()
+        n_by_type = plan_counts(a.n, preset(mix, a.preset)["counts"])
+        seeds = build_seeds(load_chunks(), mix, n_by_type, random.Random(seed))
+        print(f"[계획] {n_by_type}")
+        print(f"[후보] {Counter(s.qtype for s in seeds)}")
+        for t in ("troubleshooting", "condition"):
+            s = next((x for x in seeds if x.qtype == t), None)
+            if s:
+                print(f"--- {t} 프롬프트 ---\n{build_prompt(s)[-900:]}")
+        return
+    items, meta = generate(a.n, seed, workers=a.workers, preset_name=a.preset)
+    if a.name:
+        meta["name"] = a.name
+    path = save(items, meta)
+    print(f"[결과] {len(items)}문항 · 유형 {meta['made']} · 버림 {meta['rejected']} · 토큰 {meta['tokens']:,} · "
+          f"{meta['seconds']}초")
+    print(f"[저장] {path.relative_to(ROOT).as_posix()}")
+
+
+if __name__ == "__main__":
+    main()

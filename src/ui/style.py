@@ -163,9 +163,36 @@ S7_CSS = CSS + f"""
 .ts-verdict.fail {{ background:#fdecea; color:#8a1c1c; }}
 .ts-verdict.warn {{ background:#fff7e6; color:#7a4b00; }}
 .st-key-s7link a {{ font-size:13px; color:#555; }}
-.st-key-card_s7head div[role="radiogroup"] {{ flex-wrap:nowrap; gap:6px; }}
-.st-key-card_s7head div[role="radiogroup"] label {{ min-width:0; flex:0 0 auto; padding:6px 14px; border-radius:999px; }}
 [class*="st-key-card"] [data-testid="stMetric"] {{ padding:2px 0; }}
+/* 입력칸·드롭다운: 회색 대신 흰 바탕 + 얇은 테두리 (배경과 구분은 테두리로) */
+[data-testid="stSelectbox"] div:has(> input), [data-testid="stTextInput"] div:has(> input),
+[data-testid="stNumberInput"] div:has(> input), [data-testid="stNumberInput"] button,
+[data-testid="stTextArea"] textarea, [data-testid="stFileUploaderDropzone"] {{ background:#fff !important; }}
+[data-testid="stSelectbox"] div:has(> input), [data-testid="stTextInput"] div:has(> input),
+[data-testid="stNumberInput"] div:has(> input) {{ border-color:{LINE} !important; }}
+/* 드롭다운은 고르기만: 글자 커서 대신 손가락 커서 */
+[data-testid="stSelectbox"] div:has(> input), [data-testid="stSelectbox"] input {{ cursor:pointer !important; caret-color:transparent; }}
+/* 버튼형 선택(담당자·구분): 입력칸과 같은 높이 40px, 칸 사이 틈 없이 붙여서 */
+[data-testid="stButtonGroup"] button {{ min-height:40px; background:#fff; }}
+[data-testid="stButtonGroup"] button[aria-checked="true"] {{ background:{DARK} !important; border-color:{DARK} !important; }}
+[data-testid="stButtonGroup"] button[aria-checked="true"] p {{ color:#fff !important; font-weight:700; }}
+[data-testid="stButtonGroup"] > div {{ column-gap:0 !important; }}
+/* 오늘 순서 */
+.ts-todos {{ border:1px solid {LINE}; border-radius:10px; overflow:hidden; margin:4px 0 6px; }}
+.ts-todo {{ display:flex; align-items:center; gap:10px; padding:10px 14px; font-size:14px; border-top:1px solid #f0f0ec; }}
+.ts-todo:first-child {{ border-top:none; }}
+.ts-todo b {{ white-space:nowrap; }}
+.ts-todo-what {{ color:#666; }}
+.ts-badge {{ display:inline-block; min-width:46px; text-align:center; border-radius:999px; padding:2px 8px; font-size:12px;
+  font-weight:700; }}
+.ts-badge.done {{ background:#e6f4ea; color:#1e6b30; }}
+.ts-badge.todo {{ background:#fdecea; color:#8a1c1c; }}
+.ts-badge.check {{ background:{SOFT}; color:#555; }}
+/* 탭 이름·표 가독성 */
+[data-testid="stTabs"] [role="tab"] p {{ font-size:15px; font-weight:600; }}
+[data-testid="stTabs"] [role="tablist"] {{ gap:18px; }}
+[data-testid="stExpander"] summary p {{ font-weight:600; }}
+[data-testid="stCaptionContainer"] {{ line-height:1.55; }}
 </style>
 """
 

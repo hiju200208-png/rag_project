@@ -1,0 +1,52 @@
+{
+  "basis": "유형 이름은 공개 DEV10과 같음 + Day-2 이후 유형 추가. Day-1 공식 30문항(Hidden)은 원문 없이 유형 개수만 반영. Day-2부터 빠른 설정 가이드 2종 추가(BROTHER10-PUBLIC-v2)",
+  "types": {
+    "spec": "기본 사양·기능: 한 모델의 사양·기능 값 하나 (부록 사양표 위주, 본문 기능 수치 포함)",
+    "procedure": "초기 설치·연결: 포장 제거, 잉크·토너 준비, 초기 설정, 유선·무선 연결 (빠른 설정 가이드 위주)",
+    "troubleshooting": "문제 해결·유지보수: 증상·오류 메시지 → 해야 할 조치, 정기 관리·청소·교체",
+    "model_distinction": "모델 간 비교: 두 모델 각각의 값, 또는 어느 모델이 지원하는지",
+    "compound": "복합 조건·다중 항목: 한 모델의 두 항목을 한 질문에",
+    "condition": "각주·예외·적용 조건: 특정 모델에서만, 측정 조건, 각주, '~경우에만' 같은 예외",
+    "insufficient_info": "정보 부족·범위 밖: 설명서에 없는 정보, 지원 10종 밖 모델 → 답하지 않아야 정답"
+  },
+  "default_preset": "target100",
+  "presets": {
+    "target100": {
+      "label": "100점 목표 구성 (7유형 · 개발 60 / 검증 20 / 최종 독립 20)",
+      "counts": {"spec": 20, "procedure": 15, "troubleshooting": 15, "model_distinction": 15, "compound": 15,
+                 "condition": 10, "insufficient_info": 10},
+      "split": {"dev": 60, "val": 20, "holdout": 20}
+    },
+    "simple100": {
+      "label": "간단 구성 (기본 25 · 사용법/문제 해결/설치 25 · 비교 20 · 복합/예외 20 · 근거 없음 10)",
+      "counts": {"spec": 25, "procedure": 13, "troubleshooting": 12, "model_distinction": 20, "compound": 10,
+                 "condition": 10, "insufficient_info": 10},
+      "split": {"dev": 60, "val": 20, "holdout": 20}
+    },
+    "day1like100": {
+      "label": "Day-1 공식 비율 + 가이드 (사양 위주)",
+      "counts": {"spec": 38, "model_distinction": 17, "compound": 15, "procedure": 17, "insufficient_info": 13},
+      "split": {"dev": 60, "val": 20, "holdout": 20}
+    }
+  },
+  "split_labels": {"dev": "개발용", "val": "검증용", "holdout": "최종 독립 (튜닝 금지)"},
+  "day1_observed": {"spec": 15, "model_distinction": 6, "compound": 5, "insufficient_info": 4,
+                    "note": "Day-1 공식 30문항 회의 메모의 유형 개수. 근거 없는 질문 4개는 공식 Abstention 90%·False Answer 0%에서 역산한 추정"},
+  "random30": {"spec": 10, "procedure": 4, "troubleshooting": 2, "model_distinction": 5, "compound": 4, "condition": 1,
+               "insufficient_info": 4},
+  "spec_non_appendix_ratio": 0.2,
+  "procedure_qsg_ratio": 0.7,
+  "insufficient_out_of_scope_ratio": 0.4,
+  "quality_targets": [
+    {"key": "answer", "label": "Answer Accuracy", "target": 1.0, "dir": "max"},
+    {"key": "evidence", "label": "Evidence Accuracy", "target": 1.0, "dir": "max"},
+    {"key": "evidence_full", "label": "필수 근거 전체 충족률", "target": 1.0, "dir": "max"},
+    {"key": "hit5_chunk", "label": "청크 Hit@5", "target": 1.0, "dir": "max"},
+    {"key": "model_complete", "label": "모델별 정답 완성률", "target": 1.0, "dir": "max"},
+    {"key": "abstention", "label": "Abstention Accuracy", "target": 1.0, "dir": "max"},
+    {"key": "false_answer", "label": "False Answer Rate", "target": 0.0, "dir": "min"},
+    {"key": "http_error", "label": "HTTP 오류율", "target": 0.0, "dir": "min"},
+    {"key": "timeouts", "label": "타임아웃", "target": 0, "dir": "min", "count": true},
+    {"key": "contract", "label": "API 계약 통과율", "target": 1.0, "dir": "max"}
+  ]
+}

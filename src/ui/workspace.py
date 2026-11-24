@@ -328,11 +328,33 @@ def load_question_map(paths: list[Path]) -> dict[str, dict]:
 
 def question_set(run: dict) -> str:
     qs = run.get("questions") or []
-    if qs and all(q.startswith("DEV-") for q in qs):
-        return f"DEV{len(qs)}"
-    if qs and all(q.startswith("SPEC-") for q in qs):
-        return f"자체{len(qs)}"
+    prefixes = {q.split("-")[0] for q in qs}
+    names = {"DEV": "DEV", "SPEC": "자체", "QSG": "QSG", "GEN": "생성"}
+    if len(prefixes) == 1 and next(iter(prefixes)) in names:
+        return f"{names[next(iter(prefixes))]}{len(qs)}"
+    if prefixes and prefixes <= set(names):
+        return f"혼합{len(qs)}"
     return f"기타{len(qs)}"
+
+
+_PURPOSE = {"gate": "제출 리허설", "s7": "S7 실행"}
+
+
+def run_label(run: dict, runs_dir: Path = RUNS_DIR) -> str:
+    """사람이 읽는 실행 이름: '11/24 12:15 · 자체29 · 제출 리허설 · 코드 26fc7c0(+수정) · 서버 17eafa8'.
+    run_id는 '20261124-121556_B_hybrid_gpt-6-luna_gate'처럼 길어 무엇을 돌렸는지 바로 안 보인다."""
+    rid = run.get("run_id", "")
+    stamp = rid[:15]
+    when = f"{stamp[4:6]}/{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}" if len(stamp) == 15 and stamp[8] == "-" else rid
+    note = run.get("note") or (rid.split("_", 4)[-1] if rid.count("_") >= 4 else "")
+    purpose = _PURPOSE.get(note, note or "실행")
+    cond = run_conditions(run, runs_dir)
+    parts = [when, question_set(run), purpose]
+    if run.get("commit"):
+        parts.append(f"코드 {str(run['commit'])[:7]}")
+    if cond.get("server_commit") and not str(run.get("commit") or "").startswith(str(cond["server_commit"])):
+        parts.append(f"서버 {cond['server_commit']}")
+    return " · ".join(parts)
 
 
 def previous_same_set(runs: list[dict], run: dict) -> dict | None:
@@ -419,6 +441,13 @@ def classify(row: dict, question: dict | None = None) -> Finding:
 def sidecar_path(run_id: str, runs_dir: Path = RUNS_DIR) -> Path:
     """S7에서 실행한 평가에 붙이는 실행 조건 기록. run.py(윤강) 출력은 건드리지 않고 옆에 둔다."""
     return runs_dir / f"{run_id}.s7.json"
+
+
+def sidecar(run_id: str, runs_dir: Path = RUNS_DIR) -> dict:
+    try:
+        return json.loads(sidecar_path(run_id, runs_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def write_sidecar(run_id: str, info: dict, runs_dir: Path = RUNS_DIR) -> None:
@@ -600,6 +629,8 @@ def rescore(rows: list[dict], qmap: dict[str, dict]) -> tuple[list[dict], dict, 
         r2 = dict(r)
         if q is not None:
             r2["answerable"] = q.get("answerable", True)
+            r2["type"] = q.get("type") or r2.get("type")
+            r2["split"] = q.get("split")
             r2["scores"] = metrics.score_item(q, r2)
         else:
             missing += 1
@@ -636,3 +667,359 @@ def load_official_results(path: Path = OFFICIAL_RESULTS_PATH) -> list[dict]:
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
     except (OSError, ValueError):
         return []
+
+
+# ------------------------------------------------------------------ 제출 리허설 (사전 테스트 + GO/NO-GO)
+# 희주 src.ops.check_endpoint(포털 사전 테스트와 같은 규칙)와 윤강 src.evaluation.go_no_go(Runner와 같은 조건으로
+# 전 문항)를 그대로 실행하고, 출력 줄만 읽어 화면에 정리한다. 두 도구의 판정 로직은 바꾸지 않는다.
+_TAG = {"[OK]": "OK", "[경고]": "WARN", "[실패]": "FAIL"}
+
+
+@dataclass
+class CheckLine:
+    section: str
+    level: str  # OK | WARN | FAIL
+    message: str
+
+
+def parse_check_output(lines: list[str]) -> list[CheckLine]:
+    """두 도구의 출력 규칙: 맨 앞에서 시작하는 '[…]' 줄 = 절 제목('[1] 제출 주소', '[GET /health]'),
+    들여쓴 '[OK]/[경고]/[실패] …' 줄 = 항목. 맨 앞에서 시작하는 태그 줄('[OK] PASS …')은 최종 요약이라 뺀다.
+    태그 없는 들여쓴 줄은 직전 경고·실패 항목의 이어지는 내용(예: 커밋 안 된 파일 목록)으로 붙인다."""
+    out: list[CheckLine] = []
+    section = ""
+    cont = False  # 직전 줄이 경고·실패 항목(또는 그 이어지는 줄)인가
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        s = line.strip()
+        if not s or s.startswith("="):
+            cont = False
+            continue
+        indented = line[:1] in (" ", "\t")
+        tag = next((t for t in _TAG if s.startswith(t)), None)
+        if tag and indented:
+            out.append(CheckLine(section, _TAG[tag], s[len(tag):].strip()))
+            cont = out[-1].level == "FAIL" and s.endswith(":")  # 목록이 뒤따르는 실패만 ('… 달라짐:')
+        elif cont and not tag and not s.startswith("["):
+            out[-1].message += "\n" + s  # 예: git status 목록 (첫 줄은 들여쓰기가 잘려 맨 앞에서 시작)
+        else:
+            if not indented and s.startswith("[") and tag is None:
+                section = s
+            cont = False
+    return out
+
+
+def gate_verdict(lines: list[str], exit_code: int | None) -> str:
+    """go_no_go 판정. 종료 코드가 기준(0=GO). 출력에서 확인되면 그 줄을 따른다."""
+    for raw in reversed(lines):
+        s = raw.strip()
+        if s.startswith("NO-GO"):
+            return "NO-GO"
+        if s.startswith("GO"):
+            return "GO"
+    return "GO" if exit_code == 0 else "NO-GO"
+
+
+def is_commit_failure(c: CheckLine) -> bool:
+    """제출 커밋('[2]' 절)·서버 실행 커밋 불일치. 작업 브랜치에서 리허설하면 나는 게 정상인 실패."""
+    return c.level == "FAIL" and (c.section.startswith("[2]") or "서버 실행 커밋" in c.message)
+
+
+def only_commit_check_failed(items: list[CheckLine]) -> bool:
+    """실패가 커밋 관련 검사에만 있는가 (응답·문항 쪽 실패는 없음)."""
+    fails = [c for c in items if c.level == "FAIL"]
+    return bool(fails) and all(is_commit_failure(c) for c in fails)
+
+
+def scoreboard_row(rows: list[dict], summary: dict) -> dict:
+    """공식 순위표와 같은 열 순서 (Composite · Answer · Evidence · Hit@5 · Abstention · False Answer · P95 · 토큰)."""
+    off = official_style(rows)
+    tokens = sum(((r.get("usage") or {}).get("total_tokens") or 0) for r in rows)
+    return {"composite": summary.get("composite_estimate"), "answer": summary.get("answer_accuracy"),
+            "evidence": summary.get("evidence_accuracy"), "hit5": summary.get("hit_at_5"),
+            "abstention": off["abstention"], "false_answer": off["false_answer"],
+            "p95_ms": (summary.get("latency_ms") or {}).get("p95"), "tokens": tokens, "n": len(rows)}
+
+
+def previous_best(candidates: list[tuple[dict, dict]], run: dict) -> tuple[dict, dict] | None:
+    """같은 문항 목록으로 이 실행보다 먼저 돈 실행 중 Composite가 가장 높은 것 (공식 '이전 최고점 대비 Δ'와 같은 뜻).
+    candidates = [(run 메타, scoreboard_row)]"""
+    same = [(r, sb) for r, sb in candidates if r.get("questions") == run.get("questions")
+            and r.get("run_id", "") < run.get("run_id", "") and sb.get("composite") is not None]
+    return max(same, key=lambda x: x[1]["composite"]) if same else None
+
+
+def run_id_from_output(lines: list[str]) -> str | None:
+    """run.py가 찍는 '[실행] <run_id>  →  …' 줄에서 run_id."""
+    return next((ln.split()[1] for ln in lines if ln.startswith("[실행]") and len(ln.split()) > 1), None)
+
+
+def load_rehearsals(runs_dir: Path = RUNS_DIR) -> list[dict]:
+    """S7 리허설 기록 (최신 먼저). 각 실행 옆 <run_id>.s7.json의 'rehearsal' 항목."""
+    out = []
+    for p in sorted(runs_dir.glob("*.s7.json"), reverse=True):
+        try:
+            r = json.loads(p.read_text(encoding="utf-8")).get("rehearsal")
+        except (OSError, ValueError):
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def delta_text(cur: dict, base: dict, base_label: str) -> str:
+    """공식 순위표 '이전 최고점 대비 Δ' 열과 같은 모양."""
+    parts = []
+    if cur.get("composite") is not None and base.get("composite") is not None:
+        parts.append(f"Composite {cur['composite'] - base['composite']:+.2f}")
+    for key, name in (("answer", "Answer"), ("evidence", "Evidence")):
+        if cur.get(key) is not None and base.get(key) is not None:
+            d = (cur[key] - base[key]) * 100
+            parts.append(f"{name} {'±0.0' if abs(d) < 0.05 else f'{d:+.1f}'}%p")
+    if cur.get("p95_ms") is not None and base.get("p95_ms") is not None:
+        d = cur["p95_ms"] - base["p95_ms"]
+        parts.append(f"P95 {d:+.0f} ms ({'빨라짐' if d < 0 else '느려짐' if d > 0 else '같음'})")
+    return " · ".join(parts) + f" (기준: {base_label})"
+
+
+# ------------------------------------------------------------------ 공식 채점 규칙 · 성적 현황
+SCORING_PATH = ROOT / "data" / "official" / "scoring.json"
+REFERENCE_PATH = ROOT / "data" / "official" / "reference.json"
+
+
+def _load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def load_scoring(path: Path = SCORING_PATH) -> dict:
+    return _load_json(path, {})
+
+
+def load_reference(path: Path = REFERENCE_PATH) -> list[dict]:
+    data = _load_json(path, [])
+    return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+
+
+def stage_for(date: str, scoring: dict | None = None) -> str:
+    return ((scoring if scoring is not None else load_scoring()).get("daily") or {}).get("stages", {}).get(date, "")
+
+
+def daily_representatives(results: list[dict]) -> dict[str, dict]:
+    """날짜별 대표 제출: FINALIZED 중 Composite 최고, 같으면 먼저 제출한 것 (공식 3-2절)."""
+    out: dict[str, dict] = {}
+    for r in sorted(results, key=lambda x: (x.get("date", ""), x.get("submission") or 0)):
+        if r.get("status", "FINALIZED") != "FINALIZED" or r.get("composite") is None:
+            continue
+        cur = out.get(r["date"])
+        if cur is None or r["composite"] > cur["composite"]:
+            out[r["date"]] = r
+    return out
+
+
+def standing(results: list[dict], scoring: dict) -> dict:
+    """지금까지 확보한 성적과 남은 배점 (일별 = 대표 Composite × 0.08, Final × 0.24, 발표 20점)."""
+    daily = scoring.get("daily") or {}
+    w = float(daily.get("weight", 0.08))
+    days = int(daily.get("days", 7))
+    reps = daily_representatives(results)
+    got = {d: round(r["composite"] * w, 4) for d, r in reps.items()}
+    secured = round(sum(got.values()), 4)
+    remaining = round((days - len(got)) * 100 * w + 100 * float((scoring.get("final") or {}).get("weight", 0.24))
+                      + float((scoring.get("presentation") or {}).get("max", 20)), 4)
+    return {"representatives": reps, "points": got, "secured": secured, "max_possible": round(secured + remaining, 4),
+            "remaining": remaining}
+
+
+# ------------------------------------------------------------------ 문항 세트 (팀원 문항 파일 올려서 바로 테스트)
+SETS_DIR = RESULTS_DIR / "scratch" / "sets"  # gitignore: 올린 파일·합친 세트는 이 PC에만
+QUESTION_EXAMPLE = [
+    {"query_id": "GEN-NK-001", "type": "spec", "question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?",
+     "answerable": True, "key_facts": ["920"],
+     "gold_evidence": [{"document_id": "MAN-LASER-CVL2508", "pdf_page": 622}]},
+    {"query_id": "GEN-NK-002", "type": "out_of_scope", "question": "DCP-T535DW의 팩스 기능은 어떻게 설정합니까?",
+     "answerable": False},
+]
+
+
+def validate_questions(qs: object, official_docs: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """올린 문항 파일 검사. (오류, 경고). 오류가 있으면 실행하지 않는다.
+    강 님 평가기(run.load_questions · metrics.score_item)가 읽는 키 기준: query_id · question 필수,
+    정답형은 gold_evidence(문서·쪽)와 key_facts가 있어야 근거·답변을 채점할 수 있다."""
+    errors: list[str] = []
+    warns: list[str] = []
+    if not isinstance(qs, list) or not qs:
+        return ["문항 목록(JSON 배열)이 아니거나 비어 있어요"], []
+    seen: set[str] = set()
+    docs = official_docs if official_docs is not None else set(official_sources())
+    for i, q in enumerate(qs, 1):
+        if not isinstance(q, dict):
+            errors.append(f"{i}번째: 객체가 아님")
+            continue
+        qid = q.get("query_id")
+        where = qid or f"{i}번째"
+        if not qid or not q.get("question"):
+            errors.append(f"{where}: query_id · question 필수")
+            continue
+        if qid in seen:
+            errors.append(f"{qid}: query_id 중복")
+        seen.add(qid)
+        if not isinstance(q.get("answerable", True), bool):
+            errors.append(f"{qid}: answerable은 true/false")
+        if q.get("answerable", True):
+            gold = q.get("gold_evidence") or []
+            if not gold:
+                warns.append(f"{qid}: gold_evidence 없음 → 근거·Hit@5 채점 불가")
+            for g in gold:
+                if not isinstance(g, dict) or not isinstance(g.get("pdf_page"), int):
+                    errors.append(f"{qid}: gold_evidence는 [{{document_id, pdf_page(정수)}}]")
+                elif docs and g.get("document_id") not in docs:
+                    errors.append(f"{qid}: 공지에 없는 문서 {g.get('document_id')}")
+            if not q.get("key_facts") and not q.get("model_claims"):
+                warns.append(f"{qid}: key_facts 없음 → 답변 자동 채점 불가 (미채점)")
+    return errors, warns
+
+
+def merge_sets(paths: list[Path]) -> list[dict]:
+    """여러 문항 파일을 하나로 (query_id가 겹치면 앞 파일 우선). 검수에서 뺀 문항(excluded)은 넣지 않는다."""
+    out: dict[str, dict] = {}
+    for p in paths:
+        try:
+            for q in json.loads(p.read_text(encoding="utf-8")):
+                if not q.get("excluded"):
+                    out.setdefault(q["query_id"], q)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return list(out.values())
+
+
+MIX_PATH = ROOT / "data" / "official" / "question_mix.json"
+
+
+def load_mix(path: Path = MIX_PATH) -> dict:
+    return _load_json(path, {})
+
+
+def generated_sets(sets_dir: Path = SETS_DIR) -> list[tuple[Path, dict]]:
+    """S7 문항 생성기(src.ui.qgen)가 만든 세트 (최신 먼저) + 생성 기록."""
+    out = []
+    for p in sorted(sets_dir.glob("gen_*.json"), reverse=True):
+        if p.name.endswith(".meta.json"):
+            continue
+        out.append((p, _load_json(p.with_suffix(".meta.json"), {})))
+    return out
+
+
+def gen_label(g: tuple[Path, dict]) -> str:
+    """생성 세트 표시 이름: '{이름} · 100문항 · 11/24 13:11' (이름이 없으면 파일 이름)."""
+    path, meta = g
+    name = meta.get("name") or path.stem.removeprefix("gen_")
+    at = (meta.get("created_at") or "")[5:16].replace("-", "/").replace("T", " ")
+    n = sum(meta.get("made", {}).values()) if meta.get("made") else ""
+    return " · ".join(str(x) for x in (name, f"{n}문항" if n else "", at) if x)
+
+
+def sample_by_mix(qs: list[dict], mix: dict[str, int], n: int = 30, seed: str = "") -> list[dict]:
+    """공식 유형 비율대로 n문항 (question_mix.json의 random30). 유형이 모자라면 나머지에서 채운다.
+    같은 seed(날짜)면 같은 문항 → 수정 전후를 같은 시험으로 비교."""
+    import random
+
+    if len(qs) <= n:
+        return list(qs)
+    rng = random.Random(seed)
+    total = sum(mix.values()) or 1
+    quota = {t: round(n * k / total) for t, k in mix.items()}
+    while sum(quota.values()) > n:
+        quota[max(quota, key=lambda t: quota[t])] -= 1
+    pool = sorted(qs, key=lambda q: q["query_id"])
+    picked: list[dict] = []
+    for t, k in quota.items():
+        cand = [q for q in pool if (q.get("type") or "") == t and q not in picked]
+        picked += rng.sample(cand, min(k, len(cand)))
+    rest = [q for q in pool if q not in picked]
+    picked += rng.sample(rest, min(n - len(picked), len(rest)))
+    return sorted(picked, key=lambda q: q["query_id"])
+
+
+def sample_like_official(qs: list[dict], n: int = 30, seed: str = "") -> list[dict]:
+    """공식 평가처럼 n문항 (Day-1 Hidden 30문항). 유형(type)·정보 부족형 비율을 유지하며 고정 seed로 뽑는다.
+    같은 날짜 seed면 같은 문항 → 수정 전후를 같은 시험으로 비교할 수 있다."""
+    import random
+
+    if len(qs) <= n:
+        return list(qs)
+    rng = random.Random(seed)
+    groups: dict[tuple, list[dict]] = {}
+    for q in sorted(qs, key=lambda x: x["query_id"]):
+        groups.setdefault((q.get("answerable", True), q.get("type") or ""), []).append(q)
+    picked: list[dict] = []
+    quota = {k: max(1, round(n * len(v) / len(qs))) for k, v in groups.items()}
+    while sum(quota.values()) > n:  # 반올림으로 넘치면 큰 그룹부터 하나씩 줄인다
+        k = max(quota, key=lambda x: quota[x])
+        quota[k] -= 1
+    for k, v in groups.items():
+        picked += rng.sample(v, min(quota[k], len(v)))
+    rest = [q for q in qs if q not in picked]
+    picked += rng.sample(rest, min(n - len(picked), len(rest)))
+    return sorted(picked, key=lambda x: x["query_id"])
+
+
+# ------------------------------------------------------------------ 100점 목표 내부 품질 기준
+DEFAULT_TARGETS = [
+    {"key": "answer", "label": "Answer Accuracy", "target": 1.0, "dir": "max"},
+    {"key": "evidence", "label": "Evidence Accuracy", "target": 1.0, "dir": "max"},
+    {"key": "abstention", "label": "Abstention Accuracy", "target": 1.0, "dir": "max"},
+    {"key": "false_answer", "label": "False Answer Rate", "target": 0.0, "dir": "min"},
+]
+
+
+def quality_values(rows: list[dict], summary: dict) -> dict:
+    """100점 기준표의 값. 공식 순위표에 없는 항목은 우리 평가기 점수에서 계산한다."""
+    n = len(rows) or 1
+    off = official_style(rows)
+    ans = [r for r in rows if r.get("answerable", True)]
+    full = [r for r in ans if (r.get("scores") or {}).get("evidence") == 1.0]
+    multi = [r for r in ans if r.get("type") in ("model_distinction", "compound")]
+    return {
+        "answer": summary.get("answer_accuracy"), "evidence": summary.get("evidence_accuracy"),
+        "evidence_full": len(full) / len(ans) if ans else None,
+        "hit5_chunk": summary.get("hit_at_5_chunk"),
+        "model_complete": (sum((r.get("scores") or {}).get("answer") == 1.0 for r in multi) / len(multi)) if multi else None,
+        "abstention": off["abstention"], "false_answer": off["false_answer"],
+        "http_error": sum(r.get("kind") not in ("ok", "timeout") for r in rows) / n,
+        "timeouts": sum(r.get("kind") == "timeout" for r in rows),
+        "contract": 1 - sum(bool(r.get("contract_fail")) for r in rows if r.get("kind") == "ok") / n,
+    }
+
+
+def quality_check(rows: list[dict], summary: dict, targets: list[dict] | None = None) -> list[dict]:
+    """[{label, target, value, ok, gap_items}] — 목표 미달 항목은 어떤 문항 때문인지 같이 준다."""
+    vals = quality_values(rows, summary)
+    out = []
+    for t in targets or load_mix().get("quality_targets") or DEFAULT_TARGETS:
+        v = vals.get(t["key"])
+        ok = None if v is None else (v >= t["target"] if t["dir"] == "max" else v <= t["target"])
+        out.append({**t, "value": v, "ok": ok, "items": _gap_items(t["key"], rows) if ok is False else []})
+    return out
+
+
+def _gap_items(key: str, rows: list[dict]) -> list[str]:
+    def sc(r):
+        return r.get("scores") or {}
+    ans = [r for r in rows if r.get("answerable", True)]
+    pick = {
+        "answer": [r for r in rows if sc(r).get("answer") is not None and sc(r)["answer"] < 1],
+        "evidence": [r for r in ans if sc(r).get("evidence") is not None and sc(r)["evidence"] < 1],
+        "evidence_full": [r for r in ans if sc(r).get("evidence") != 1.0],
+        "hit5_chunk": [r for r in ans if sc(r).get("hit5_chunk") is False],
+        "model_complete": [r for r in ans if r.get("type") in ("model_distinction", "compound") and sc(r).get("answer") != 1.0],
+        "abstention": [r for r in rows if (r.get("answerable", True) and sc(r).get("completed") and sc(r).get("abstained"))
+                       or (not r.get("answerable", True) and not (sc(r).get("completed") and sc(r).get("abstained")))],
+        "false_answer": [r for r in rows if not r.get("answerable", True) and sc(r).get("completed") and not sc(r).get("abstained")],
+        "http_error": [r for r in rows if r.get("kind") not in ("ok", "timeout")],
+        "timeouts": [r for r in rows if r.get("kind") == "timeout"],
+        "contract": [r for r in rows if r.get("contract_fail")],
+    }.get(key, [])
+    return [r.get("query_id", "?") for r in pick]
