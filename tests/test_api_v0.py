@@ -29,7 +29,19 @@ def test_runner_response_has_required_usage():
     assert response.evidence[0].pdf_page == 622
     assert response.usage.model == "gpt-6-luna"
     assert response.usage.embedding_model == "text-embedding-3-small"
+    assert response.usage.cache_hit is False
     assert response.usage.total_tokens == 27
+
+
+def test_runner_usage_reports_real_cache_hit():
+    result = answered().model_copy(update={
+        "metrics": Metrics(cache="hit", input_tokens=0, output_tokens=0),
+    })
+
+    response = api.to_runner(result)
+
+    assert response.usage.cache_hit is True
+    assert response.usage.total_tokens == 0
 
 
 def test_abstention_is_explicit_and_has_no_evidence():
@@ -74,7 +86,7 @@ def test_health_is_json_object_with_commit(monkeypatch):
 
 def test_usage_total_must_match_parts():
     with pytest.raises(ValidationError):
-        Usage(input_tokens=2, output_tokens=3, total_tokens=4)
+        Usage(cache_hit=False, input_tokens=2, output_tokens=3, total_tokens=4)
 
 
 def test_error_status_becomes_http_error(monkeypatch):
