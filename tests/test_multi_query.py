@@ -194,6 +194,6 @@ def test_next_step_inserted_after_predecessor(env):  # noqa: F811
     assert out[0][0] == a and out[1][0] == b and len(out) == 12
 
 
-def test_next_step_default_off():
+def test_defaults_next_step_off_family_on():
     assert config.RETRIEVAL["B_hybrid"]["procedure_next_step"]["window"] == 0
-    assert config.RETRIEVAL["B_hybrid"]["family_comparison_scope"] is False
+    assert config.RETRIEVAL["B_hybrid"]["family_comparison_scope"] is True  # E2E 확인 후 기본 켬
