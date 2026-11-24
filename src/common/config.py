@@ -80,7 +80,12 @@ RETRIEVAL = {
                  "spec_section": {"prefix": "부록 > 사양", "k": 3, "family_token": False},
                  # 질의 재작성: 일상 표현 → 설명서 용어 토큰을 BM25 질의에 덧붙임 (src/retrieval/rewrite.py).
                  # 11/23: 비교 11 청크 Hit@5 7→10·Recall@20 8→11, 자체 25 MRR 0.68→0.72, 공식 DEV top5 불변
-                 "query_synonyms": True},
+                 "query_synonyms": True,
+                 # 절차 1단계 보장: 상위 window 안에 절차의 중간 단계만 있으면 그 절차의 '1.' 단계를 바로 앞에 넣는다.
+                 # 단일 모델 질문만 (비교 질문은 다른 모델 근거가 밀림: 비교11 CP07 실측). 0이면 끔.
+                 # 11/24: 대표 시나리오 DCP-T830DW 용지 걸림 1단계(321쪽) 9위 → Top5, 다용도 용지함 1단계(337쪽)도 Top5.
+                 # 자체29+DEV10·비교11 지표 불변, 떼어 둔 자체25 쪽 Hit@5 21 → 22 (H5)
+                 "procedure_first_step": {"window": 5}},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.
@@ -92,9 +97,7 @@ RETRIEVAL = {
                  "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
                  # gpt-6-luna는 temperature 기본값(1)만 허용(0을 보내면 400) → None이면 보내지 않는다 (11/22 실호출 확인)
                  "prompt_version": "rerank_v1", "temperature": None,
-                 # 비교 질문(모델 2개 이상)은 재정렬하지 않고 B 순서 그대로 (LLM 호출 없음, rerank_status="skipped").
-                 # 11/24 4종 색인 96문항 × C 3회: 단일 모델 60문항 청크 Hit@5 B 53 → C 58/58/58, B 적중을 놓친 문항 0.
-                 # 비교 28문항은 B 27 → C 26/25/28로 흔들림 (공개 DEV-06 4위 → 12위, SPEC-15 2위 → 7위 회차)
+                 # 지정 모델이 정확히 하나일 때만 C. 비교·모델 미지정은 B 순서 유지.
                  "single_model_only": True},
 }
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터

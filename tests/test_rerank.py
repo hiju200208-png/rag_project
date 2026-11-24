@@ -220,7 +220,6 @@ def test_comparison_question_one_call_and_both_models(env, rerank_all):  # noqa:
     assert len(set(ids(out))) == len(ids(out))
 
 
-@pytest.mark.parametrize("reason", ["timeout", "api_error:APIConnectionError"])
 def _skip_case(env):  # noqa: F811
     llm = FakeLlm({"MAN-LASER-CVL2508#p622#04": 10})
     return llm, C(env, "MFC-L2805DW랑 MFC-L2885DW LCD 화면 차이", llm)
@@ -236,6 +235,33 @@ def test_comparison_skips_rerank_by_default(env):  # noqa: F811
     assert out.result.method == "C_rerank"
     assert out.rerank["skipped"] == "comparison" and out.rerank["fallback"] is None
     assert all(c.before_rank is None for c in out.result.candidates)
+
+
+@pytest.mark.parametrize(("q", "reason", "count"), [
+    ("프린터 용지가 걸렸어요", "no_model", 0),
+    ("T830DW 연결 방법", "no_model", 0),
+    ("ABC-1234 모델 연결 방법", "no_model", 0),
+    ("DCP-T535DW 연결 방법", "no_model", 0),
+    ("MFC-L2805DW MFC-L2885DW DCP-T830DW LCD 비교", "comparison", 3),
+])
+def test_non_single_model_skips_rerank(env, q, reason, count):  # noqa: F811
+    llm = FakeLlm()
+    out = C(env, q, llm)
+    b = B(env, q)
+    assert len(out.result.filter_models) == count
+    assert llm.calls == 0 and out.llm_usage.total_tokens == 0
+    assert out.rerank["skipped"] == reason and out.rerank["fallback"] is None
+    assert [(c.chunk_id, c.score) for c in out.result.candidates] == [
+        (c.chunk_id, c.score) for c in b.result.candidates]
+    assert all(c.before_rank is None for c in out.result.candidates)
+
+
+def test_repeated_model_still_reranks(env):  # noqa: F811
+    q = "MFC-L2805DW 팩스 사양, MFC-L2805DW 기준"
+    llm = FakeLlm()
+    out = C(env, q, llm)
+    assert out.result.filter_models == ["MFC-L2805DW"]
+    assert llm.calls == 1 and out.rerank.get("skipped") is None
 
 
 def test_single_model_question_still_reranked_by_default(env):  # noqa: F811

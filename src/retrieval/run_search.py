@@ -153,7 +153,7 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
             # 시도 - 성공 = B 순서로 복귀한 문항(rerank_fallbacks). 검색 자체가 실패하면 시도에 들어가지 않는다
             "rerank_attempted": sum(r.get("rerank_status") in ("success", "fallback") for r in records),
             "rerank_success": sum(r.get("rerank_status") == "success" for r in records),
-            # 설정상 재정렬하지 않은 문항 (비교 질문, single_model_only). 시도에 들어가지 않는다
+            # 설정상 재정렬하지 않은 문항 (비교·모델 미지정, single_model_only). 시도에 들어가지 않는다
             "rerank_skipped": sum(r.get("rerank_status") == "skipped" for r in records),
             # 청크 기준 근거 적합성 (검증된 정답 청크가 있는 문항만). 위 hit5·recall20·comparison은 PDF 쪽 기준
             **chunk_summary(records),
@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     for s in summaries:
         hit = f"{s['hit5']}/{s['scored']}" if s["scored"] else "정답 쪽 없음"
         llm = (f" · 재정렬 성공 {s.get('rerank_success')}/{s.get('rerank_attempted')} (B 순서 복귀 "
-               f"{s['rerank_fallbacks'] or '-'} {s['rerank_fallback_reasons'] or ''}, 비교 질문 건너뜀 "
+               f"{s['rerank_fallbacks'] or '-'} {s['rerank_fallback_reasons'] or ''}, 비단일 모델 질문 건너뜀 "
                f"{s.get('rerank_skipped', 0)}) · LLM 토큰 {s['llm_tokens']}"
                if s["method"] == "C_rerank" else "")
         cmp = (f" · 비교 질문 양쪽 근거 top5(쪽) {s.get('comparison_full5')}/{s['comparison_total']}"

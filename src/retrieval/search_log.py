@@ -160,7 +160,7 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
     if method == "C_rerank":
         # 검색 성공(status)과 별개인 재정렬 상태: success = 재정렬 적용, fallback = B 순서로 복귀(이유는 rerank.fallback),
         # not_attempted = 검색 자체가 실패했거나 빈 질문이라 재정렬을 부르지 않음,
-        # skipped = 설정상 재정렬 대상이 아님(비교 질문, single_model_only) → B 순서 그대로
+        # skipped = 설정상 재정렬 대상이 아님(비교·모델 미지정, single_model_only) → B 순서 그대로
         rec["rerank_status"] = ("not_attempted" if rerank is None
                                 else "skipped" if rerank.get("skipped")
                                 else "fallback" if rerank.get("fallback") else "success")
