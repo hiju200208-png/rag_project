@@ -39,6 +39,18 @@ GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
 GROUNDING_FAILURE_PREFIX = "grounding_failed: "
+# LLM이 빈 답을 두 번 낸 결과의 error 앞머리. 추론 토큰이 max_completion_tokens를 다 써서 본문이 비는 경우(강의 L02)로,
+# 장애가 아니라 "답을 만들지 못함"이라 API는 500 대신 보류(200, abstained=true)로 돌려준다.
+GENERATION_INCOMPLETE_PREFIX = "generation_incomplete: "
+EMPTY_RETRY_INSTRUCTION = """
+
+<재작성 지시>
+직전 시도에서 답변 본문이 비어 있었다(출력 한도 안에 본문을 쓰지 못함).
+길게 추론하지 말고, 제공된 근거만 사용해 질문에 대한 핵심 답만 짧게 작성하라.
+각 주장 바로 뒤에 정확한 [chunk_id]를 붙이고, 근거가 충분하지 않으면 다른 설명 없이
+INSUFFICIENT_EVIDENCE만 출력하라.
+</재작성 지시>
+""".rstrip()
 GROUNDING_RETRY_INSTRUCTION = """
 
 <검증 실패 답변>
@@ -54,6 +66,16 @@ LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
     "얼마", "무엇", "최대", "최소", "이하", "이상", "정도", "약", "the",
 }
+
+
+class IncompleteGenerationError(GenerationError):
+    """LLM이 usage는 주었지만 본문이 빈 답을 반환했다. 실측 토큰과 finish_reason을 보존한다."""
+
+    def __init__(self, message: str, *, finish_reason: str | None, input_tokens: int, output_tokens: int):
+        super().__init__(message)
+        self.finish_reason = finish_reason
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
 
 
 @dataclass(frozen=True)
@@ -104,9 +126,16 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
     usage = getattr(response, "usage", None)
     if usage is None:
         raise GenerationError("LLM 응답에 usage가 없습니다")
-    text = response.choices[0].message.content or ""
+    choice = response.choices[0]
+    text = choice.message.content or ""
     if not text.strip():
-        raise GenerationError("LLM이 빈 답변을 반환했습니다")
+        finish_reason = getattr(choice, "finish_reason", None)
+        raise IncompleteGenerationError(
+            f"LLM이 빈 답변을 반환했습니다 (finish_reason={finish_reason})",
+            finish_reason=finish_reason,
+            input_tokens=int(usage.prompt_tokens),
+            output_tokens=int(usage.completion_tokens),
+        )
     return LlmReply(
         text=text.strip(),
         input_tokens=int(usage.prompt_tokens),
@@ -451,6 +480,15 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     """B Hybrid 근거로 답한다. 평가 모드에서는 되묻지 않는다."""
     del conditions  # v0 평가 모드는 질문 한 번으로 끝낸다.
     started = time.perf_counter()
+    if not (question or "").strip():
+        # 빈 질문·공백 질문은 검색·LLM을 부르지 않고 보류한다 (500 대신 200 + abstained)
+        result = _base_result(
+            status=Status.INSUFFICIENT_EVIDENCE,
+            answer_text="질문이 비어 있어 공식 설명서에서 답할 근거를 찾을 수 없습니다.",
+            requested_models=[],
+        )
+        result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        return result
     requested_models = [model] if model else extract(question)
     outside = extract_out_of_scope(question)
     if outside:
@@ -492,6 +530,28 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
         return result
 
+    # 빈 답으로 끝난 호출도 실제로 쓴 토큰은 보고한다
+    empty_input_tokens = 0
+    empty_output_tokens = 0
+    retry_count = 0
+
+    def incomplete_result(exc: IncompleteGenerationError, reason: str) -> AgentResult:
+        return AgentResult(
+            status=Status.GENERATION_ERROR,
+            requested_models=requested_models,
+            answer="답변 생성 단계에서 답변 본문을 만들지 못했습니다.",
+            retrieved_chunk_ids=ids[:20],
+            failed_stage="generation",
+            error=f"{GENERATION_INCOMPLETE_PREFIX}{reason} (finish_reason={exc.finish_reason})",
+            metrics=Metrics(
+                latency_ms=round((time.perf_counter() - started) * 1000, 1),
+                retry_count=retry_count,
+                input_tokens=rerank_input_tokens + empty_input_tokens,
+                output_tokens=rerank_output_tokens + empty_output_tokens,
+                cache="off",
+            ),
+        )
+
     try:
         chunks = get_chunks(ids[: int(GENERATION["max_context_chunks"])])
         prompt = _prompt(GENERATION["prompt_version"]).format(
@@ -499,7 +559,20 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             question=question,
             context=_context(chunks),
         )
-        reply = _call_llm(prompt)
+        try:
+            reply = _call_llm(prompt)
+        except IncompleteGenerationError as exc:
+            empty_input_tokens += exc.input_tokens
+            empty_output_tokens += exc.output_tokens
+            if time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
+                return incomplete_result(exc, "빈 답변 후 재생성을 시작할 시간이 부족합니다")
+            retry_count = 1
+            try:
+                reply = _call_llm(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}")
+            except IncompleteGenerationError as retry_exc:
+                empty_input_tokens += retry_exc.input_tokens
+                empty_output_tokens += retry_exc.output_tokens
+                return incomplete_result(retry_exc, "간결 지시로 재생성한 답변도 비어 있습니다")
     except RetrievalError as exc:
         return AgentResult(
             status=Status.RETRIEVAL_ERROR,
@@ -531,9 +604,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=Metrics(latency_ms=round((time.perf_counter() - started) * 1000, 1)),
         )
 
-    input_tokens = rerank_input_tokens + reply.input_tokens
-    output_tokens = rerank_output_tokens + reply.output_tokens
-    retry_count = 0
+    input_tokens = rerank_input_tokens + empty_input_tokens + reply.input_tokens
+    output_tokens = rerank_output_tokens + empty_output_tokens + reply.output_tokens
 
     def current_metrics() -> Metrics:
         return Metrics(
@@ -583,13 +655,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
         first_failed = False
     if first_failed:
-        retry_count = 1
+        retry_count += 1
         correction_prompt = (
             f"{prompt}\n\n"
             + GROUNDING_RETRY_INSTRUCTION.format(invalid_answer=reply.text)
         )
         try:
             corrected = _call_llm(correction_prompt)
+        except IncompleteGenerationError as exc:
+            # 교정 답이 비면 첫 답에서 근거를 통과한 줄로 부분 답변, 없으면 근거 검증 실패(→ API 보류)
+            input_tokens += exc.input_tokens
+            output_tokens += exc.output_tokens
+            subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+            if not subset:
+                return grounding_error_result("교정 답변이 비어 있고 첫 답변도 근거 검증을 통과하지 못했습니다")
+            corrected = LlmReply(text=subset, input_tokens=0, output_tokens=0)
         except TimeoutError as exc:
             return AgentResult(
                 status=Status.TIMEOUT,
@@ -647,3 +727,15 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 def is_grounding_failure(result: AgentResult) -> bool:
     """근거 검증에 실패한 결과인지 (검색·LLM 장애·시간 초과와 구분)."""
     return result.status == Status.GENERATION_ERROR and (result.error or "").startswith(GROUNDING_FAILURE_PREFIX)
+
+
+def is_generation_incomplete(result: AgentResult) -> bool:
+    """LLM이 재생성까지 빈 답을 낸 결과인지."""
+    return result.status == Status.GENERATION_ERROR and (result.error or "").startswith(
+        GENERATION_INCOMPLETE_PREFIX
+    )
+
+
+def is_abstainable_failure(result: AgentResult) -> bool:
+    """API가 500 대신 보류(200, abstained=true)로 돌려줄 실패. 그 밖의 LLM 장애(RateLimit 등)는 그대로 500."""
+    return is_grounding_failure(result) or is_generation_incomplete(result)

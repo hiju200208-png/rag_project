@@ -853,3 +853,205 @@ def test_grounded_subset_drops_only_unsupported_lines():
     assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.8) is None
     assert _grounded_subset(good, ms, [c], 0.5) is None  # 이미 전부 통과하면 부분 답변이 아니다
     assert _grounded_subset(bad, ms, [c], 0.5) is None  # 남는 줄이 없으면 만들지 않는다
+
+
+# --- 빈 답변·빈 질문: 500 대신 재생성 1회 → 보류 (fix/empty-answer-abstain) ---
+
+
+def _empty(input_tokens=30, output_tokens=2000, finish_reason="length"):
+    return module.IncompleteGenerationError(
+        f"LLM이 빈 답변을 반환했습니다 (finish_reason={finish_reason})",
+        finish_reason=finish_reason, input_tokens=input_tokens, output_tokens=output_tokens,
+    )
+
+
+def _fake_client(content, finish_reason="length", prompt_tokens=30, completion_tokens=2000):
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish_reason)],
+        usage=SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens),
+    )
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: response)))
+
+
+@pytest.mark.parametrize("content", [None, "", "  \n "])
+def test_call_llm_empty_content_keeps_finish_reason_and_real_usage(content):
+    with pytest.raises(module.IncompleteGenerationError) as exc:
+        module._call_llm("프롬프트", client=_fake_client(content))
+    assert isinstance(exc.value, GenerationError)  # 기존 GenerationError 처리 경로와 호환
+    assert exc.value.finish_reason == "length"
+    assert exc.value.input_tokens == 30
+    assert exc.value.output_tokens == 2000
+
+
+def test_empty_answer_is_regenerated_once_with_concise_instruction(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    prompts = []
+
+    def call(prompt):
+        prompts.append(prompt)
+        if len(prompts) == 1:
+            raise _empty()
+        return module.LlmReply(f"2.7인치입니다. [{c.chunk_id}]", 25, 9)
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.ANSWERED
+    assert len(prompts) == 2
+    assert module.EMPTY_RETRY_INSTRUCTION in prompts[1]
+    assert module.EMPTY_RETRY_INSTRUCTION not in prompts[0]
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 55  # 빈 답 호출 토큰도 실측대로 합산
+    assert result.metrics.output_tokens == 2009
+
+
+def test_empty_answer_twice_becomes_abstainable_incomplete(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = []
+
+    def call(prompt):
+        calls.append(prompt)
+        raise _empty()
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert len(calls) == 2  # 재생성은 1회만
+    assert result.status == Status.GENERATION_ERROR
+    assert result.error.startswith(module.GENERATION_INCOMPLETE_PREFIX)
+    assert "finish_reason=length" in result.error
+    assert module.is_abstainable_failure(result)
+    assert not module.is_grounding_failure(result)
+    assert result.citations == []
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 60
+    assert result.metrics.output_tokens == 4000
+
+
+def test_empty_answer_retry_is_skipped_when_time_budget_is_low(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = []
+
+    def call(prompt):
+        calls.append(prompt)
+        raise _empty()
+
+    clock = iter([0.0, module.GROUNDING_RETRY_START_DEADLINE_S, 25.1, 25.2])
+    monkeypatch.setattr(module, "_call_llm", call)
+    monkeypatch.setattr(module.time, "perf_counter", lambda: next(clock))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert len(calls) == 1
+    assert result.metrics.retry_count == 0
+    assert module.is_abstainable_failure(result)
+    assert result.metrics.output_tokens == 2000
+
+
+def test_empty_answer_retry_can_still_abstain_with_marker(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    replies = iter([_empty(), module.LlmReply(module.INSUFFICIENT_MARKER, 25, 3)])
+
+    def call(prompt):
+        item = next(replies)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2885DW 가격은?")
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.metrics.input_tokens == 55
+
+
+def _power_chunk():
+    from src.common.schemas import Chunk
+
+    return Chunk(chunk_id="MAN-LASER-CVL2508#p622#06", document_id="MAN-LASER-CVL2508", title="t", source_url="u",
+                 section="부록 > 사양", pdf_page=622,
+                 text="전원: 220 V~240 V AC 50/60 Hz\n소비 전력 (평균) › 피크: 약 920 W",
+                 applicable_models=["MFC-L2805DW"], chunk_type="table_row", version="test",
+                 collected_at="2026-11-23")
+
+
+def test_empty_correction_falls_back_to_grounded_lines_of_first_answer(monkeypatch):
+    c = _power_chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    good = f"MFC-L2805DW의 피크 소비 전력은 약 920 W입니다. [{c.chunk_id}]"
+    bad = f"MFC-L2805DW의 대기 전력은 약 7 W입니다. [{c.chunk_id}]"
+    replies = iter([module.LlmReply(f"{good}\n{bad}", 20, 7), _empty(input_tokens=40, output_tokens=2000)])
+
+    def call(prompt):
+        item = next(replies)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2805DW의 피크 소비 전력은?")
+
+    assert result.status == Status.ANSWERED
+    assert result.answer == good
+    assert result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 60
+    assert result.metrics.output_tokens == 2007
+
+
+def test_empty_correction_without_grounded_lines_is_grounding_failure(monkeypatch):
+    c = _power_chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    bad = f"MFC-L2805DW의 대기 전력은 약 7 W입니다. [{c.chunk_id}]"
+    replies = iter([module.LlmReply(bad, 20, 7), _empty()])
+
+    def call(prompt):
+        item = next(replies)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(module, "_call_llm", call)
+
+    result = module.answer("MFC-L2805DW의 대기 전력은?")
+
+    assert module.is_grounding_failure(result)
+    assert module.is_abstainable_failure(result)
+    assert result.metrics.input_tokens == 50
+    assert result.metrics.output_tokens == 2007
+
+
+@pytest.mark.parametrize("question", ["", "   ", "\n\t "])
+def test_blank_question_abstains_without_search_or_llm(monkeypatch, question):
+    from src.retrieval import base
+
+    def boom(*args, **kwargs):
+        raise AssertionError("빈 질문에서 검색·LLM을 부르면 안 된다")
+
+    monkeypatch.setattr(base, "retrieve", boom)
+    monkeypatch.setattr(module, "_call_llm", boom)
+
+    result = module.answer(question)
+
+    assert result.status == Status.INSUFFICIENT_EVIDENCE
+    assert result.retrieved_chunk_ids == []
+    assert result.metrics.input_tokens == 0
+
+
+def test_other_llm_failures_are_not_abstainable(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(module, "_call_llm",
+                        lambda prompt: (_ for _ in ()).throw(GenerationError("LLM 호출 실패: RateLimitError")))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert result.status == Status.GENERATION_ERROR
+    assert not module.is_abstainable_failure(result)  # Runner 재시도 대상인 500으로 남는다
