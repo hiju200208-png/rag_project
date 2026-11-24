@@ -75,6 +75,17 @@ def test_contract_valid():
     assert not contract.has_fail(contract.validate(body, {"Content-Type": "application/json"}, strict_usage=True))
 
 
+@pytest.mark.parametrize("document_id", ["QSG-INKJET-CVT830", "QSG-LASER-CVL2480"])
+def test_contract_accepts_day2_qsg_evidence(document_id):
+    body = {
+        "answer": "x",
+        "abstained": False,
+        "evidence": [{"document_id": document_id, "pdf_page": 1}],
+        "usage": USAGE,
+    }
+    assert not contract.has_fail(contract.validate(body, strict_usage=True))
+
+
 def test_contract_bad_fields():
     body = {"answer": "", "evidence": [{"document_id": "WRONG", "pdf_page": 0}]}
     assert contract.has_fail(contract.validate(body, strict_usage=False))

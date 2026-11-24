@@ -9,7 +9,12 @@ from datetime import datetime, timedelta, timezone
 
 from src.common.config import DOC_INKJET, DOC_LASER, EVIDENCE_SCORED, MAX_RETRIEVED_CHUNK_IDS
 
-OFFICIAL_DOCS = {DOC_INKJET, DOC_LASER}
+OFFICIAL_DOCS = {
+    DOC_INKJET,
+    DOC_LASER,
+    "QSG-INKJET-CVT830",
+    "QSG-LASER-CVL2480",
+}
 GENERATION_MODEL = "gpt-6-luna"  # 공식 평가 모델 (PR #3 기준, 공지로 재확인)
 EMBEDDING_MODEL = "text-embedding-3-small"
 KST = timezone(timedelta(hours=9))
@@ -78,6 +83,11 @@ def _validate_usage(usage: object, strict: bool) -> list[Issue]:
             out.append((missing_level, f"usage.{key} 없음"))
         elif val != official:
             out.append(("fail", f"usage.{key}={val!r} - 공식 모델 {official}와 다름"))
+    cache_hit = usage.get("cache_hit")
+    if cache_hit is None:
+        out.append((missing_level, "usage.cache_hit 없음"))
+    elif not isinstance(cache_hit, bool):
+        out.append(("fail", "usage.cache_hit는 true/false여야 함"))
     toks = {k: usage.get(k) for k in ("input_tokens", "output_tokens", "total_tokens")}
     bad = [k for k, v in toks.items() if not isinstance(v, int) or isinstance(v, bool) or v < 0]
     if bad:
