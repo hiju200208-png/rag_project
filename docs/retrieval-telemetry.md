@@ -12,3 +12,7 @@ Independent main-based changes, no ranking, API contract, models, index or gener
 Local verification:
 `python -m pytest -q tests/test_retrieval_telemetry.py tests/test_retrieve.py tests/test_embedding.py tests/test_search_log.py tests/test_api_v0.py`
 Run full pytest and Ruff. Compare trace on/off with identical cached embeddings and mock reranker; candidate IDs, scores, API response, actual usage must remain unchanged. Verify errors and simultaneous requests produce independent traces. Inspect a DEV search run in scratch and a local API log for stage counts and missing fields. Compare P95 using same corpus, same method, same input, no overlapping server load. No new paid API calls without approval.
+
+## Integration update
+- B03/B04/B05 and family comparison are preserved. B04's embedding closure records cache reuse, and B05's cached-only recovery path now records each vector reuse without a new embedding call. All other B06 files retain their reviewed implementation.
+- Full real-index/fixture/API regression remains required before production merge. Isolated telemetry tests do not establish end-to-end safety.

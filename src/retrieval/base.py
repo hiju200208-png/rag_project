@@ -11,16 +11,19 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 import numpy as np
 
-from src.common.config import RETRIEVAL
-from src.common.model_codes import extract
+from src.common.config import GENERATION, RETRIEVAL
+from src.common.errors import RetrievalError
+from src.common.model_codes import recognition
 from src.common.schemas import Candidate, Chunk, RetrievalResult
-from src.retrieval import telemetry
+from src.retrieval import adaptive, multi_query, telemetry
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
+from src.retrieval.query_understanding import QueryAnalysis, analyze
 from src.retrieval.rerank import LlmFn, LlmUsage, rerank_lists
 from src.retrieval.rewrite import expansion_tokens
 from src.retrieval.tokenizer import family_tokens, remove_model_codes, strip_model_codes
@@ -36,6 +39,13 @@ class SearchOutcome:
     result: RetrievalResult
     llm_usage: LlmUsage = field(default_factory=LlmUsage)
     rerank: dict | None = None  # fallback 이유·지연·재정렬 전 순위/점수
+    # B03 질문 이해 (규칙 기반, 내부용). 모델 인식 상태·의도·모델별/항목별 요구사항. 검색 순서에는 아직 쓰지 않는다.
+    query_analysis: QueryAnalysis | None = None
+    # B04-A 질의 분해 계획 (하위 질의 글·모델 범위·요구사항 ID). 분해하지 않았으면 None
+    decomposition: multi_query.DecompositionPlan | None = None
+    # B05 internal only; lexical signals are not verified evidence.
+    context_decision: adaptive.ContextDecision | None = None
+    recovery: adaptive.RecoveryDecision | None = None
 
 
 def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
@@ -74,8 +84,18 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     if method not in METHODS:
         raise ValueError(f"아직 없는 검색 구성: {method} (가능: {METHODS})")
     t0 = time.perf_counter()
-    filter_models = extract(query) if models is None else list(models)
+    rec = recognition(query)
+    filter_models = list(rec.targets) if models is None else list(models)
+    # 축약형·표기 변형(T830DW, dcp t830dw)은 정식 코드로 바꾼 질문으로 검색한다 (BM25 모델 토큰·벡터 질의 코드 제거·재정렬
+    # 프롬프트가 같은 코드를 보게). 범위 밖·미해결 언급이 섞이면 원문 그대로. 결과의 query는 항상 원문.
+    search_query = rec.normalized_query or query
+    analysis = analyze(query)
     hits: Hits = []
+    decomp = None
+    family_groups: list[list[str]] = []
+    context_decision = None
+    recovery = None
+    adaptive_on = False
     before_rank: dict[str, int] = {}
     usage, rerank_info = LlmUsage(), None
     if query.strip() and k > 0:
@@ -91,19 +111,70 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         base = RETRIEVAL["C_rerank"]["base"] if method == "C_rerank" else method
         telemetry.base_method(base)
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
-        lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed)
+        # 제품군 비교 ("MFC-T930DW … DCP 모델과 다른 점"): 지목한 모델군을 별도 그룹으로 찾아 번갈아 섞는다.
+        # filter_models(결과 계약)는 그대로, 비교 질문처럼 재정렬·1단계 보장은 하지 않는다
+        family_groups = (multi_query.family_comparison_groups(analysis, filter_models)
+                         if method != "A_vector" and RETRIEVAL[base].get("family_comparison_scope", False) else [])
+        groups = groups + family_groups
+        lists = [_search_one(_group_query(search_query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
+        # B05 is opt-in and replaces eager B04 decomposition for the request.
+        # 제품군 비교 그룹이 붙은 질문은 B05 진단 범위(요구 모델)와 검색 그룹이 달라 적응하지 않는다
+        adaptive_on = (method != "A_vector" and k >= adaptive.MAX_POOL and not family_groups
+                       and set(analysis.requested_models) == set(filter_models)
+                       and RETRIEVAL[base].get("adaptive_retrieval", False))
+        baseline_context = int(GENERATION["max_context_chunks"])
+        if len(filter_models) >= 2:
+            baseline_context = int(GENERATION.get("max_context_chunks_comparison", baseline_context))
+        if method != "A_vector" and not adaptive_on and RETRIEVAL[base].get("query_decomposition", False):
+            decomp = multi_query.plan(analysis, filter_models)
+            if decomp is not None:
+                # 하위 질의는 원래 질문 임베딩을 재사용 (추가 임베딩 호출 0). BM25·사양 절 목록만 하위 질의 글로 찾는다
+                orig_vq = strip_model_codes(search_query) if RETRIEVAL[base]["vector_strip_model_codes"] else search_query
+                lists = multi_query.apply(
+                    decomp, groups, lists,
+                    lambda text, ms: _search_one(text, base, ms, store, bm25, vector, lambda _t: embed(orig_vq)),
+                    rrf_k=RETRIEVAL[base]["rrf_k"])
+        if adaptive_on:
+            # Recovery may reuse a vector already embedded by the baseline only.
+            # Never issue a new embedding call or a second reranking LLM call.
+            orig_vq = (strip_model_codes(search_query)
+                       if filter_models and RETRIEVAL[base]["vector_strip_model_codes"] else search_query)
+            if orig_vq not in qvecs or time.perf_counter() - t0 >= adaptive.MAX_PRE_RECOVERY_S:
+                recovery = adaptive.RecoveryDecision("cache_or_request_budget")
+            else:
+                def rank_ids(rank_lists: list[Hits]) -> list[str]:
+                    order = (interleave(rank_lists, adaptive.MAX_POOL) if len(rank_lists) > 1
+                             else rank_lists[0][:adaptive.MAX_POOL])
+                    return [cid for cid, _ in order]
+
+                def reuse_cached(_text: str) -> np.ndarray:
+                    telemetry.embedding_reuse()
+                    return qvecs[orig_vq]
+
+                try:
+                    lists, recovery = adaptive.recover_lists(
+                        analysis, rank_ids(lists), store.get, multi_query.plan(analysis, filter_models),
+                        groups, lists,
+                        lambda text, ms: _search_one(text, base, ms, store, bm25, vector,
+                                                     reuse_cached),
+                        lambda p, gs, ls, fn: multi_query.apply(
+                            p, gs, ls, fn, rrf_k=RETRIEVAL[base]["rrf_k"]),
+                        rank=rank_ids, started=time.perf_counter(), protected_k=baseline_context)
+                except RetrievalError:
+                    recovery = adaptive.RecoveryDecision("diagnostic_lookup_failed")
         rerank_cfg = RETRIEVAL["C_rerank"]
         skip_rerank = (method == "C_rerank" and rerank_cfg.get("single_model_only", False)
-                       and len(filter_models) != 1)
+                       and (len(filter_models) != 1 or bool(family_groups)))
         if skip_rerank:
             # 모델 미지정·비교 질문은 B 순서 유지. 재정렬 LLM 호출·토큰 0.
-            reason = "comparison" if len(filter_models) >= 2 else "no_model"
+            reason = ("comparison" if len(filter_models) >= 2 else "family_comparison" if family_groups
+                      else "no_model")
             rerank_info = {"skipped": reason, "fallback": None, "fallback_detail": None, "latency_ms": 0.0,
                            "usage": usage.as_dict(), "prompt_version": rerank_cfg["prompt_version"]}
         elif method == "C_rerank":
             b_order = _b_final_order(lists)  # 재정렬 전 B의 실제 최종 순서 (k로 자르기 전 전체)
-            lists, outcome = rerank_lists(query, filter_models, lists, store, llm_fn)
+            lists, outcome = rerank_lists(search_query, filter_models, lists, store, llm_fn)
             usage, rerank_info = outcome.usage, outcome.info()
             # before_rank·로그의 재정렬 전 순위는 모델별 지역 순위가 아니라 B 최종 순위 (k보다 클 수 있음 = B top-k 밖)
             before_rank = {cid: r for r, (cid, _) in enumerate(b_order, 1)}
@@ -111,16 +182,30 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         hits = interleave(lists, k) if len(lists) > 1 else lists[0][:k]
         step = RETRIEVAL.get(base, {}).get("procedure_first_step")
         # 비교 질문은 모델마다 절차가 따로 있어 1단계를 끼워 넣으면 다른 모델의 근거가 밀린다 (cmp11 CP07 실측)
-        comparison = len(filter_models) >= 2
+        comparison = len(filter_models) >= 2 or bool(family_groups)
         if step and int(step.get("window", 0)) > 0 and not comparison:
             hits = telemetry.observe("first_step", ensure_first_step, hits, store, int(step["window"]), k)
+        nxt = RETRIEVAL.get(base, {}).get("procedure_next_step")
+        if (nxt and int(nxt.get("window", 0)) > 0 and not comparison
+                and any("pre_post_step" in r.attributes for r in analysis.requirements)):
+            hits = ensure_next_step(hits, store, int(nxt["window"]), k)
+        if adaptive_on:
+            # Choose a prefix of the FINAL relatedness ranking, including safety
+            # step handling. This never moves a candidate or changes Hit@5.
+            try:
+                context_decision = adaptive.choose_context(
+                    analysis, [cid for cid, _ in hits], store.get, baseline_context)
+            except RetrievalError:
+                context_decision = adaptive.ContextDecision(
+                    baseline_context, "diagnostic_lookup_failed", ())
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))
                     for r, (cid, s) in enumerate(hits, 1)],
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
-    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
+    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info, query_analysis=analysis,
+                         decomposition=decomp, context_decision=context_decision, recovery=recovery)
 
 
 _STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")
@@ -202,6 +287,47 @@ def ensure_first_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hit
             i += 1  # 넣은 1단계를 건너뛰고 원래 청크로
         elif first:
             done.add(first)
+        i += 1
+    return out[:k]
+
+
+def _next_step_map(store: ChunkStore) -> dict[str, str]:
+    """절차 청크 → 같은 절차의 바로 다음 청크 (_first_step_map과 같은 절차 경계). 쪽을 넘어 끊긴 절차를 잇기 위해."""
+    cached = getattr(store, "_next_step_map", None)
+    if cached is None:
+        first_of = _first_step_map(store)
+        starts = set(first_of.values())
+        groups: dict[tuple, list] = {}
+        for c in store.all():
+            if c.chunk_type == "procedure":
+                groups.setdefault((c.document_id, c.section, tuple(c.applicable_models)), []).append(c)
+        out: dict[str, str] = {}
+        for chunks in groups.values():
+            chunks.sort(key=lambda c: (c.pdf_page, c.chunk_id))
+            for a, b in pairwise(chunks):
+                pa = a.chunk_id if a.chunk_id in starts else first_of.get(a.chunk_id)
+                if pa and pa == first_of.get(b.chunk_id):
+                    out[a.chunk_id] = b.chunk_id
+        store._next_step_map = out
+        cached = out
+    return cached
+
+
+def ensure_next_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hits:
+    """질문이 순서("~한 다음")를 묻고 상위 window 안 절차 청크의 다음 단계 청크가 window 밖이면, 그 바로 뒤에 넣는다.
+
+    ensure_first_step과 같은 방식 (길이 k 유지, 점수는 앞 청크 점수). 정답 위치가 아니라 같은 절차의 연속성만 쓴다.
+    """
+    next_of = _next_step_map(store)
+    out = list(hits)
+    i = 0
+    while i < min(window, len(out)):
+        cid, score = out[i]
+        nxt = next_of.get(cid)
+        if nxt and nxt not in {c for c, _ in out[:window]}:
+            out = [h for h in out if h[0] != nxt]
+            out.insert(i + 1, (nxt, score))
+            i += 1
         i += 1
     return out[:k]
 
