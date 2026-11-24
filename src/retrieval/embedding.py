@@ -18,6 +18,7 @@ import numpy as np
 
 from src.common.config import EMBEDDING, INDEX_DIR
 from src.common.errors import RetrievalError
+from src.retrieval import telemetry
 
 OFFICIAL_EMBEDDING_MODEL = "text-embedding-3-small"
 CACHE_PATH = INDEX_DIR / "embedding_cache.npz"
@@ -62,7 +63,8 @@ def _client(purpose: str):
 
 def embed_with(client, texts: list[str]) -> list[list[float]]:
     try:
-        resp = client.embeddings.create(model=model_name(), input=texts)
+        resp = telemetry.observe("embedding_sdk", client.embeddings.create, model=model_name(), input=texts)
+        telemetry.embedding_usage(resp)
     except RetrievalError:
         raise
     except Exception as e:  # 네트워크·인증·한도·타임아웃 등. 메시지에 키는 들어가지 않는다

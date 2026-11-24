@@ -34,7 +34,7 @@ from pathlib import Path
 from src.common.config import QUESTIONS_PATH
 from src.common.errors import RetrievalError
 from src.common.schemas import Question, RetrievalResult
-from src.retrieval import search_log
+from src.retrieval import search_log, telemetry
 from src.retrieval.base import METHODS, SearchOutcome
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.search_log import (
@@ -118,20 +118,22 @@ def run(questions: list[Question], methods: list[str], retrieve_fn: RetrieveFn, 
         records = []
         for q in questions:
             result, err, llm_usage, rerank = None, None, None, None
-            try:
-                out_ = retrieve_fn(q.question, method)
-                if isinstance(out_, SearchOutcome):  # C처럼 LLM을 부르는 구성: 실제 토큰·재정렬 기록
-                    result, llm_usage, rerank = out_.result, out_.llm_usage.as_dict(), out_.rerank
-                else:
-                    result = out_
-            except RetrievalError as e:
-                err = e
+            with telemetry.capture() as trace:
+                try:
+                    out_ = retrieve_fn(q.question, method)
+                    if isinstance(out_, SearchOutcome):  # C처럼 LLM을 부르는 구성: 실제 토큰·재정렬 기록
+                        result, llm_usage, rerank = out_.result, out_.llm_usage.as_dict(), out_.rerank
+                    else:
+                        result = out_
+                except RetrievalError as e:
+                    err = e
             gold = q.gold_evidence if q.answerable else []
             records.append(make_record(run_id=run_id, query=q.question, method=method, result=result, store=store,
                                        query_id=q.query_id, commit=commit, index_fingerprint=index_fingerprint,
                                        error=err, gold=gold, answerable=q.answerable, index=index,
                                        llm_usage=llm_usage, rerank=rerank,
                                        gold_chunks=(gold_chunks or {}).get(q.query_id) if q.answerable else None))
+            records[-1]["retrieval_trace"] = trace.snapshot()
         append(records, out)
         ok = [r for r in records if r["status"] == "ok"]
         scored = [r for r in records if r.get("hit5") is not None]
