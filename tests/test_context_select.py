@@ -15,7 +15,7 @@ def test_single_model_keeps_default_limit():
 
 
 def test_comparison_uses_wider_limit():
-    assert module._context_limit(["DCP-T730DW", "MFC-T930DW"]) == GENERATION["max_context_chunks_comparison"] == 8
+    assert module._context_limit(["DCP-T730DW", "MFC-T930DW"]) == GENERATION["max_context_chunks_comparison"] == 10
 
 
 def test_duplicate_text_is_skipped_and_next_candidate_fills():
