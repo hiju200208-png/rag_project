@@ -37,12 +37,11 @@ NEGATIVE_SUPPORT_MARKERS = (
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
 VALUE_REQUEST_RE = re.compile(
-    r"몇\s*(?:페이지|매|개|장|분|초|시간)|얼마|페이지\s*수|매수|수량|용량|수명|속도|해상도|"
-    r"소비\s*전력|전력|중량|무게|크기|치수|길이|폭|높이|온도|소음|전압|전류|메모리|"
-    r"위치\s*수|그룹\s*수"
+    r"몇\s*(?:페이지|매|개|장|분|초|시간|곳|위치|그룹)?|얼마(?:입니까|인가요|인가|인지|나|예요|에요)?"
 )
 MISSING_VALUE_RE = re.compile(
-    r"(?:명시|기재|제공)되어\s*있지\s*않|확인할\s*수\s*없|찾을\s*수\s*없|나와\s*있지\s*않"
+    r"(?:명시|기재|제공)되어\s*있지\s*않|나와\s*있지\s*않|"
+    r"(?:설명서|문서|근거|제공된\s*자료).{0,40}(?:확인|찾).*수\s*없"
 )
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
@@ -228,13 +227,24 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
     return not (len(requested_models) >= 2 and mentioned != set(requested_models))
 
 
-def _declares_requested_value_missing(question: str, answer_text: str) -> bool:
-    """수치·수량 질문의 답이 스스로 '그 값은 문서에 없음'이라고 밝히면 보류한다.
+def _without_missing_value_lines(question: str, answer_text: str,
+                                 requested_models: list[str]) -> tuple[str | None, list[str]]:
+    """명시적인 수치 질문에서 '값 없음' 줄만 제거하고, 남은 모델의 근거는 유지한다.
 
-    관련 교체품 수치 등을 덧붙였더라도 질문한 값의 근거는 아니므로 일반 답변으로 채점되면 안 된다.
-    기능 지원 여부의 명시적 미지원 답변은 VALUE_REQUEST_RE에 해당하지 않아 그대로 유지한다.
+    모든 사실 줄이 값 없음이면 None을 반환해 보류한다. 문제 해결 질문의 오류 메시지("파일을 찾을 수
+    없습니다")와 기능 미지원 답변은 명시적인 몇/얼마 질문이 아니므로 건드리지 않는다.
     """
-    return bool(VALUE_REQUEST_RE.search(question) and MISSING_VALUE_RE.search(answer_text))
+    if not VALUE_REQUEST_RE.search(question):
+        return answer_text, requested_models
+    lines = [line for line in re.split(r"\r?\n+", answer_text) if line.strip()]
+    kept = [line for line in lines if not MISSING_VALUE_RE.search(line)]
+    if len(kept) == len(lines):
+        return answer_text, requested_models
+    if not kept:
+        return None, []
+    cleaned = "\n".join(kept)
+    kept_models = [model for model in requested_models if model in cleaned]
+    return cleaned, kept_models or requested_models
 
 
 BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
@@ -294,16 +304,20 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
     ]
     end = min(later_models) if later_models else len(claim)
     segment = claim[start:end]
-    has_own_predicate = any(
-        marker in segment for marker in POSITIVE_SUPPORT_MARKERS + NEGATIVE_SUPPORT_MARKERS
-    )
-    # "A와 B는 지원합니다"처럼 모델 나열 뒤에 공통 술어가 오는 경우만 뒤쪽 술어를 공유한다.
-    # "A에는 있습니다. B에는 해당되지 않습니다"처럼 앞 모델 문장이 이미 끝났다면
-    # 뒤 모델의 부정 결론을 앞 모델에 붙이면 안 된다.
-    segment_has_sentence_end = bool(re.search(r"[.!?。]\s*$", segment.strip()))
-    if later_models and not has_own_predicate and not segment_has_sentence_end:
+    # 공통 술어는 "A와 B는 ...", "A, B는 ..."처럼 모델 사이가 나열 기호뿐일 때만 공유한다.
+    # "A에는 단계가 있고, B에는 해당되지 않습니다"의 뒤쪽 부정을 A가 빌려 쓰면 안 된다.
+    between_models = segment[len(model):]
+    listed_together = bool(later_models and re.fullmatch(r"\s*(?:(?:와|과|및|,|/|·)\s*)*", between_models))
+    if listed_together:
         last_model_end = max(claim.rfind(item) + len(item) for item in requested_models if item in claim)
         segment += claim[last_model_end:]
+    # "적용되지 않는 모델: A"처럼 부정 술어가 첫 모델명 앞에 오는 표기도 A의 결론이다.
+    if not any(marker in segment for marker in POSITIVE_SUPPORT_MARKERS + NEGATIVE_SUPPORT_MARKERS):
+        earlier_requested = any(claim.find(other) < start for other in requested_models if other != model
+                                and claim.find(other) >= 0)
+        prefix = claim[:start]
+        if not earlier_requested and any(marker in prefix for marker in NEGATIVE_SUPPORT_MARKERS):
+            segment = prefix + segment
     return segment
 
 
@@ -590,20 +604,31 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     if reply.text.strip() == INSUFFICIENT_MARKER:
         return insufficient_result()
-    if _declares_requested_value_missing(question, reply.text):
+    cleaned_reply, grounding_models = _without_missing_value_lines(
+        question, reply.text, requested_models
+    )
+    if cleaned_reply is None:
         return insufficient_result()
+    if cleaned_reply != reply.text:
+        reply = LlmReply(
+            text=cleaned_reply,
+            input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens,
+        )
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    first_failed = not evidence_chunks or not _claims_are_grounded(reply.text, requested_models, chunks)
+    first_failed = not evidence_chunks or not _claims_are_grounded(
+        reply.text, grounding_models, chunks
+    )
     if first_failed:
         # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
-        subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_FAST)
+        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_FAST)
         if subset:
             reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
             evidence_chunks = _cited_chunks(subset, chunks)
             first_failed = False
     if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
-        subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
         if not subset:
             return grounding_error_result("근거 검증 실패 후 교정 재시도를 시작할 시간이 부족합니다")
         reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
@@ -640,15 +665,24 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         output_tokens += corrected.output_tokens
         if corrected.text.strip() == INSUFFICIENT_MARKER:
             return insufficient_result()
-        if _declares_requested_value_missing(question, corrected.text):
+        cleaned_corrected, corrected_models = _without_missing_value_lines(
+            question, corrected.text, requested_models
+        )
+        if cleaned_corrected is None:
             return insufficient_result()
+        if cleaned_corrected != corrected.text:
+            corrected = LlmReply(
+                text=cleaned_corrected,
+                input_tokens=corrected.input_tokens,
+                output_tokens=corrected.output_tokens,
+            )
         corrected_evidence = _cited_chunks(corrected.text, chunks)
         if not corrected_evidence or not _claims_are_grounded(
-            corrected.text, requested_models, chunks
+            corrected.text, corrected_models, chunks
         ):
             # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
-            subset = (_grounded_subset(corrected.text, requested_models, chunks, PARTIAL_KEEP_MIN)
-                      or _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN))
+            subset = (_grounded_subset(corrected.text, corrected_models, chunks, PARTIAL_KEEP_MIN)
+                      or _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN))
             if not subset:
                 return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
             corrected = LlmReply(text=subset, input_tokens=corrected.input_tokens,
