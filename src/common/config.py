@@ -25,6 +25,8 @@ PROMPT_DIR = ROOT / "src" / "generation" / "prompts"
 # --- 공식 문서 ID (운영 공지) ---
 DOC_INKJET = "MAN-INKJET-CVT830"
 DOC_LASER = "MAN-LASER-CVL2508"
+DOC_QSG_INKJET = "QSG-INKJET-CVT830"  # Day-2 추가 (BROTHER10-PUBLIC-v2)
+DOC_QSG_LASER = "QSG-LASER-CVL2480"
 
 
 @lru_cache
@@ -34,18 +36,19 @@ def metadata() -> dict:
 
 
 def target_model_codes() -> list[str]:
-    """지정 10개 모델 코드."""
-    return [code for d in metadata()["documents"] for code in d["target_models"]]
+    """지정 10개 모델 코드. 빠른 설정 가이드(QSG)는 설명서와 같은 모델을 다시 적으므로 중복을 뺀다."""
+    return list(dict.fromkeys(code for d in metadata()["documents"] for code in d["target_models"]))
 
 
 def out_of_scope_model_codes() -> list[str]:
-    """설명서 표지에는 있지만 과제 범위 밖인 모델. 선택 목록·답변 대상에서 제외."""
-    return [code for d in metadata()["documents"] for code in d["out_of_scope_models"]]
+    """설명서·가이드 표지에는 있지만 과제 범위 밖인 모델. 선택 목록·답변 대상에서 제외."""
+    return list(dict.fromkeys(code for d in metadata()["documents"] for code in d["out_of_scope_models"]))
 
 
 def document_for_model(code: str) -> str | None:
+    """모델의 온라인 사용자 설명서(MAN) 문서 ID. QSG는 같은 모델을 다루는 보조 문서라 고르지 않는다."""
     for d in metadata()["documents"]:
-        if code in d["target_models"]:
+        if d.get("kind") != "qsg" and code in d["target_models"]:
             return d["document_id"]
     return None
 
