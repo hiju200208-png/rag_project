@@ -122,6 +122,21 @@ def feature_scope(document_id: str, phrase: str) -> str | None:
     return None
 
 
+def _figure_labels(groups: list[list[dict]], i: int) -> bool:
+    """절차 단계 사이의 그림 이름표("2 in 1 ID(세로)  2 in 1 ID(가로)")인가.
+
+    작은 글자 2열이라 표처럼 보이지만, 한 줄짜리 · 모델 목록 없음 · 앞뒤가 본문이고 바로 앞 조각에 번호 단계가
+    있으면 그림 속 글자로 본다. 표로 떼면 절차가 "1단계 / 이름표 / 나머지"로 쪼개진다 (잉크젯 p155 · 156).
+    """
+    if i == 0 or i + 1 >= len(groups) or groups[i - 1][0]["_t"] or groups[i + 1][0]["_t"]:
+        return False
+    if not any(STEP.match(l["text"]) for l in groups[i - 1]):
+        return False
+    g = groups[i]
+    one_row = len({(l["pdf_page"], round(l["y0"])) for l in g}) == 1
+    return one_row and not models_in(" ".join(l["text"] for l in g))
+
+
 def segments(lines: list[dict]) -> list[tuple[bool, list[dict]]]:
     """줄 목록을 [(표인가, 줄들)]로 나눈다. 표 칸(small)·글머리표가 이어지고 열이 2개 이상이면 표."""
     lines = [l for l in lines if not re.fullmatch(r"\*+", l["text"])]  # 그림 속 *, ** 표시
@@ -133,8 +148,8 @@ def segments(lines: list[dict]) -> list[tuple[bool, list[dict]]]:
         else:
             groups.append([{**l, "_t": tableish}])
     out: list[tuple[bool, list[dict]]] = []
-    for g in groups:
-        is_table = g[0]["_t"] and table_rows.is_table(g)
+    for i, g in enumerate(groups):
+        is_table = g[0]["_t"] and table_rows.is_table(g) and not _figure_labels(groups, i)
         if out and out[-1][0] == is_table and not is_table:
             out[-1][1].extend(g)  # 표가 아닌 조각은 다시 이어 붙인다
         else:
@@ -309,6 +324,14 @@ def build(doc_meta: dict) -> list[Chunk]:
                     state["inline"] += rest
                     state["inline_open"] = not closed
                 scope = INLINE_SCOPE.match(text) if kind == "body" else None
+                substep_line = SUBSTEP.match(text) or (buf and re.fullmatch(r"[a-z]\.", buf[-1]["text"].strip()))
+                if (scope and scope.group(2) and substep_line and not state["inline"]
+                        and any(STEP.match(b["text"]) for b in buf)):
+                    # 절차 중간의 한 줄짜리 하위 단계 "b. (DCP-T830DW/DCP-T835DW) [Tray Setting]…"은
+                    # ("c." 다음 줄에 "(DCP-…) 원하는 용지함 옵션…"이 오는 경우 포함)
+                    # 괄호 표시를 단 채 절차 안에 둔다. 따로 떼면 절차가 3조각이 되어 검색에서 밀린다 (잉크젯 p55).
+                    buf.append({**l, "pdf_page": page["pdf_page"], "printed_page": page["printed_page"]})
+                    continue
                 if scope:
                     carry = []  # 바로 앞의 "[중요]"·글머리표는 새 범위의 일부
                     while buf and buf[-1]["kind"] in ("heading", "bullet"):
