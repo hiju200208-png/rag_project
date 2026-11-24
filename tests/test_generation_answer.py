@@ -31,6 +31,14 @@ def retrieval(ids):
     )
 
 
+@pytest.fixture(autouse=True)
+def _b_path_by_default(monkeypatch, request):
+    """이 파일은 생성 · 근거 검증 로직 테스트라 검색은 B 경로(retrieve)를 흉내 낸다.
+    운영 기본값(config.AGENT_RETRIEVAL_CONFIG = C_rerank)은 test_default_config_* 테스트가 따로 확인한다."""
+    if "default_config" not in request.node.name:
+        monkeypatch.setattr(module, "AGENT_RETRIEVAL_CONFIG", "B_hybrid")
+
+
 def patch_retrieval(monkeypatch, ids, chunks=None):
     from src.retrieval import base
 
@@ -853,3 +861,41 @@ def test_grounded_subset_drops_only_unsupported_lines():
     assert _grounded_subset(f"{good}\n{bad}", ms, [c], 0.8) is None
     assert _grounded_subset(good, ms, [c], 0.5) is None  # 이미 전부 통과하면 부분 답변이 아니다
     assert _grounded_subset(bad, ms, [c], 0.5) is None  # 남는 줄이 없으면 만들지 않는다
+
+
+def test_default_config_is_agent_retrieval_config_c_rerank(monkeypatch):
+    """config를 넘기지 않으면(공식 API 경로) config.AGENT_RETRIEVAL_CONFIG(C_rerank)로 검색한다."""
+    from src.common import config as cfg
+    from src.retrieval import base
+
+    assert cfg.AGENT_RETRIEVAL_CONFIG == "C_rerank"
+    assert cfg.RETRIEVAL["C_rerank"]["single_model_only"] is True  # 비교 · 모델 미지정 질문은 B 순서 (#39)
+    c = chunk()
+    seen = {}
+
+    def fake_detailed(question, method, models=None, **kw):
+        from src.retrieval.rerank import LlmUsage
+
+        seen["method"] = method
+        return base.SearchOutcome(result=retrieval([c.chunk_id]), llm_usage=LlmUsage(input_tokens=0, output_tokens=0, calls=0))
+
+    monkeypatch.setattr(base, "retrieve_detailed", fake_detailed)
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: pytest.fail("기본값인데 B 경로를 탔음"))
+    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(f"2.7인치입니다. [{c.chunk_id}]", 20, 7))
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+
+    assert seen["method"] == "C_rerank"
+    assert result.status == Status.ANSWERED
+
+
+def test_default_config_can_still_be_overridden_to_b(monkeypatch):
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    from src.retrieval import base
+
+    monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: pytest.fail("B를 지정했는데 C 경로를 탔음"))
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(f"2.7인치입니다. [{c.chunk_id}]", 20, 7))
+
+    assert module.answer("MFC-L2885DW LCD 크기는?", config="B_hybrid").status == Status.ANSWERED
