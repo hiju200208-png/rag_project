@@ -115,8 +115,11 @@ def _day_hint(date: str, shown: int, total: int) -> None:
                    "다른 날짜는 맨 위 요일을 바꾸거나 '선택한 요일 기록만 보기'를 끄세요.")
 
 
-# ------------------------------------------------------------------ 실행 대상 (어떤 문항으로 · 어느 서버 · 어떤 코드로)
-_KNOWN_PORTS = (8000, 8010, 8011)
+# ------------------------------------------------------------------ 실행 대상: 무엇을 시험하나 (최신 main · 희주 님 서버 · 내 로컬)
+_LOCAL_PORTS = (8000, 8010, 8011)  # 이 PC에서 API를 띄우는 포트 (최신 main 서버를 찾을 때 확인)
+TARGET_MAIN, TARGET_OPS, TARGET_LOCAL = "최신 main", "희주 님 서버", "내 로컬"
+TARGET_HELP = {TARGET_MAIN: "깃에 머지된 최신 커밋", TARGET_OPS: "운영·제출용 서버", TARGET_LOCAL: "내 작업 폴더 코드"}
+SETTINGS_PATH = W.RESULTS_DIR / "scratch" / "s7_settings.json"  # gitignore: 운영 서버 주소는 이 PC에만
 
 
 def _health(endpoint: str) -> dict | None:
@@ -126,44 +129,117 @@ def _health(endpoint: str) -> dict | None:
         return None
 
 
-def _server_picker(key: str, endpoint: str) -> tuple[str, str | None]:
-    """실행할 서버 고르기. 이 PC에 떠 있는 서버(8000·8010·8011)와 기본 서버의 커밋을 같이 보여 준다.
-    → (주소, 그 서버가 실행 중인 커밋)"""
-    cands = list(dict.fromkeys([endpoint.rstrip("/"), *(f"http://127.0.0.1:{p}" for p in _KNOWN_PORTS)]))
-    health = {e: _health(e) for e in cands}
-    alive = [e for e in cands if health[e]] or [endpoint.rstrip("/")]
+def _git(*args: str, timeout: float = 5) -> str | None:
+    try:
+        return subprocess.run(["git", *args], capture_output=True, text=True, cwd=ROOT, timeout=timeout,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _main_head() -> tuple[str | None, str]:
+    """깃 최신 main 커밋 (원격 조회, 1분 캐시). 원격에 못 닿으면 마지막 fetch 기준. → (커밋 7자리, 출처)"""
+    now = datetime.now(KST).timestamp()
+    cached = S.get("ws_main_head")
+    if cached and now - cached[2] < 60:
+        return cached[0], cached[1]
+    out = _git("ls-remote", "origin", "refs/heads/main", timeout=4)
+    if out:
+        head, src = out.split()[0][:7], "깃 원격"
+    else:
+        head, src = _git("rev-parse", "--short=7", "origin/main") or None, "마지막 fetch 기준"
+    S["ws_main_head"] = (head, src, now)
+    return head, src
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    return bool(a and b and (a.startswith(b) or b.startswith(a)))
+
+
+def _settings() -> dict:
+    try:
+        return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_settings(**kw) -> None:
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(json.dumps({**_settings(), **kw}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _server_picker(key: str, endpoint: str) -> tuple[str | None, str | None, str]:
+    """무엇을 시험할지 3가지 중 고르기 → (주소 또는 None, 그 서버가 실행 중인 커밋, 고른 대상 이름).
+    주소가 None이면 지금은 시험할 수 없는 상태 (서버 없음) — 이유와 방법을 화면에 보여 준다."""
+    options = [TARGET_MAIN, TARGET_OPS, TARGET_LOCAL]
+    target = st.radio("무엇을 시험할까요?", options, horizontal=True, key=f"{key}_target",
+                      captions=[TARGET_HELP[t] for t in options])
+    main, main_src = _main_head()
     head = _git_head()
-
-    def label(e: str) -> str:
-        h = health.get(e)
+    if target == TARGET_MAIN:
+        local = list(dict.fromkeys([endpoint.rstrip("/"), *(f"http://127.0.0.1:{p}" for p in _LOCAL_PORTS)]))
+        for u in local:
+            h = _health(u)
+            if h and _same(h.get("commit"), main):
+                st.success(f"최신 main **{main}** ({main_src}) 코드로 떠 있는 서버를 찾았어요: {u}")
+                return u, h.get("commit"), target
+        st.warning(f"최신 main **{main or '?'}** ({main_src}) 코드로 떠 있는 서버가 이 PC에 없어요.")
+        st.markdown("main 폴더에서 최신 main을 받고 API를 다시 띄우면 돼요 (다른 창에서):")
+        st.code("cd C:\\dev\\rag_project\ngit pull\nuv run uvicorn src.api:app --host 127.0.0.1 --port 8000",
+                language="powershell")
+        st.caption("8000을 다른 코드로 쓰는 중이면 끄고 다시 띄우거나 --port 8010으로 띄우세요. 그러면 여기서 자동으로 찾아요.")
+        return None, None, target
+    if target == TARGET_OPS:
+        saved = _settings().get("ops_url", "")
+        url = st.text_input("희주 님 서버 주소 (포털에 등록한 제출 주소)", value=saved, key=f"{key}_ops_url",
+                            placeholder="https://xxxx.ngrok-free.app",
+                            help="한 번 넣으면 이 PC에만 저장돼요 (results/scratch/s7_settings.json, git에 안 올라감)."
+                            ).strip().rstrip("/")
+        if url and url != saved:
+            _save_settings(ops_url=url)
+        if not url:
+            st.info("주소를 넣으면 운영 서버가 지금 어떤 코드로 떠 있는지 확인해요.")
+            return None, None, target
+        h = _health(url)
         if not h:
-            return f"{e} · 응답 없음"
-        c = h.get("commit") or "?"
-        same = head and (str(c).startswith(head) or head.startswith(str(c)))
-        return f"{e} · 코드 {c}" + (" (내 작업 폴더와 같음)" if same else f" (내 작업 폴더 {head}와 다름)" if head else "")
+            st.error("운영 서버가 응답하지 않아요. 희주 님께 서버·ngrok 상태를 확인해 주세요.")
+            return None, None, target
+        c = h.get("commit")
+        if _same(c, main):
+            st.success(f"운영 서버 코드 **{c}** · 최신 main **{main}** 와 같아요.")
+        else:
+            st.warning(f"운영 서버 코드 **{c}** · 최신 main **{main or '?'}** 와 달라요 — 제출 전 배포를 확인하세요.")
+        st.caption("운영 서버를 시험하면 그 서버의 API 키로 토큰이 들어요. 제출 전 마지막 확인에만 쓰세요.")
+        return url, c, target
+    h = _health(endpoint)
+    if not h:
+        st.error(f"내 로컬 서버({endpoint})가 응답하지 않아요. 작업 폴더에서 API를 띄우세요: "
+                 "`uv run uvicorn src.api:app --host 127.0.0.1 --port 8000`")
+        return None, None, target
+    c = h.get("commit")
+    dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
+    if _same(c, head):
+        st.success(f"내 로컬 서버({endpoint})가 내 작업 폴더 코드 **{head}** 로 떠 있어요."
+                   + (" 커밋 안 된 수정은 서버를 띄운 시점 기준으로만 반영돼요." if dirty else ""))
+    else:
+        st.warning(f"내 로컬 서버({endpoint})는 **{c}** 코드인데 내 작업 폴더는 **{head}** 예요. "
+                   "결과는 서버 코드 기준이에요. 작업 폴더 코드를 시험하려면 API 서버를 다시 띄우세요.")
+    return endpoint, c, target
 
-    pick = st.radio("실행할 서버", alive, index=0, key=f"{key}_server", format_func=label,
-                    help="응답하는 서버만 보여요. 원하는 서버가 없으면 맨 위 '기본 API 서버' 칸에 주소를 넣으세요.")
-    return pick, (health.get(pick) or {}).get("commit")
 
-
-def _run_plan(qname: str, qfile, server: str, server_commit: str | None, p: W.DateProfile) -> None:
-    """지금 누르면 무엇이 실행되는지 한 줄로 (문항 · 서버 · 코드 · 규칙)."""
+def _run_plan(qname: str, qfile, server: str | None, server_commit: str | None, target: str,
+              p: W.DateProfile) -> None:
+    """지금 누르면 무엇이 실행되는지 (문항 · 시험 대상 · 서버 코드 · 규칙)."""
     try:
         n = len(json.loads(Path(qfile).read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
         n = "?"
-    head = _git_head()
+    where = f" · {Y.e(server)}" if server else " · <b>시험할 서버 없음</b>"
     st.html(f'<div class="ts-plan"><b>이렇게 실행해요</b>'
             f'<div>📝 문항: <b>{Y.e(qname)}</b> · {n}문항</div>'
-            f'<div>🖥️ 서버: <b>{Y.e(server)}</b> · 서버 코드 <b>{Y.e(server_commit or "확인 불가")}</b>'
-            f' · 내 작업 폴더 {Y.e(head or "?")}</div>'
+            f'<div>🖥️ 시험 대상: <b>{Y.e(target)}</b> ({Y.e(TARGET_HELP[target])}) · 코드 '
+            f'<b>{Y.e(server_commit or "-")}</b>{where}</div>'
             f'<div>📅 규칙: {Y.e(p.label)} {Y.e(p.date[5:].replace("-", "/"))} 공지 기준</div></div>')
-    if server_commit and head and not (server_commit.startswith(head) or head.startswith(server_commit)):
-        st.warning(f"서버가 다른 코드 **{server_commit}** 로 떠 있어요. 결과는 서버 코드 기준이에요. "
-                   f"내 작업 폴더({head})를 시험하려면 그 코드로 서버를 다시 띄우세요 (예: 다른 포트 8010).")
-    if server_commit is None:
-        st.error("서버가 응답하지 않아요. 서버를 켜거나 주소를 확인하세요.")
 
 
 # ------------------------------------------------------------------ 탭 1: 업무 연결
@@ -406,14 +482,14 @@ def _tab_run(endpoint: str, p: W.DateProfile) -> None:
         qfile = ROOT / side if side and (ROOT / side).exists() else (
             QUESTIONS_PATH if qs and qs[0].startswith("DEV-") else SELF_SPEC)
         qname = f"재시험 · {W.run_label(base)}"
-    st.html('<div class="ts-step">② 어느 서버(어떤 코드)를 시험할까요?</div>')
-    endpoint, server_commit = _server_picker("run", endpoint)
+    st.html('<div class="ts-step">② 무엇을 시험할까요?</div>')
+    endpoint, server_commit, target = _server_picker("run", endpoint)
     st.html('<div class="ts-step">③ 확인하고 실행</div>')
-    _run_plan(qname, qfile, endpoint, server_commit, p)
+    _run_plan(qname, qfile, endpoint, server_commit, target, p)
     note = st.text_input("실행 메모 (run_id에 붙음)", value="s7")
     st.caption("`--config B_hybrid`는 결과에 붙이는 **구성 이름**입니다. 운영 API의 검색 구성을 바꾸지 않아요. "
                "A/B/C 실제 비교는 src.retrieval.run_search로 합니다. 실행하면 문항 수만큼 LLM 토큰이 듭니다.")
-    if st.button("평가 실행", type="primary"):
+    if st.button("평가 실행", type="primary", disabled=endpoint is None):
         cmd = [sys.executable, "-m", "src.evaluation.run", "--endpoint", endpoint, "--config", "B_hybrid",
                "--llm", "gpt-6-luna", "--note", note or "s7", "--questions", str(qfile)]
         if only:
@@ -555,16 +631,16 @@ def _tab_rehearsal(p: W.DateProfile, endpoint: str) -> None:
                     "않으면 예전 코드가 채점돼요. ②에서 서버 코드가 내 작업 폴더와 같은지 확인하세요.")
     st.html('<div class="ts-step">① 어떤 문항으로 시험할까요?</div>')
     qname, qfile = _question_picker("reh", p.date)
-    st.html('<div class="ts-step">② 어느 서버(어떤 코드)를 시험할까요?</div>')
-    server, server_commit = _server_picker("reh", endpoint)
-    local = (urlsplit(server).hostname or "") in _LOCAL_HOSTS
+    st.html('<div class="ts-step">② 무엇을 시험할까요?</div>')
+    server, server_commit, target = _server_picker("reh", endpoint)
+    local = (urlsplit(server or "").hostname or "") in _LOCAL_HOSTS
     st.html('<div class="ts-step">③ 확인하고 시작</div>')
-    _run_plan(qname, qfile, server, server_commit, p)
+    _run_plan(qname, qfile, server, server_commit, target, p)
     st.html(f'<div class="ts-hint" style="margin-top:6px">usage 판정 기준: <b>{Y.e(p.label)} {Y.e(p.date[5:])} 09:00 KST</b> · '
             + ("<b>로컬 리허설</b> (127.0.0.1 허용, 포털 등록 주소 검사는 경고로)" if local else "<b>제출 주소</b>로 검사")
             + "<br>문항 수만큼 LLM 토큰이 들어요. 결과는 평가 실행 기록에도 남아요 (run_id에 gate).</div>")
     endpoint = server
-    if st.button("리허설 시작 (사전 테스트 → 전 문항 → GO/NO-GO)", type="primary"):
+    if st.button("리허설 시작 (사전 테스트 → 전 문항 → GO/NO-GO)", type="primary", disabled=server is None):
         flag = ["--local"] if local else []
         ce_lines, ce_code = _stream([sys.executable, "-m", "src.ops.check_endpoint", endpoint,
                                      "--as-of", f"{p.date}T09:00", *flag], "① 사전 테스트 점검 중…")
