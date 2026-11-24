@@ -495,6 +495,25 @@ def test_negative_prefix_applies_to_all_models_in_a_list(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+def test_negative_prefix_applies_to_three_models_in_a_list(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#15")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "유선 LAN 적용 모델: MFC-L2805DW, 10Base-T/100Base-TX"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = (
+        "적용되지 않는 모델: DCP-L2605DW, DCP-L2640DW, "
+        f"HL-L2464DW [{c.chunk_id}]\n"
+        f"MFC-L2805DW는 유선 LAN을 지원합니다. [{c.chunk_id}]"
+    )
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+
+    result = module.answer(
+        "DCP-L2605DW, DCP-L2640DW, HL-L2464DW 및 MFC-L2805DW 중 유선 LAN 지원 모델은?"
+    )
+
+    assert result.status == Status.ANSWERED
+
+
 @pytest.mark.parametrize(
     "negative_line",
     [

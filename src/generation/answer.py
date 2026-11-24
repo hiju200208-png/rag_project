@@ -338,9 +338,11 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
         prefix = claim[:start]
         shared_negative_list = False
         if earlier_positions:
-            first_pos, first_model = min(earlier_positions)
+            first_pos, _ = min(earlier_positions)
             lead = claim[:first_pos]
-            between = claim[first_pos + len(first_model):start]
+            between = claim[first_pos:start]
+            for listed_model in requested_models:
+                between = between.replace(listed_model, "")
             shared_negative_list = (
                 any(marker in lead for marker in NEGATIVE_SUPPORT_MARKERS)
                 and bool(re.fullmatch(r"\s*(?:(?:와|과|및|,|/|·)\s*)*", between))
