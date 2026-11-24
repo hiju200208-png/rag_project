@@ -91,7 +91,11 @@ RETRIEVAL = {
                  "max_chars_per_candidate": 300, "excerpt_mode": "head",
                  "timeout_s": 15.0, "max_retries": 0, "max_output_tokens": 2000,
                  # gpt-6-luna는 temperature 기본값(1)만 허용(0을 보내면 400) → None이면 보내지 않는다 (11/22 실호출 확인)
-                 "prompt_version": "rerank_v1", "temperature": None},
+                 "prompt_version": "rerank_v1", "temperature": None,
+                 # 비교 질문(모델 2개 이상)은 재정렬하지 않고 B 순서 그대로 (LLM 호출 없음, rerank_status="skipped").
+                 # 11/24 4종 색인 96문항 × C 3회: 단일 모델 60문항 청크 Hit@5 B 53 → C 58/58/58, B 적중을 놓친 문항 0.
+                 # 비교 28문항은 B 27 → C 26/25/28로 흔들림 (공개 DEV-06 4위 → 12위, SPEC-15 2위 → 7위 회차)
+                 "single_model_only": True},
 }
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 

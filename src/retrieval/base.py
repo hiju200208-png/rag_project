@@ -87,7 +87,14 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
         lists = [_search_one(_group_query(query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
-        if method == "C_rerank":
+        rerank_cfg = RETRIEVAL["C_rerank"]
+        skip_rerank = (method == "C_rerank" and rerank_cfg.get("single_model_only", False)
+                       and len(filter_models) >= 2)
+        if skip_rerank:
+            # 비교 질문은 B 순서 그대로 (재정렬이 모델별 근거 균형을 흔듦: 11/24 전체 실험). LLM 호출·토큰 0
+            rerank_info = {"skipped": "comparison", "fallback": None, "fallback_detail": None, "latency_ms": 0.0,
+                           "usage": usage.as_dict(), "prompt_version": rerank_cfg["prompt_version"]}
+        elif method == "C_rerank":
             b_order = _b_final_order(lists)  # 재정렬 전 B의 실제 최종 순서 (k로 자르기 전 전체)
             lists, outcome = rerank_lists(query, filter_models, lists, store, llm_fn)
             usage, rerank_info = outcome.usage, outcome.info()

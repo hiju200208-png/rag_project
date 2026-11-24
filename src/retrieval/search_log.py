@@ -159,8 +159,10 @@ def make_record(*, run_id: str, query: str, method: str, result: RetrievalResult
         rec["rerank"] = {k: v for k, v in rerank.items() if k != "before"}  # fallback·지연·프롬프트 버전
     if method == "C_rerank":
         # 검색 성공(status)과 별개인 재정렬 상태: success = 재정렬 적용, fallback = B 순서로 복귀(이유는 rerank.fallback),
-        # not_attempted = 검색 자체가 실패했거나 빈 질문이라 재정렬을 부르지 않음
+        # not_attempted = 검색 자체가 실패했거나 빈 질문이라 재정렬을 부르지 않음,
+        # skipped = 설정상 재정렬 대상이 아님(비교 질문, single_model_only) → B 순서 그대로
         rec["rerank_status"] = ("not_attempted" if rerank is None
+                                else "skipped" if rerank.get("skipped")
                                 else "fallback" if rerank.get("fallback") else "success")
     if result is not None and store is not None:
         # 모델 범위 혼입: 질문 모델 중 어느 것에도 적용되지 않는 후보 (필터를 순위 전에 걸므로 0이어야 한다)
