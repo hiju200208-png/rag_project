@@ -35,6 +35,12 @@ def test_distinct_connection_methods_retained(question):
     assert {"무선 LAN Wi-Fi", "Wi-Fi Direct"} <= set(terms)
 
 
+def test_negated_direct_does_not_expand_excluded_method():
+    terms = rewrite.expansion_terms("와이파이 다이렉트 말고 무선 LAN으로 연결")
+    assert "무선 LAN Wi-Fi" in terms
+    assert "Wi-Fi Direct" not in terms
+
+
 @pytest.mark.parametrize("question", ["스캔 속도가 느려요", "복사 속도", "팩스 전송 속도", "인터넷 연결 속도"])
 def test_speed_expansion_does_not_introduce_print(question):
     terms = rewrite.expansion_terms(question)

@@ -14,6 +14,10 @@ from src.retrieval.tokenizer import tokenize
 _SPEED = "속도 분당 인쇄 속도"
 _WLAN = "무선 LAN Wi-Fi"
 _DIRECT = re.compile(r"(?:wi-?fi|와이파이)\s*[- ]?\s*(?:direct|다이렉트)", re.IGNORECASE)
+_EXCLUDED_DIRECT = re.compile(
+    _DIRECT.pattern + r"\s*(?:(?:가|이|는|을|를)\s*)?(?:아니라|말고|없이|대신|제외)",
+    re.IGNORECASE,
+)
 _PRINT = re.compile(r"인쇄|프린트|출력|\bprint(?:ing)?\b", re.IGNORECASE)
 _OTHER_SPEED = re.compile(r"스캔|복사|팩스|인터넷|네트워크|통신|연결|전송|\b(?:scan|copy|fax)\b", re.IGNORECASE)
 
@@ -51,7 +55,8 @@ def expansion_terms(query: str) -> list[str]:
             # if independently mentioned, including a comparison of both.
             if pattern.search(_DIRECT.sub(" ", query)):
                 out.append(terms)
-            out.append("Wi-Fi Direct")
+            if _DIRECT.search(_EXCLUDED_DIRECT.sub(" ", query)):
+                out.append("Wi-Fi Direct")
         elif terms == _SPEED:
             # Do not turn an explicit scan/copy/network speed into print speed.
             clauses = [c for c in query_clauses(query) if pattern.search(c)]
