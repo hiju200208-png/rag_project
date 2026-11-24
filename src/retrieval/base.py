@@ -109,7 +109,11 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                  for g in groups]
         # B05 is opt-in and replaces eager B04 decomposition for the request.
         adaptive_on = (method != "A_vector" and k >= adaptive.MAX_POOL
+                       and set(analysis.requested_models) == set(filter_models)
                        and RETRIEVAL[base].get("adaptive_retrieval", False))
+        baseline_context = int(GENERATION["max_context_chunks"])
+        if len(filter_models) >= 2:
+            baseline_context = int(GENERATION.get("max_context_chunks_comparison", baseline_context))
         if method != "A_vector" and not adaptive_on and RETRIEVAL[base].get("query_decomposition", False):
             decomp = multi_query.plan(analysis, filter_models)
             if decomp is not None:
@@ -140,7 +144,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                                                      lambda _t: qvecs[orig_vq]),
                         lambda p, gs, ls, fn: multi_query.apply(
                             p, gs, ls, fn, rrf_k=RETRIEVAL[base]["rrf_k"]),
-                        rank=rank_ids, started=time.perf_counter())
+                        rank=rank_ids, started=time.perf_counter(), protected_k=baseline_context)
                 except RetrievalError:
                     recovery = adaptive.RecoveryDecision("diagnostic_lookup_failed")
         rerank_cfg = RETRIEVAL["C_rerank"]
@@ -169,10 +173,10 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
             # step handling. This never moves a candidate or changes Hit@5.
             try:
                 context_decision = adaptive.choose_context(
-                    analysis, [cid for cid, _ in hits], store.get, int(GENERATION["max_context_chunks"]))
+                    analysis, [cid for cid, _ in hits], store.get, baseline_context)
             except RetrievalError:
                 context_decision = adaptive.ContextDecision(
-                    int(GENERATION["max_context_chunks"]), "diagnostic_lookup_failed", ())
+                    baseline_context, "diagnostic_lookup_failed", ())
     result = RetrievalResult(
         method=method, query=query, filter_models=filter_models,
         candidates=[Candidate(chunk_id=cid, rank=r, score=round(s, 6), before_rank=before_rank.get(cid))

@@ -32,7 +32,7 @@ def mock_search(monkeypatch, *, missing=False):
         chunks["c7"] = fixture_chunk("c7", "해상도 600 dpi")
     chunks["extra"] = fixture_chunk("extra", "해상도 600 dpi")
     q_analysis = NS(requirements=(req("R1", "인쇄 속도"), req("R2", "해상도")),
-                    relation_types=("multi_item",), fallback_required=False)
+                    relation_types=("multi_item",), fallback_required=False, requested_models=(MODEL,))
     plan = multi_query.DecompositionPlan("test", (
         multi_query.SubQuery(("R1",), ((MODEL, "인쇄 속도"),), "speed", (MODEL,), MODEL,
                              "model_specific", ("spec_table",)),
@@ -116,3 +116,11 @@ def test_answer_uses_adaptive_prefix_and_preserves_official_limits(monkeypatch, 
     assert got == ids[:8]
     assert output.status == Status.ANSWERED
     assert output.retrieved_chunk_ids == ids and len(output.citations) <= 5
+
+
+def test_explicit_caller_model_scope_conflict_skips_adaptation(monkeypatch):
+    env, embeddings, searches = mock_search(monkeypatch)
+    monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], "adaptive_retrieval", True)
+    result = base.search_with(QUERY, method="B_hybrid", k=20, models=["MFC-T930DW"], **env)
+    assert result.context_decision is None and result.recovery is None
+    assert len(embeddings) == len(searches) == 1

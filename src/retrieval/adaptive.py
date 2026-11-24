@@ -73,10 +73,6 @@ class RecoveryDecision:
     missing_ids: tuple[str, ...] = ()
 
 
-def _compact(text: str) -> str:
-    return re.sub(r"\s+", "", text).casefold()
-
-
 def _code(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", text).upper()
 
@@ -86,8 +82,15 @@ def _anchors(req: Requirement) -> tuple[str, ...]:
     if not item or "|" in item or item in _GENERIC:
         return ()
     if ":" not in item:
-        # A literal item is a signal only, not proof of the value's attribution.
-        return (re.escape(_compact(item)),)
+        # Preserve explicit function context for numeric items. A scan resolution
+        # row must not be treated as a print resolution candidate.
+        functions = tuple(f for f in getattr(req, "features", ()) if f.startswith("function:"))
+        if len(functions) > 1:
+            return ()  # ambiguous association within the same clause
+        if any(f not in _FEATURE_ANCHORS for f in functions):
+            return ()
+        return (r"\s*".join(re.escape(p) for p in item.split()),
+                *(_FEATURE_ANCHORS[f] for f in functions))
     if item not in _FEATURE_ANCHORS:
         return ()
     extra = tuple(f for f in getattr(req, "features", ()) if f != item and f in _FEATURE_ANCHORS)
@@ -121,7 +124,7 @@ def _row_signal(req: Requirement, chunk: Chunk) -> bool:
     for row in chunk.text.splitlines():
         if not _row_scope(req, chunk, row):
             continue
-        searchable = row if ":" in (req.item or "") else _compact(row)
+        searchable = row
         if "connection:wireless_lan" in (req.item, *getattr(req, "features", ())):
             searchable = re.sub(_FEATURE_ANCHORS["connection:wifi_direct"], " ", searchable, flags=re.IGNORECASE)
         if not all(re.search(a, searchable, re.IGNORECASE) for a in _anchors(req)):
@@ -175,7 +178,8 @@ def recover_lists(analysis: QueryAnalysis, ranked_ids: Sequence[str], lookup: Ca
                   search: Callable[[str, list[str]], Hits],
                   merge: Callable[[DecompositionPlan, list[list[str]], list[Hits], Callable[[str, list[str]], Hits]],
                                   list[Hits]], *, rank: Callable[[list[Hits]], Sequence[str]], started: float,
-                  clock: Callable[[], float] = time.perf_counter) -> tuple[list[Hits], RecoveryDecision]:
+                  clock: Callable[[], float] = time.perf_counter,
+                  protected_k: int = 5) -> tuple[list[Hits], RecoveryDecision]:
     """Search at most three distinct preplanned subqueries with cached embeddings.
 
     The caller's normal RRF merger owns ranking. On absent/uncertain diagnosis,
@@ -223,4 +227,10 @@ def recover_lists(analysis: QueryAnalysis, ranked_ids: Sequence[str], lookup: Ca
     new = {s.requirement_id for s in after if s.signal == "candidate"}
     if not old < new:
         return lists, RecoveryDecision("no_signal_gain", attempted, missing)
+    # Pool-level gain alone is insufficient: do not lose a signal already
+    # present in the baseline generation prefix. Reject, never force a rank.
+    old_top = {s.requirement_id for s in signals if s.ranks and s.ranks[0] <= protected_k}
+    new_top = {s.requirement_id for s in after if s.ranks and s.ranks[0] <= protected_k}
+    if not old_top <= new_top:
+        return lists, RecoveryDecision("baseline_prefix_signal_loss", attempted, missing)
     return recovered, RecoveryDecision("candidate_signal_gain", attempted, missing)

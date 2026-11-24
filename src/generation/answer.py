@@ -615,6 +615,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
     context_limit = int(GENERATION["max_context_chunks"])
+    # Preserve a separately adopted comparison-context baseline if configured.
+    if len(requested_models) >= 2:
+        context_limit = int(GENERATION.get("max_context_chunks_comparison", context_limit))
     try:
         rerank_input_tokens = 0
         rerank_output_tokens = 0
@@ -625,7 +628,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             rerank_output_tokens = search.llm_usage.output_tokens
             context_decision = getattr(search, "context_decision", None)
             if context_decision is not None:
-                context_limit = context_decision.context_k
+                context_limit = max(context_limit, context_decision.context_k)
         else:
             retrieval = retrieve(question, method=config, models=requested_models or None)
     except RetrievalError as exc:

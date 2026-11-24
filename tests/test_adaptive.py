@@ -204,3 +204,26 @@ def test_no_improvement_or_loss_keeps_baseline(retains_old, adds_new):
                               lambda *_: [("new", 1.0)], merge,
                               rank=lambda ls: [cid for cid, _ in ls[0]], started=0, clock=lambda: 0)
     assert result is baseline and d.reason == "no_signal_gain"
+
+
+@pytest.mark.parametrize("text,expected", [("스캔 해상도 600 dpi", "candidate"),
+                                          ("인쇄 해상도 600 dpi", "no_signal")])
+def test_numeric_item_preserves_function(text, expected):
+    r = req(item="해상도", features=("function:scan",))
+    assert diagnose(analysis(r), ["c"], lambda _: chunk(text))[0].signal == expected
+
+
+def test_ambiguous_numeric_function_is_unknown():
+    r = req(item="해상도", features=("function:scan", "function:print"))
+    assert diagnose(analysis(r), ["c"], lambda _: chunk())[0].signal == "unknown"
+
+
+def test_pool_gain_cannot_displace_existing_top5_signal():
+    p, a, plan, baseline = setup()
+    p["new"] = chunk("해상도 600 dpi")
+    def merge(plan, groups, lists, fn):
+        return [fn("missing", ["DCP-A123"]) + [(str(i), .5) for i in range(2, 6)] + lists[0]]
+    result, decision = recover_lists(a, list(p), p.__getitem__, plan, [["DCP-A123"]], baseline,
+                                    lambda *_: [("new", 1.0)], merge,
+                                    rank=lambda ls: [cid for cid, _ in ls[0]], started=0, clock=lambda: 0)
+    assert result is baseline and decision.reason == "baseline_prefix_signal_loss"
