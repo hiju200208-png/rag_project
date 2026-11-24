@@ -56,10 +56,6 @@ QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|
 MULTI_VALUE_REQUEST_RE = re.compile(
     rf"(?:{VALUE_LABEL_PATTERN})\s*(?:와|과|및)\s*.{{0,40}}(?:{VALUE_LABEL_PATTERN})|각각"
 )
-EXPLICIT_COMPOUND_REQUEST_RE = re.compile(
-    r"각각|그리고|(?:해야|놓아야|보여야|되어야)\s*하고.{0,100}(?:얼마|어느|무엇|몇|범위)",
-    re.IGNORECASE,
-)
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
 # API는 500 대신 보류(200, abstained=true)로 돌려준다 (11/23 Day-1 공식 평가에서 이 경우가 500으로 나가 문항 실패 처리됨).
@@ -86,16 +82,6 @@ GROUNDING_RETRY_INSTRUCTION = """
 제공된 근거만 사용하여 답변 전체를 처음부터 한 번 다시 작성하라.
 각 주장 바로 뒤에 정확한 [chunk_id]를 붙이고, 근거가 충분하지 않으면 다른 설명 없이
 INSUFFICIENT_EVIDENCE만 출력하라.
-""".strip()
-INSUFFICIENT_RETRY_INSTRUCTION = """
-
-<보류 재검토 지시>
-직전 답변은 INSUFFICIENT_EVIDENCE였지만, 제공된 근거에 질문한 모델별 또는 항목별 정보가
-서로 다른 청크로 나뉘어 있을 수 있다. 각 근거의 적용 모델과 본문을 다시 확인하라.
-여러 모델이면 모델마다 한 줄, 여러 항목이면 항목마다 한 줄로 답하고 각 줄 바로 뒤에
-정확한 [chunk_id]를 붙여라. 그래도 질문한 결론을 근거만으로 완성할 수 없으면 다른 설명 없이
-INSUFFICIENT_EVIDENCE만 출력하라.
-</보류 재검토 지시>
 """.strip()
 LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
@@ -194,17 +180,6 @@ def _context(chunks) -> str:
             f"본문: {chunk.text}"
         )
     return "\n\n".join(blocks)
-
-
-def _should_retry_insufficient(question: str, requested_models: list[str], chunks) -> bool:
-    """모델별 근거가 모두 있거나 명시적 복합 질문일 때만 즉시 보류를 한 번 재검토한다."""
-    if len(requested_models) >= 2:
-        return all(any(model in chunk.applicable_models for chunk in chunks) for model in requested_models)
-    return bool(
-        requested_models
-        and EXPLICIT_COMPOUND_REQUEST_RE.search(question)
-        and any(requested_models[0] in chunk.applicable_models for chunk in chunks)
-    )
 
 
 def _citation(chunk, number: int) -> Citation:
@@ -782,25 +757,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
-    if (
-        reply.text.strip() == INSUFFICIENT_MARKER
-        and retry_count == 0
-        and time.perf_counter() - started < GROUNDING_RETRY_START_DEADLINE_S
-        and _should_retry_insufficient(question, requested_models, chunks)
-    ):
-        retry_count += 1
-        try:
-            reconsidered = _call_llm(f"{prompt}\n\n{INSUFFICIENT_RETRY_INSTRUCTION}")
-        except IncompleteGenerationError as exc:
-            input_tokens += exc.input_tokens
-            output_tokens += exc.output_tokens
-            return insufficient_result()
-        except (TimeoutError, GenerationError):
-            # 선택적 재검토가 실패해도 이미 얻은 정상 보류 응답을 장애로 바꾸지 않는다.
-            return insufficient_result()
-        input_tokens += reconsidered.input_tokens
-        output_tokens += reconsidered.output_tokens
-        reply = reconsidered
     if reply.text.strip() == INSUFFICIENT_MARKER:
         return insufficient_result()
     cleaned_reply, grounding_models = _without_missing_value_lines(
@@ -826,13 +782,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
             evidence_chunks = _cited_chunks(subset, chunks)
             first_failed = False
-    if first_failed and retry_count:
-        # 보류 재검토 또는 빈 답 재생성 후에는 세 번째 LLM 호출을 시작하지 않는다.
-        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
-        if not subset:
-            return grounding_error_result("재검토 답변의 근거 검증에 실패했습니다")
-        reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
-        first_failed = False
     if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
         if not subset:
