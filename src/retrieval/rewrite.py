@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from src.retrieval.manual_terms import MAN_RULES, manual_expansion_terms
 from src.retrieval.qsg_setup_terms import QSG_RULES, qsg_expansion_terms, query_clauses
 from src.retrieval.tokenizer import tokenize
 
@@ -35,7 +36,7 @@ _BASE_SYNONYMS: tuple[tuple[str, str], ...] = (
     (r"걸렸|끼었|끼였|낀", "용지 걸림"),
     (r"양쪽|앞뒤", "양면"),
 )
-SYNONYMS = _BASE_SYNONYMS + tuple((p, terms) for p, terms, _ in QSG_RULES)
+SYNONYMS = _BASE_SYNONYMS + tuple((p, terms) for p, terms, _ in QSG_RULES) + MAN_RULES
 _COMPILED = tuple((re.compile(p, re.IGNORECASE), terms) for p, terms in _BASE_SYNONYMS)
 
 
@@ -60,7 +61,7 @@ def expansion_terms(query: str) -> list[str]:
                 out.append(terms)
         else:
             out.append(terms)
-    return out + qsg_expansion_terms(query)
+    return out + qsg_expansion_terms(query) + manual_expansion_terms(query)
 
 
 def expansion_tokens(query: str) -> list[str]:
