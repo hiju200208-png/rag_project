@@ -155,3 +155,72 @@ def test_report_says_not_official():
     run = {"run_id": "r", "questions": ["DEV-01"], "summary": {"answer_accuracy": 1.0, "evidence_accuracy": 1.0}}
     md = W.report_markdown(run, [W.classify(_row(query_id="DEV-01"))], None, None)
     assert "공식 점수가 아님" in md and "100.0" in md
+
+
+# ------------------------------------------------------------------ 공지 파일 · 공식 방식 지표
+def test_rules_come_from_notice_files(tmp_path):
+    (tmp_path / "2026-11-24.json").write_text(json.dumps({
+        "date": "2026-11-24", "label": "Day-2", "dataset": "V2",
+        "documents": {"A": {"pages": 1, "sha256": "x"}, "B": {"pages": 2, "sha256": "y"}},
+        "usage_required": True, "usage_fields": ["cache_hit"]}), encoding="utf-8")
+    profs = {p.date: p for p in W.profiles(tmp_path)}
+    assert "2026-11-23" not in profs  # 첫 공지 전 날짜는 만들지 않음
+    d2, d3 = profs["2026-11-24"], profs["2026-11-25"]
+    assert d2.confirmed and d2.required_docs == ("A", "B") and d2.cache_hit_required
+    assert not d3.confirmed and d3.required_docs == ("A", "B") and "공지 미확인" in d3.note
+    assert W.overall(d3, [W.Check("x", "PASS", "")]).startswith("확인 필요")
+    # 새 공지 파일을 넣으면 그 날짜가 확인됨으로 바뀜 (코드 수정 없음)
+    (tmp_path / "2026-11-25.json").write_text(json.dumps({"dataset": "V3", "documents": {"A": {}},
+                                                          "usage_required": False}), encoding="utf-8")
+    d3 = W.profile_for("2026-11-25", W.profiles(tmp_path))
+    assert d3.confirmed and d3.dataset == "V3" and d3.required_docs == ("A",) and not d3.cache_hit_required
+    assert d3.label == "Day-3"
+
+
+def test_broken_notice_is_not_silently_skipped(tmp_path):
+    (tmp_path / "2026-11-24.json").write_text(json.dumps({"dataset": "V2", "documents": {"A": {}}}), encoding="utf-8")
+    (tmp_path / "2026-11-25.json").write_text("{깨짐", encoding="utf-8")
+    d3 = W.profile_for("2026-11-25", W.profiles(tmp_path))
+    assert not d3.confirmed and "읽지 못함" in d3.note
+
+
+def test_repo_notices_match_day2_announcement():
+    d2 = W.profile_for("2026-11-24")
+    assert d2.confirmed and d2.dataset == "BROTHER10-PUBLIC-v2" and len(d2.required_docs) == 4
+    assert d2.sources["QSG-INKJET-CVT830"]["bytes"] == 8_463_180
+
+
+def _orow(qid, answerable, kind="ok", abstained=False):
+    return {"query_id": qid, "answerable": answerable, "kind": kind, "abstained": abstained,
+            "scores": {"completed": kind == "ok", "abstained": abstained if kind == "ok" else False}}
+
+
+def test_official_style_reproduces_day1_official_numbers():
+    # Day-1 공식: 30문항 = 정답형 26 + 정보 부족형 4, 답변 17 · 보류 7(정보 부족형 4 포함) · 오류 6 → Abstention 90.0% · FA 0%
+    rows = ([_orow(f"a{i}", True) for i in range(17)] + [_orow(f"r{i}", True, abstained=True) for i in range(3)]
+            + [_orow(f"e{i}", True, kind="error") for i in range(6)] + [_orow(f"u{i}", False, abstained=True) for i in range(4)])
+    o = W.official_style(rows)
+    assert round(o["abstention"], 3) == 0.9 and o["false_answer"] == 0.0
+    rows[-1] = _orow("u3", False)  # 정보 부족형에 답하면 False Answer
+    assert W.official_style(rows)["false_answer"] == 0.25
+
+
+def test_rescore_uses_current_evaluator_and_labels():
+    q = {"query_id": "Q1", "answerable": True, "key_facts": ["30"],
+         "gold_evidence": [{"document_id": "D", "pdf_page": 3}]}
+    row = {"query_id": "Q1", "kind": "ok", "abstained": False, "answer": "30 ppm",
+           "evidence": [{"document_id": "D", "pdf_page": 3}], "retrieved_chunk_ids": ["D#p3#01"],
+           "latency_ms": 100, "scores": {"answer": 0.0, "evidence": 0.0, "completed": True, "abstained": False,
+                                                 "hit5": False, "hit5_chunk": None, "abstain_ok": True,
+                                                 "unjust_refusal": False}}  # 옛 평가기 점수
+    rows, s, missing = W.rescore([row, {**row, "query_id": "Q9"}], {"Q1": q})
+    assert rows[0]["scores"]["answer"] == 1.0 and missing == 1
+    assert rows[1]["scores"]["answer"] == 0.0  # 라벨 없는 문항은 당시 점수 유지
+    assert s["answer_accuracy"] == 0.5
+
+
+def test_official_results_file_loads():
+    res = W.load_official_results()
+    assert res and res[0]["commit"] == "cdf3317"
+    r = res[0]
+    assert abs(100 * (0.7 * r["answer"] + 0.3 * r["evidence"]) - r["composite"]) < 0.05

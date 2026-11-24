@@ -1,0 +1,21 @@
+[
+  {
+    "date": "2026-11-23",
+    "set": "day1-2026-11-23",
+    "submission": 1,
+    "submitted_at": "2026-11-23 19:24",
+    "snapshot": "2026-11-23 19:25",
+    "commit": "cdf3317",
+    "composite": 70.52,
+    "answer": 0.700,
+    "evidence": 0.717,
+    "hit5": 0.769,
+    "abstention": 0.900,
+    "false_answer": 0.0,
+    "p95_ms": 5625,
+    "tokens": 44049,
+    "rank": 8,
+    "teams": 8,
+    "note": "30문항 · 답변 17 · 보류 7 · 오류(500) 6"
+  }
+]

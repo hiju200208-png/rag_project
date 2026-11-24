@@ -61,20 +61,25 @@ def _header() -> tuple[W.DateProfile, str, str]:
             '<div class="ts-h2">RAG 테스트 및 업무 연결</div>'
             '<div class="ts-hint">메뉴에 없고 /s7 주소로만 열려요. 여기 점수는 <b>자체 추정치이며 공식 점수가 아님</b>.</div>')
     today = datetime.now(KST).strftime("%Y-%m-%d")
-    dates = [p.date for p in W.PROFILES]
+    profs = W.profiles()  # data/notices/*.json — 공지 파일을 추가하면 새로고침만으로 반영
+    by_date = {p.date: p for p in profs}
+    dates = list(by_date)
     with st.container(key="card_s7head"):
         a, b, c = st.columns([2, 3, 2])
         date = a.selectbox("검증 날짜", dates, index=dates.index(today) if today in dates else 1,
-                           format_func=lambda d: f"{W.profile_for(d).label} · {d[5:].replace('-', '/')}")
+                           format_func=lambda d: f"{by_date[d].label} · {d[5:].replace('-', '/')}"
+                           + ("" if by_date[d].confirmed else " (공지 전)"))
         person = b.radio("기준 담당자", list(W.PEOPLE), horizontal=True, key="ws_person")
         endpoint = c.text_input("로컬 API", value=S.get("api_endpoint", "http://127.0.0.1:8000"), key="ws_endpoint")
         S["api_endpoint"] = endpoint  # 상담 화면(/)도 같은 주소를 쓰게 (위젯 키는 페이지 이동 시 지워짐)
-        p = W.profile_for(date)
+        p = by_date[date]
         docs = len(p.required_docs) + len(p.unknown_docs)
         warn = "" if p.confirmed else ' · <span class="warn">공지 미확인</span>'
         st.html(f'<div class="ts-cond"><b>{Y.e(p.label)} 공식 조건</b> · {Y.e(p.dataset)} · 문서 {docs}종 · usage '
                 f'{"필수" if p.usage_required else "경고"} · cache_hit {"필수" if p.cache_hit_required else "해당 없음"}'
-                f'{warn}<div class="ts-hint" style="margin:4px 0 0">{Y.e(p.note)}</div></div>')
+                f'{warn}<div class="ts-hint" style="margin:4px 0 0">{Y.e(p.note)}</div>'
+                f'<div class="ts-hint" style="margin:2px 0 0">규칙 출처: data/notices/{Y.e(p.notice_file)}'
+                f'{" · 제출: " + Y.e(p.submission) if p.submission else ""}</div></div>')
     return p, person, endpoint
 
 
@@ -171,8 +176,8 @@ def _tab_verify(p: W.DateProfile, endpoint: str) -> None:
     st.html(f'<div class="ts-verdict {cls}">{Y.e(p.label)} 판정: {Y.e(verdict)}</div>')
     st.dataframe(pd.DataFrame([{"": STATE_ICON.get(c.state, "⚪"), "검사": c.name, "결과": c.state, "내용": c.detail}
                                for c in checks]), hide_index=True, use_container_width=True)
-    st.caption("공식 규격 판정·정답 채점은 윤강의 src/evaluation(contract·metrics)을 그대로 씁니다. "
-               "Day-2 cache_hit 계약은 PR #20 병합 코드 기준이라 현재 main에서는 FAIL이 정상입니다.")
+    st.caption("응답 형식 판정·정답 채점은 윤강의 src/evaluation(contract·metrics)을 그대로 씁니다. "
+               "날짜별 필수 문서·usage 규칙은 data/notices/의 공지 파일에서 읽습니다.")
 
 
 # ------------------------------------------------------------------ 탭 3: 평가 실행
@@ -238,39 +243,59 @@ def _tab_run(endpoint: str) -> None:
 
 
 # ------------------------------------------------------------------ 탭 4: 결과·오류 분석
+def _qmap() -> dict[str, dict]:
+    return W.load_question_map([QUESTIONS_PATH, SELF_SPEC, ROOT / "data" / "questions_qsg_draft_v1.json"])
+
+
+def _scored(run_id: str, qmap: dict[str, dict]) -> tuple[list[dict], dict, int]:
+    """저장된 응답을 지금 평가기·지금 라벨로 다시 채점 (강 님이 평가기를 올리면 pull만으로 반영)."""
+    return W.rescore(W.load_rows(run_id), qmap)
+
+
 def _tab_results(person: str) -> None:
     runs = [r for r in W.list_runs() if not r.get("broken")]
     if not runs:
         st.caption("평가 실행 기록이 없어요 (results/eval_runs/).")
         return
+    qmap = _qmap()
+    scored = {r["run_id"]: _scored(r["run_id"], qmap) for r in runs}
+    st.caption(f"모든 실행을 **지금 평가기**(src/evaluation · {W.evaluator_version() or '버전 확인 불가'})와 지금 정답 라벨로 "
+               "다시 채점해 보여 줘요. 실행 당시 점수와 다를 수 있어요.")
     table = pd.DataFrame([{
         "run_id": r["run_id"], "문항": W.question_set(r), "커밋": r.get("commit"),
-        "Answer": r["summary"].get("answer_accuracy"), "Evidence": r["summary"].get("evidence_accuracy"),
-        "Hit@5": r["summary"].get("hit_at_5"), "부당 거부": r["summary"].get("unjust_refusals"),
-        "오류": r["summary"].get("errors"), "P95 ms": (r["summary"].get("latency_ms") or {}).get("p95"),
+        "Composite": _num(scored[r["run_id"]][1].get("composite_estimate")),
+        "Answer": _pct(scored[r["run_id"]][1].get("answer_accuracy")),
+        "Evidence": _pct(scored[r["run_id"]][1].get("evidence_accuracy")),
+        "Hit@5": _pct(scored[r["run_id"]][1].get("hit_at_5")),
+        "Abstention(공식 방식)": _pct(W.official_style(scored[r["run_id"]][0])["abstention"]),
+        "오류": scored[r["run_id"]][1].get("errors"),
+        "P95 ms": (scored[r["run_id"]][1].get("latency_ms") or {}).get("p95"),
+        "당시 Composite": _num(r["summary"].get("composite_estimate")),
     } for r in runs])
     st.dataframe(table, hide_index=True, use_container_width=True, height=220)
     run = st.selectbox("자세히 볼 실행", runs, format_func=lambda r: f"{r['run_id']} ({W.question_set(r)})")
-    rows = W.load_rows(run["run_id"])
-    s = run["summary"]
-    comp = (100 * (0.7 * s["answer_accuracy"] + 0.3 * s["evidence_accuracy"])
-            if s.get("answer_accuracy") is not None and s.get("evidence_accuracy") is not None else None)
+    rows, s, missing = scored[run["run_id"]]
+    off = W.official_style(rows)
+    comp = s.get("composite_estimate")
     with st.container(key="card_metrics"):
-        m = st.columns(6)
+        m = st.columns(7)
         m[0].metric("자체 Composite (추정)", f"{comp:.1f}" if comp is not None else "-")
         m[1].metric("Answer", _pct(s.get("answer_accuracy")))
         m[2].metric("Evidence", _pct(s.get("evidence_accuracy")))
         m[3].metric("Hit@5", _pct(s.get("hit_at_5")))
-        m[4].metric("Abstention", _pct(s.get("abstention_accuracy")))
-        m[5].metric("P95", f"{(s.get('latency_ms') or {}).get('p95', 0) / 1000:.1f}s")
+        m[4].metric("Abstention", _pct(off["abstention"]), help="공식 방식: 오류(500)는 '보류 아님'으로 셈. "
+                    f"평가기 방식 {_pct(s.get('abstention_accuracy'))}")
+        m[5].metric("False Answer", _pct(off["false_answer"]),
+                    help=f"정보 부족형 {off['unanswerable_n']}문항 중 보류하지 않고 답한 비율")
+        m[6].metric("P95", f"{((s.get('latency_ms') or {}).get('p95') or 0) / 1000:.1f}s")
         st.caption(f"응답 상태 · 정상 {s.get('n', 0) - (s.get('errors') or 0)} · 부당 거부 {s.get('unjust_refusals')} · "
-                   f"오류 {s.get('errors')} · 타임아웃 {s.get('timeouts')} · 계약 위반 {s.get('contract_fails')}")
+                   f"오류 {s.get('errors')} · 타임아웃 {s.get('timeouts')} · 계약 위반 {s.get('contract_fails')}"
+                   + (f" · 라벨 없어 당시 점수 유지 {missing}문항" if missing else ""))
 
     # 정답 청크 라벨(gold_chunk_ids)이 있는 문항은 청크 단위로 원인 판정
-    qmap = W.load_question_map([QUESTIONS_PATH, SELF_SPEC, ROOT / "data" / "questions_qsg_draft_v1.json"])
     findings = [W.classify(r, qmap.get(r.get("query_id"))) for r in rows]
     prev = W.previous_same_set(runs, run)
-    diff = W.compare(W.load_rows(prev["run_id"]), rows) if prev else None
+    diff = W.compare(scored[prev["run_id"]][0], rows) if prev else None
     if diff:
         st.markdown(f"**이전 동일 문항 실행 대비** ({prev['run_id']}) · 개선 {', '.join(diff['개선']) or '없음'} · "
                     f"악화 {', '.join(diff['악화']) or '없음'}")
@@ -301,14 +326,73 @@ def _tab_results(person: str) -> None:
                                              "grounding_failure", "latency_ms", "retry_count")} for lg in logs])
         else:
             st.caption("이 문항의 서버 기록이 없어요 — 다른 PC·서버에서 실행했거나 로그가 남지 않은 경우예요 (오류 0건이라는 뜻 아님).")
-    md = W.report_markdown(run, findings, diff, prev)
+    md = W.report_markdown({**run, "summary": s}, findings, diff, prev)  # 다시 채점한 점수로 보고
     st.download_button("자동 보고서 내려받기 (.md)", md, file_name=f"{run['run_id']}.report.md")
     with st.expander("보고서 미리보기"):
         st.markdown(md)
 
 
+def _num(x) -> str:
+    return "-" if x is None else f"{x:.1f}"
+
+
 def _pct(x) -> str:
     return "-" if x is None else f"{x * 100:.1f}%"
+
+
+# ------------------------------------------------------------------ 탭: 공식 결과
+_OFFICIAL_COLS = (("Composite", "composite", None), ("Answer", "answer", "answer_accuracy"),
+                  ("Evidence", "evidence", "evidence_accuracy"), ("Hit@5", "hit5", "hit_at_5"),
+                  ("Abstention", "abstention", None), ("False Answer", "false_answer", None))
+
+
+def _tab_official() -> None:
+    st.caption(f"공식 Composite = 100 × (0.7 × Answer + 0.3 × Evidence) · 순위 = {W.RANK_ORDER}. "
+               "Day-1 공식 순위표 8팀으로 확인한 규칙이에요.")
+    results = W.load_official_results()
+    if not results:
+        st.info("아직 공식 결과가 없어요. 순위표를 받으면 data/official/results.json에 우리 팀 행을 추가하세요 "
+                "(형식은 data/official/README.md).")
+        return
+    st.dataframe(pd.DataFrame([{
+        "날짜": r.get("date"), "세트": r.get("set"), "제출": r.get("submission"), "제출 시각": r.get("submitted_at"),
+        "커밋": r.get("commit"), "Composite": r.get("composite"), "Answer": _pct(r.get("answer")),
+        "Evidence": _pct(r.get("evidence")), "Hit@5": _pct(r.get("hit5")), "Abstention": _pct(r.get("abstention")),
+        "False Answer": _pct(r.get("false_answer")), "P95 ms": r.get("p95_ms"), "토큰": r.get("tokens"),
+        "순위": f"{r.get('rank')}/{r.get('teams')}" if r.get("rank") else "-", "메모": r.get("note", ""),
+    } for r in results]), hide_index=True, use_container_width=True)
+
+    runs = [r for r in W.list_runs() if not r.get("broken")]
+    if not runs:
+        return
+    st.markdown("**공식 결과 ↔ 자체 실행 나란히 보기**")
+    c1, c2 = st.columns(2)
+    off = c1.selectbox("공식 결과", results, index=len(results) - 1,
+                       format_func=lambda r: f"{r.get('date')} {r.get('submission')}차 · {r.get('commit')}")
+    same = [i for i, r in enumerate(runs) if r.get("commit") and off.get("commit")
+            and (r["commit"].startswith(off["commit"]) or off["commit"].startswith(r["commit"]))]
+    run = c2.selectbox("자체 실행 (지금 평가기로 다시 채점)", runs, index=same[0] if same else 0,
+                       format_func=lambda r: f"{r['run_id']} ({W.question_set(r)}) · {r.get('commit')}")
+    rows, s, _ = _scored(run["run_id"], _qmap())
+    style = W.official_style(rows)
+    mine = {"composite": (s.get("composite_estimate") or 0) / 100 if s.get("composite_estimate") is not None else None,
+            "answer": s.get("answer_accuracy"), "evidence": s.get("evidence_accuracy"), "hit5": s.get("hit_at_5"),
+            "abstention": style["abstention"], "false_answer": style["false_answer"]}
+    table = []
+    for label, key, _ in _OFFICIAL_COLS:
+        o = off.get(key)
+        o = o / 100 if key == "composite" and o is not None else o
+        m = mine[key]
+        table.append({"지표": label, "공식": _pct(o) if key != "composite" else f"{(o or 0) * 100:.2f}",
+                      "자체 추정": _pct(m) if key != "composite" else (f"{m * 100:.2f}" if m is not None else "-"),
+                      "차이(자체-공식)": "-" if o is None or m is None else f"{(m - o) * 100:+.1f}"})
+    p95 = (s.get("latency_ms") or {}).get("p95")
+    table.append({"지표": "P95 ms", "공식": off.get("p95_ms"), "자체 추정": round(p95) if p95 else "-",
+                  "차이(자체-공식)": "-" if not p95 or off.get("p95_ms") is None else f"{p95 - off['p95_ms']:+.0f}"})
+    st.dataframe(pd.DataFrame(table), hide_index=True, use_container_width=True)
+    st.caption("공식은 Hidden 문항, 자체는 우리 문항이라 같은 시험이 아니에요. 차이는 '자체 문항이 공식보다 쉬운/어려운 정도'로 "
+               "보세요. 커밋이 같은 실행이 있으면 자동으로 골라요."
+               + ("" if same else " 이 공식 결과와 같은 커밋의 자체 실행이 없어요."))
 
 
 # ------------------------------------------------------------------ 탭 5: 서버 요청 로그
@@ -332,11 +416,14 @@ def _tab_logs() -> None:
 def render() -> None:
     st.html(Y.S7_CSS)
     p, person, endpoint = _header()
-    t1, t2, t3, t4, t5 = st.tabs(["업무 연결", "날짜별 검증", "평가 실행", "결과·오류 분석", "서버 요청 로그"])
+    t1, t2, t6, t3, t4, t5 = st.tabs(["업무 연결", "날짜별 검증", "공식 결과", "평가 실행", "결과·오류 분석",
+                                      "서버 요청 로그"])
     with t1:
         _tab_tasks(person)
     with t2:
         _tab_verify(p, endpoint)
+    with t6:
+        _tab_official()
     with t3:
         _tab_run(endpoint)
     with t4:

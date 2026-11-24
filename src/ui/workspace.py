@@ -1,6 +1,7 @@
 """S7 팀 검증 워크스페이스의 판단 로직 (Streamlit 비의존).
 
-- 날짜별 검증 프로필: 날짜마다 '검사 규칙 자체'가 바뀐다. 공지로 확인되지 않은 날짜는 PASS로 표시하지 않는다.
+- 날짜별 검증 프로필: 날짜마다 '검사 규칙 자체'가 바뀐다. 규칙은 data/notices/*.json(공지)에서 읽고,
+  공지 파일이 없는 날짜는 PASS로 표시하지 않는다.
 - 담당자 연결: 선택한 사람의 업무를 강조하되, 선행·공동·후속으로 연결된 다른 사람의 업무를 숨기지 않는다.
 - 평가 이력·자동 분석: 윤강의 src/evaluation 결과(results/eval_runs/*.jsonl)를 읽기만 한다. 채점기를 새로 만들지 않는다.
 - 원인 판정은 세 단계(확인됨 / 원인 후보 / 판정 불가). 원인이 확정되기 전에는 수정 담당을 단정하지 않는다.
@@ -22,50 +23,92 @@ PEOPLE = {"나경": "고나경", "희주": "노희주", "지나": "황지나", "
 
 
 # ------------------------------------------------------------------ 날짜별 검증 프로필
+# 규칙은 코드가 아니라 data/notices/YYYY-MM-DD.json(운영진 공지를 옮긴 파일)에서 읽는다 → 공지가 나오면 파일만 추가.
+NOTICES_DIR = ROOT / "data" / "notices"
+OFFICIAL_RESULTS_PATH = ROOT / "data" / "official" / "results.json"
+COMPETITION_DATES = tuple(f"2026-11-{d}" for d in range(23, 31))
+FINAL_DATE = "2026-11-30"
+
+
 @dataclass(frozen=True)
 class DateProfile:
     date: str
     label: str
-    confirmed: bool  # 공지로 규칙이 확인된 날짜인가
+    confirmed: bool  # 그 날짜의 공지 파일이 있는가 (없으면 최근 공지를 임시 적용하고 PASS를 주지 않음)
     dataset: str
-    required_docs: tuple[str, ...]  # 확인된 문서 ID. 아직 공지 ID를 모르는 문서는 unknown_docs로
+    required_docs: tuple[str, ...]
     unknown_docs: tuple[str, ...] = ()
     usage_required: bool = False
     cache_hit_required: bool = False
     note: str = ""
+    sources: dict = field(default_factory=dict, hash=False, compare=False)  # 문서 ID → pages·sha256·bytes·url
+    notice_file: str = ""
+    submission: str = ""
 
 
-MAN_DOCS = ("MAN-INKJET-CVT830", "MAN-LASER-CVL2508")
-QSG_DOCS = ("QSG-INKJET-CVT830", "QSG-LASER-CVL2480")
-
-# 공지 값 (MAN: 공지 #529, QSG: BROTHER10-PUBLIC-v2 추가 자료 공지). 저장 이름 = document_id + ".pdf"
-OFFICIAL_SOURCES: dict[str, dict] = {
-    "MAN-INKJET-CVT830": {"pages": 466,
-                          "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287"},
-    "MAN-LASER-CVL2508": {"pages": 633,
-                          "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280"},
-    "QSG-INKJET-CVT830": {"pages": 7, "bytes": 8_463_180,
-                          "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10"},
-    "QSG-LASER-CVL2480": {"pages": 2, "bytes": 2_087_017,
-                          "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b"},
-}
-_DAY2 = {"dataset": "BROTHER10-PUBLIC-v2", "required_docs": MAN_DOCS + QSG_DOCS,
-         "usage_required": True, "cache_hit_required": True}
-
-PROFILES: tuple[DateProfile, ...] = (
-    DateProfile("2026-11-23", "Day-1", True, "Day-1 공개 DEV10", MAN_DOCS,
-                note="과거 결과 재열람·기준선 분석용. usage 누락은 경고"),
-    DateProfile("2026-11-24", "Day-2", True, **_DAY2, note="4종 PDF · usage.cache_hit 필수 (09:00부터)"),
-    *(DateProfile(f"2026-11-{d}", f"Day-{d - 22}", False, **_DAY2,
-                  note="추가 공지 미확인 — Day-2 규칙을 임시 적용, 최신 공지 확인 전 PASS 불가")
-      for d in range(25, 30)),
-    DateProfile("2026-11-30", "Final", False, **_DAY2,
-                note="최종 1회 제출 09:00~12:00. 최신 공식 조건 확인 전 PASS 불가"),
-)
+def load_notices(notices_dir: Path = NOTICES_DIR) -> dict[str, dict]:
+    """날짜 → 공지 dict. 깨진 파일은 '_error'로 남긴다 (조용히 건너뛰면 규칙이 바뀐 줄 모름)."""
+    out: dict[str, dict] = {}
+    for p in sorted(notices_dir.glob("????-??-??.json")):
+        try:
+            n = json.loads(p.read_text(encoding="utf-8"))
+            n["_file"] = p.name
+        except (OSError, ValueError) as e:
+            n = {"_file": p.name, "_error": str(e)}
+        out[p.stem] = n
+    return out
 
 
-def profile_for(date: str) -> DateProfile:
-    return next(p for p in PROFILES if p.date == date)
+def _label(date: str) -> str:
+    return "Final" if date == FINAL_DATE else f"Day-{int(date[-2:]) - 22}"
+
+
+def _from_notice(date: str, n: dict, confirmed: bool, note: str) -> DateProfile:
+    docs = n.get("documents") or {}
+    fields = tuple(n.get("usage_fields") or ())
+    usage = bool(n.get("usage_required"))
+    return DateProfile(date, n.get("label") if confirmed and n.get("label") else _label(date), confirmed,
+                       n.get("dataset", "?"), tuple(docs), (), usage, usage and "cache_hit" in fields, note,
+                       sources=docs, notice_file=n.get("_file", ""), submission=n.get("submission", ""))
+
+
+def build_profiles(notices: dict[str, dict]) -> tuple[DateProfile, ...]:
+    """대회 기간 날짜마다 프로필. 공지 파일이 있으면 확인된 규칙, 없으면 직전 공지를 임시 적용(confirmed=False)."""
+    out, latest = [], None
+    for date in sorted(set(COMPETITION_DATES) | set(notices)):
+        n = notices.get(date)
+        if n and "_error" not in n:
+            latest = (date, n)
+            out.append(_from_notice(date, n, True, " · ".join(n.get("notes") or [])))
+        elif latest:
+            why = f"공지 파일 {n['_file']}을 읽지 못함: {n['_error']}" if n else "공지 미확인"
+            out.append(_from_notice(date, latest[1], False,
+                                    f"{why} — {latest[0]} 공지 규칙을 임시 적용, 새 공지 파일 전 PASS 불가"))
+    return tuple(out)
+
+
+def profiles(notices_dir: Path = NOTICES_DIR) -> tuple[DateProfile, ...]:
+    """화면을 그릴 때마다 다시 읽는다 (공지 파일을 추가하면 재시작 없이 반영)."""
+    return build_profiles(load_notices(notices_dir))
+
+
+PROFILES: tuple[DateProfile, ...] = profiles()
+
+
+def profile_for(date: str, all_profiles: tuple[DateProfile, ...] | None = None) -> DateProfile:
+    return next(p for p in (all_profiles or profiles()) if p.date == date)
+
+
+def official_sources(all_profiles: tuple[DateProfile, ...] | None = None) -> dict[str, dict]:
+    """공지에 나온 모든 문서의 공지 값 (나중 공지가 우선)."""
+    out: dict[str, dict] = {}
+    for p in all_profiles or profiles():
+        if p.confirmed:
+            out.update(p.sources)
+    return out
+
+
+OFFICIAL_SOURCES: dict[str, dict] = official_sources(PROFILES)
 
 
 @dataclass
@@ -84,7 +127,7 @@ def check_documents(profile: DateProfile, meta: dict, manifest: dict | None) -> 
     by_id = {d["document_id"]: d for d in meta.get("documents", [])}
     for doc in profile.required_docs:
         ok_meta, ok_idx = doc in have, doc in indexed
-        official = OFFICIAL_SOURCES.get(doc)
+        official = profile.sources.get(doc)
         mismatch = []
         if ok_meta and official:  # metadata에 적힌 해시·쪽수가 공지 값과 같은지
             if by_id[doc].get("sha256") != official["sha256"]:
@@ -108,7 +151,7 @@ def check_raw_files(profile: DateProfile, raw_dir: Path, meta: dict) -> list[Che
     local = {d["document_id"]: ROOT / d["local_file"] for d in meta.get("documents", []) if d.get("local_file")}
     out = []
     for doc in profile.required_docs:
-        official = OFFICIAL_SOURCES.get(doc)
+        official = profile.sources.get(doc)
         path = local.get(doc, raw_dir / f"{doc}.pdf")
         if official is None:
             out.append(Check(f"원본 {doc}", "미확인", "공지 해시 값 없음"))
@@ -525,3 +568,71 @@ def report_markdown(run: dict, findings: list[Finding], diff: dict | None, prev:
     if not by:
         lines.append("- 없음")
     return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------------------ 현재 평가기로 다시 채점 · 공식 방식 지표
+# 공식 규칙 (Day-1 순위표 8팀으로 확인): Composite = 100 × (0.7 × Answer + 0.3 × Evidence) (±0.04, 표시 반올림)
+RANK_ORDER = "Answer → Evidence → P95(낮을수록) → Abstention → False Answer(낮을수록)"
+
+
+def evaluator_version() -> str | None:
+    """src/evaluation을 마지막으로 바꾼 커밋 (강 님이 평가기를 올리면 바뀐다)."""
+    import subprocess
+
+    try:
+        return subprocess.run(["git", "log", "-1", "--format=%h %cs", "--", "src/evaluation"], capture_output=True,
+                              text=True, cwd=ROOT, timeout=5, check=True).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def rescore(rows: list[dict], qmap: dict[str, dict]) -> tuple[list[dict], dict, int]:
+    """저장된 응답을 *지금* 평가기(src.evaluation.metrics)와 지금 정답 라벨로 다시 채점.
+
+    실행 당시의 summary는 그때 평가기 기준이라, 평가기가 바뀌면 실행끼리 비교가 안 된다.
+    라벨을 못 찾은 문항은 저장된 점수를 그대로 쓴다 (세 번째 값 = 그런 문항 수).
+    """
+    from src.evaluation import metrics
+
+    out, missing = [], 0
+    for r in rows:
+        q = qmap.get(r.get("query_id"))
+        r2 = dict(r)
+        if q is not None:
+            r2["answerable"] = q.get("answerable", True)
+            r2["scores"] = metrics.score_item(q, r2)
+        else:
+            missing += 1
+        out.append(r2)
+    usable = [r for r in out if isinstance(r.get("scores"), dict)]
+    return out, (metrics.summarize(usable) if usable else {}), missing
+
+
+def official_style(rows: list[dict]) -> dict:
+    """공식 순위표 방식의 Abstention · False Answer (우리 평가기에 없거나 정의가 다른 두 지표).
+
+    Day-1 공식 결과(30문항 · 정답형 26 · 정보 부족형 4 · 보류 7 · 오류 6 → Abstention 90.0%)로 역산한 규칙:
+    - Abstention = (보류하지 않은 정답형 + 보류한 정보 부족형) / 전체. 오류(500)는 '보류 아님'으로 센다.
+      (우리 평가기 abstention_accuracy는 오류를 틀린 것으로 세서 같은 Day-1이 70.0%가 된다.)
+    - False Answer = 정보 부족형 중 보류하지 않고 답한 비율. [가정] 오류 응답은 답한 것으로 세지 않는다.
+    """
+    def held(r: dict) -> bool:
+        s = r.get("scores") or {}
+        return bool(s.get("completed") and s.get("abstained"))
+
+    ans = [r for r in rows if r.get("answerable", True)]
+    unans = [r for r in rows if not r.get("answerable", True)]
+    answered_unans = [r for r in unans if (r.get("scores") or {}).get("completed") and not held(r)]
+    ok = sum(not held(r) for r in ans) + sum(held(r) for r in unans)
+    return {"abstention": ok / len(rows) if rows else None,
+            "false_answer": len(answered_unans) / len(unans) if unans else None,
+            "answerable_n": len(ans), "unanswerable_n": len(unans)}
+
+
+def load_official_results(path: Path = OFFICIAL_RESULTS_PATH) -> list[dict]:
+    """data/official/results.json (우리 팀 공식 순위표 행). 없거나 깨지면 빈 목록."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
