@@ -22,6 +22,8 @@
 사용:
   python -m src.data.chunk                                  # 청크 만들기 + 요약
   python -m src.data.chunk --page MAN-INKJET-CVT830 321     # 그 쪽에 걸친 청크 보기
+
+빠른 설정 가이드(metadata "kind": "qsg")는 목차·경로가 없는 단·격자 배치라 chunk_qsg.py가 PDF에서 바로 자른다.
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from collections import Counter
 
 from src.common.config import PROCESSED_DIR, metadata
 from src.common.schemas import Chunk
-from src.data import table_rows
+from src.data import chunk_qsg, table_rows
 from src.data.model_tagger import applicable_models, document_targets, models_in
 from src.data.spacing import needs_space
 
@@ -341,7 +343,7 @@ def main() -> None:
         return
     all_chunks: list[Chunk] = []
     for doc_meta in metadata()["documents"]:
-        chunks = build(doc_meta)
+        chunks = chunk_qsg.build(doc_meta) if doc_meta.get("kind") == "qsg" else build(doc_meta)
         lengths = sorted(len(c.text) for c in chunks)
         types = Counter(c.chunk_type for c in chunks)
         scoped = sum(len(c.applicable_models) < 5 for c in chunks)
