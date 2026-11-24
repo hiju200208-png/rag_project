@@ -40,6 +40,37 @@ def test_no_change_when_step_one_already_in_window_or_no_procedure():
     assert ensure_first_step(spec, STORE, 5, 5) == spec
 
 
+# 같은 절·같은 모델 안에 독립 절차 2개 (예: 자동 양면 → 수동 양면). 이전 구현은 절 안의 첫 '1.'만 써서
+# 두 번째 절차의 단계에도 첫 절차의 1단계(p500)를 넣었다 (#35 리뷰 지적)
+TWO = "설정 > 양면 인쇄"
+STORE2 = ChunkStore([
+    _c("01", 500, "1. 자동 양면을 켭니다. 2. OK를 누릅니다.", section=TWO),
+    _c("02", 500, "3. 인쇄합니다.", section=TWO),
+    _c("01", 501, "수동 양면 인쇄: 1. 홀수 쪽을 인쇄합니다. 2. 용지를 뒤집습니다.", section=TWO),
+    _c("02", 501, "3. 짝수 쪽을 인쇄합니다.", section=TWO),
+    _c("01", 502, "그림: 용지 방향", section=TWO),
+    _c("01", 503, "2. 다른 절차의 중간 단계(1단계 청크 없음).", section=TWO),
+    _c("01", 504, "4. 이어지는 단계.", section=TWO),
+])
+
+
+def test_second_independent_procedure_maps_to_its_own_step_one():
+    out = ids(ensure_first_step([("D#p501#02", 0.9), ("D#p458#01", 0.8)], STORE2, 5, 5))
+    assert out[:2] == ["p501#01", "p501#02"]
+    assert "p500#01" not in out
+    # 첫 절차의 단계는 여전히 첫 절차의 1단계로
+    assert ids(ensure_first_step([("D#p500#02", 0.9)], STORE2, 5, 5)) == ["p500#01", "p500#02"]
+    # 번호 없는 이어짐 청크도 직전 절차(두 번째)로
+    assert ids(ensure_first_step([("D#p502#01", 0.9)], STORE2, 5, 5)) == ["p501#01", "p502#01"]
+
+
+def test_ambiguous_step_after_number_goes_backwards_is_left_alone():
+    # 3 다음에 2가 나오면 어느 절차인지 알 수 없다 → 아무 1단계도 넣지 않는다 (뒤따르는 4도 마찬가지)
+    for cid in ("D#p503#01", "D#p504#01"):
+        hits = [(cid, 0.9), ("D#p458#01", 0.8)]
+        assert ensure_first_step(hits, STORE2, 5, 5) == hits
+
+
 def test_each_procedure_gets_its_own_step_one_once():
     hits = [("D#p323#01", 0.9), ("D#p337#02", 0.8), ("D#p324#01", 0.7)]
     out = ids(ensure_first_step(hits, STORE, 5, 10))

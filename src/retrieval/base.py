@@ -110,14 +110,33 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info)
 
 
-_STEP_ONE = re.compile(r"(?:^|\s)1\.\s")
+_STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")
 _FIRST_STEP_CACHE: dict[int, dict[str, str]] = {}
 
 
-def _first_step_map(store: ChunkStore) -> dict[str, str]:
-    """절차 청크 → 같은 절차(문서·절·적용 모델이 같은 procedure 청크 묶음)의 '1.' 단계 청크.
+def _step_span(text: str) -> tuple[int, int] | None:
+    """청크의 (첫 단계 번호, 이어지는 마지막 단계 번호). 번호가 없으면 None.
 
-    청크 ID의 쪽·순번(#p321#01) 순서로 묶음을 정렬한다. 1단계가 없는 묶음(중간부터 시작하는 절)은 넣지 않는다.
+    마지막 번호는 첫 번호에서 +1씩 이어지는 것만 센다 — 단계 안의 하위 목록('1. 2.')이 끼어도 흔들리지 않게.
+    """
+    nums = [int(n) for n in _STEP_NO.findall(text)]
+    if not nums:
+        return None
+    last = nums[0]
+    for n in nums[1:]:
+        if n == last + 1:
+            last = n
+    return nums[0], last
+
+
+def _first_step_map(store: ChunkStore) -> dict[str, str]:
+    """절차 청크 → 그 청크가 속한 절차의 '1.' 단계 청크.
+
+    문서·절·적용 모델이 같은 procedure 청크를 쪽·순번(#p321#01) 순서로 놓고, 단계 번호로 절차 경계를 나눈다.
+    - 첫 단계 번호가 1인 청크 = 새 절차의 시작 (같은 절 안에 독립 절차가 둘 이상 있어도 각자 자기 1단계로)
+    - 번호가 앞 청크보다 커지면 같은 절차, 번호 없는 청크(그림·주의 이어짐)도 같은 절차
+    - 번호가 줄어들거나 같으면(1이 아닌데) 어느 절차인지 모호 → 다음 1단계가 나올 때까지 매핑하지 않는다(삽입 안 함)
+    - 1단계보다 앞에 있는 청크도 매핑하지 않는다
     """
     key = id(store)
     if key not in _FIRST_STEP_CACHE:
@@ -128,12 +147,21 @@ def _first_step_map(store: ChunkStore) -> dict[str, str]:
         out: dict[str, str] = {}
         for chunks in groups.values():
             chunks.sort(key=lambda c: (c.pdf_page, c.chunk_id))
-            first = next((c for c in chunks if _STEP_ONE.search(c.text)), None)
-            if first is None:
-                continue
+            start: str | None = None
+            last = 0
             for c in chunks:
-                if c.chunk_id != first.chunk_id:
-                    out[c.chunk_id] = first.chunk_id
+                span = _step_span(c.text)
+                if span and span[0] == 1:
+                    start, last = c.chunk_id, span[1]
+                elif start is None:
+                    continue
+                elif span is None:
+                    out[c.chunk_id] = start
+                elif span[0] > last:
+                    out[c.chunk_id] = start
+                    last = span[1]
+                else:
+                    start = None  # 번호 역행: 다른 절차일 수 있어 끊는다
         _FIRST_STEP_CACHE[key] = out
     return _FIRST_STEP_CACHE[key]
 
