@@ -33,6 +33,17 @@ def test_runner_response_has_required_usage():
     assert response.usage.total_tokens == 27
 
 
+def test_runner_usage_reports_real_cache_hit():
+    result = answered().model_copy(update={
+        "metrics": Metrics(cache="hit", input_tokens=0, output_tokens=0),
+    })
+
+    response = api.to_runner(result)
+
+    assert response.usage.cache_hit is True
+    assert response.usage.total_tokens == 0
+
+
 def test_abstention_is_explicit_and_has_no_evidence():
     result = answered().model_copy(
         update={
