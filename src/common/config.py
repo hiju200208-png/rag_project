@@ -85,7 +85,12 @@ RETRIEVAL = {
                  # 단일 모델 질문만 (비교 질문은 다른 모델 근거가 밀림: 비교11 CP07 실측). 0이면 끔.
                  # 11/24: 대표 시나리오 DCP-T830DW 용지 걸림 1단계(321쪽) 9위 → Top5, 다용도 용지함 1단계(337쪽)도 Top5.
                  # 자체29+DEV10·비교11 지표 불변, 떼어 둔 자체25 쪽 Hit@5 21 → 22 (H5)
-                 "procedure_first_step": {"window": 5}},
+                 "procedure_first_step": {"window": 5},
+                 # B04-A 질의 분해: 복합 질문(다중 항목·조건 변형·조각별 모델·제품군 공통)의 하위 질의 결과를 모델 그룹별로
+                 # RRF로 합친다 (src/retrieval/multi_query.py). 추가 임베딩 호출 0.
+                 # 11/24 실측(B_hybrid): DEV10·자체29·QSG15 Top5 근거 확보 불변·MRR 소폭 상승, 튜닝에 안 쓴 생성80 dev+val은
+                 # 분해 12문항 Top5 불변·MRR 0.938 → 0.889 → 비회귀 미달로 **기본 끔**. 켜면 하위 질의 검색이 늘어난다
+                 "query_decomposition": False},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
     # 시간 예산: 질문 임베딩 최악 ~17초 + 재정렬 timeout_s → 생성에 30초 이상 남긴다. 실패하면 B 순서 그대로.

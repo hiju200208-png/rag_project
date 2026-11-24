@@ -17,6 +17,7 @@ import numpy as np
 from src.common.config import RETRIEVAL
 from src.common.model_codes import recognition
 from src.common.schemas import Candidate, Chunk, RetrievalResult
+from src.retrieval import multi_query
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
@@ -38,6 +39,8 @@ class SearchOutcome:
     rerank: dict | None = None  # fallback 이유·지연·재정렬 전 순위/점수
     # B03 질문 이해 (규칙 기반, 내부용). 모델 인식 상태·의도·모델별/항목별 요구사항. 검색 순서에는 아직 쓰지 않는다.
     query_analysis: QueryAnalysis | None = None
+    # B04-A 질의 분해 계획 (하위 질의 글·모델 범위·요구사항 ID). 분해하지 않았으면 None
+    decomposition: multi_query.DecompositionPlan | None = None
 
 
 def retrieve(query: str, method: str = "B_hybrid", k: int = 20,
@@ -82,6 +85,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     search_query = rec.normalized_query or query
     analysis = analyze(query)
     hits: Hits = []
+    decomp = None
     before_rank: dict[str, int] = {}
     usage, rerank_info = LlmUsage(), None
     if query.strip() and k > 0:
@@ -96,6 +100,15 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         groups = [[m] for m in filter_models] if len(filter_models) >= 2 else [filter_models]
         lists = [_search_one(_group_query(search_query, g, filter_models, base), base, g, store, bm25, vector, embed)
                  for g in groups]
+        if method != "A_vector" and RETRIEVAL[base].get("query_decomposition", False):
+            decomp = multi_query.plan(analysis, filter_models)
+            if decomp is not None:
+                # 하위 질의는 원래 질문 임베딩을 재사용 (추가 임베딩 호출 0). BM25·사양 절 목록만 하위 질의 글로 찾는다
+                orig_vq = strip_model_codes(search_query) if RETRIEVAL[base]["vector_strip_model_codes"] else search_query
+                lists = multi_query.apply(
+                    decomp, groups, lists,
+                    lambda text, ms: _search_one(text, base, ms, store, bm25, vector, lambda _t: embed(orig_vq)),
+                    rrf_k=RETRIEVAL[base]["rrf_k"])
         rerank_cfg = RETRIEVAL["C_rerank"]
         skip_rerank = (method == "C_rerank" and rerank_cfg.get("single_model_only", False)
                        and len(filter_models) != 1)
@@ -123,7 +136,8 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
                     for r, (cid, s) in enumerate(hits, 1)],
         latency_ms=round((time.perf_counter() - t0) * 1000, 1),
     )
-    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info, query_analysis=analysis)
+    return SearchOutcome(result=result, llm_usage=usage, rerank=rerank_info, query_analysis=analysis,
+                         decomposition=decomp)
 
 
 _STEP_NO = re.compile(r"(?:^|\s)(\d{1,2})\.\s")
