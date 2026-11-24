@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-25",
+  "label": "Day-3",
+  "dataset": "BROTHER10-PUBLIC-v2",
+  "source": "운영진 공지 (11/24 Day-3 STRUCTURE 평가 안내)",
+  "documents": {
+    "MAN-INKJET-CVT830": {
+      "pages": 466,
+      "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287"
+    },
+    "MAN-LASER-CVL2508": {
+      "pages": 633,
+      "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280"
+    },
+    "QSG-INKJET-CVT830": {
+      "pages": 7,
+      "bytes": 8463180,
+      "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10",
+      "url": "https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf"
+    },
+    "QSG-LASER-CVL2480": {
+      "pages": 2,
+      "bytes": 2087017,
+      "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b",
+      "url": "https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf"
+    }
+  },
+  "usage_required": true,
+  "usage_fields": [
+    "model",
+    "embedding_model",
+    "cache_hit",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens"
+  ],
+  "models": {
+    "generation": "gpt-6-luna",
+    "embedding": "text-embedding-3-small"
+  },
+  "submission": "KST 09:00~21:59:59, 팀당 최대 2회 (Hidden A/B). 일일 점수 = 유효 제출 중 최고점(BEST_OF_DAY). 같은 날 같은 Commit 재제출 불가. 제출 전 Preflight",
+  "notes": [
+    "STRUCTURE: 표의 행·열, 모델별 사양·설정값, 숫자·단위·조건, 그림·도해와 주변 설명 연결, 근거 페이지 일치, 유사 모델 혼동 방지",
+    "신규 공개 파일 없음 — Day-2와 같은 공식 PDF 4종",
+    "document_id = 저장 이름에서 .pdf를 뺀 값, pdf_page는 1부터. 표·그림 정보도 그 정보가 있는 PDF 쪽을 근거로",
+    "채점: Answer 70% + Evidence 30% (기존과 동일)"
+  ]
+}
