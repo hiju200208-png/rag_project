@@ -39,7 +39,7 @@ POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용�
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
 MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+", re.IGNORECASE)
 SAFE_PROVIDER_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
-MODEL_LIST_SLASH_RE = re.compile(r"(?<=[A-Z0-9])/(?=(?:DCP|MFC|HL)-)", re.IGNORECASE)
+MODEL_LIST_SLASH_RE = re.compile(r"(?<=[A-Z0-9])/\s*(?=(?:DCP|MFC|HL)-)", re.IGNORECASE)
 VALUE_LABEL_PATTERN = (
     r"페이지\s*수|매수|수량|용량|수명|속도|해상도|소비\s*전력|전력|중량|무게|"
     r"크기|치수|길이|너비|폭|높이|온도|소음|전압|전류|메모리|위치\s*수|그룹\s*수|기간"
@@ -283,9 +283,14 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             return False
         # A shared chunk can contain separate rows for several models. A number
         # found anywhere in that chunk does not establish which model owns it.
+        numeric_segments = _numeric_source_segments(plain_claim)
         for model in requested_models:
             if model in plain_claim:
-                numeric_claim = _model_claim_segment(plain_claim, model, requested_models)
+                # A value can precede its model label ("34 ppm (HL-...)").
+                # The support-claim segment starts at the model name and would
+                # otherwise drop that value before model-specific checking.
+                owned = [segment for segment in numeric_segments if model in segment]
+                numeric_claim = "\n".join(owned) if owned else plain_claim
             elif len(requested_models) == 1 or any(
                 marker in plain_claim for marker in BOTH_MODELS_MARKERS
             ):
@@ -531,8 +536,36 @@ def _normalize_numeric_text(text: str) -> str:
 
 
 def _normalize_model_list_separators(text: str) -> str:
-    """모델 목록의 슬래시는 수치 항목 절 경계가 아니므로 공백으로 바꾼다."""
-    return MODEL_LIST_SLASH_RE.sub(" ", text)
+    """Keep a parenthesized model list in one numeric clause."""
+    def replace_list(match: re.Match[str]) -> str:
+        content = match.group(1)
+        models = MODEL_CODE_RE.findall(content)
+        remainder = MODEL_CODE_RE.sub("", content)
+        if len(models) >= 2 and not re.sub(r"[\s,/]+", "", remainder):
+            return "(" + re.sub(r"\s*[,/]\s*", " ", content).strip() + ")"
+        return match.group(0)
+
+    return MODEL_LIST_SLASH_RE.sub(" ", re.sub(r"\(([^()]*)\)", replace_list, text))
+
+
+def _top_level_separator_positions(text: str, separators: str) -> list[int]:
+    """Ignore punctuation within parenthesized model/condition lists."""
+    positions = []
+    depth = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and char in separators:
+            positions.append(index)
+    return positions
+
+
+def _split_top_level(text: str, separators: str) -> list[str]:
+    positions = _top_level_separator_positions(text, separators)
+    bounds = [-1, *positions, len(text)]
+    return [text[bounds[i] + 1:bounds[i + 1]] for i in range(len(bounds) - 1)]
 
 
 def _normalize_unit(unit: str | None) -> str:
@@ -546,32 +579,31 @@ CITED_CLAUSE_SEPARATORS = "/|;•\n\r"
 
 
 def _clause_at(text: str, position: int, separators: str = ANSWER_CLAUSE_SEPARATORS) -> str:
-    start = max(text.rfind(sep, 0, position) for sep in separators) + 1
-    ends = [text.find(sep, position) for sep in separators]
-    valid_ends = [end for end in ends if end >= 0]
-    end = min(valid_ends) if valid_ends else len(text)
+    positions = _top_level_separator_positions(text, separators)
+    start = max((index for index in positions if index < position), default=-1) + 1
+    end = min((index for index in positions if index >= position), default=len(text))
     return text[start:end]
 
 
 def _numeric_clause_token_sets(text: str) -> list[set[str]]:
-    clauses = re.split(r"[/|;•\n\r]+", text)
+    clauses = _split_top_level(text, "/|;•\n\r")
     return [_word_tokens(clause) for clause in clauses if NUMBER_RE.search(clause)]
 
 
 def _numeric_source_segments(text: str) -> list[str]:
     """Keep model lists together but split separate model/value entries."""
     segments = []
-    for row in re.split(r"[/|;•\n\r]+", _normalize_model_list_separators(text)):
+    for row in _split_top_level(_normalize_model_list_separators(text), "/|;•\n\r"):
         comma_parts = []
         start = 0
-        for comma in re.finditer(",", row):
-            if (comma.start() > 0 and comma.end() < len(row)
-                    and row[comma.start() - 1].isdigit() and row[comma.end()].isdigit()):
+        for comma_position in _top_level_separator_positions(row, ","):
+            if (comma_position > 0 and comma_position + 1 < len(row)
+                    and row[comma_position - 1].isdigit() and row[comma_position + 1].isdigit()):
                 continue
-            before, after = row[start:comma.start()], row[comma.end():]
+            before, after = row[start:comma_position], row[comma_position + 1:]
             if NUMBER_RE.search(before) and NUMBER_RE.search(after) and MODEL_CODE_RE.search(after):
                 comma_parts.append(before)
-                start = comma.end()
+                start = comma_position + 1
         comma_parts.append(row[start:])
         for part in comma_parts:
             start = 0
@@ -593,13 +625,38 @@ def _numeric_source_segments(text: str) -> list[str]:
     return [segment.strip() for segment in segments if segment.strip()]
 
 
+def _has_spec_value(segment: str) -> bool:
+    """Ignore one-digit footnote markers when deciding whether a row has a value."""
+    without_models = MODEL_CODE_RE.sub("", segment)
+    return any(
+        match.group("unit") or len(match.group("number").replace(",", "")) >= 2
+        for match in NUMBER_RE.finditer(without_models)
+    )
+
+
 def _numeric_text_for_model(chunk, model: str) -> str:
     """Keep only the cited chunk's common rows and rows owned by this model."""
     if model not in chunk.applicable_models:
         return ""
+    whole_text = _normalize_model_list_separators(chunk.text)
+    # A table with country-specific exceptions can put several model lists in
+    # one value row. This parser cannot assign those conditions safely.
+    if re.search(r"\((?:인도|한국|필리핀|기타 국가)의 경우\)", chunk.text):
+        return whole_text
+    segments = _numeric_source_segments(chunk.text)
+    named_segments = [
+        (segment, {code.upper() for code in MODEL_CODE_RE.findall(segment)})
+        for segment in segments
+        if MODEL_CODE_RE.search(segment) and _has_spec_value(segment)
+    ]
+    # A single explicit model group does not establish a competing value.
+    # If parsing has not established two separate value groups, retain the
+    # original whole-chunk check rather than rejecting a correct answer.
+    if len({frozenset(models) for _, models in named_segments}) < 2:
+        return whole_text
     selected = []
     active_models = None
-    for segment in _numeric_source_segments(chunk.text):
+    for segment in segments:
         named = {code.upper() for code in MODEL_CODE_RE.findall(segment)}
         if named:
             active_models = named
@@ -607,7 +664,10 @@ def _numeric_text_for_model(chunk, model: str) -> str:
             selected.append(segment)
         if NUMBER_RE.search(segment):
             active_models = None
-    return "\n".join(selected)
+    selected_text = "\n".join(selected)
+    if not _has_spec_value(selected_text):
+        return whole_text
+    return selected_text
 
 
 def _numeric_pairs_are_supported(claim: str, chunks, *, model: str | None = None) -> bool:

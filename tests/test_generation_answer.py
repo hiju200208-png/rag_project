@@ -1199,6 +1199,99 @@ def test_model_code_after_value_still_owns_its_numeric_row(separator):
     assert not module._claims_are_grounded(swapped, [a, b], [c])
 
 
+def test_answer_value_before_model_name_is_checked_against_its_row():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도 ({a}): 30 ppm\n인쇄 속도 ({b}): 34 ppm"
+
+    assert module._claims_are_grounded(f"30 ppm ({a}) [{c.chunk_id}]", [a], [c])
+    assert not module._claims_are_grounded(f"34 ppm ({a}) [{c.chunk_id}]", [a], [c])
+    correct = f"30 ppm ({a}), 34 ppm ({b}) [{c.chunk_id}]"
+    swapped = f"34 ppm ({a}), 30 ppm ({b}) [{c.chunk_id}]"
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_parenthesized_comma_model_list_and_footnote_keep_correct_noise_value():
+    a, b = "HL-L2464DW", "DCP-L2605DW"
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.applicable_models = [a, b]
+    c.text = f"소음 레벨 › 음압 5 › 인쇄 ({a}, {b}): LpAm = 48 dB (A)"
+
+    for model in (a, b):
+        assert module._claims_are_grounded(
+            f"{model}의 인쇄 음압은 48 dB(A)입니다. [{c.chunk_id}]", [model], [c]
+        )
+        assert not module._claims_are_grounded(
+            f"{model}의 인쇄 음압은 49 dB(A)입니다. [{c.chunk_id}]", [model], [c]
+        )
+
+
+def test_spaced_slash_model_lists_keep_trailing_resolution_values():
+    a, b = "DCP-T530DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p460#07")
+    c.applicable_models = [a, b]
+    c.text = (
+        "해상도: 최대 1200 × 1800dpi 인쇄 "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "최대 1200 × 2400dpi 인쇄 "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/DCP-T835DW/ MFC-T930DW/MFC-T935DW)"
+    )
+    correct = (
+        f"{a} 복사 해상도는 1200 × 1800dpi입니다. [{c.chunk_id}]\n"
+        f"{b} 복사 해상도는 1200 × 2400dpi입니다. [{c.chunk_id}]"
+    )
+    swapped = (
+        f"{a} 복사 해상도는 1200 × 2400dpi입니다. [{c.chunk_id}]\n"
+        f"{b} 복사 해상도는 1200 × 1800dpi입니다. [{c.chunk_id}]"
+    )
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_equal_values_with_spaced_slash_model_lists_are_not_overblocked():
+    a, b = "DCP-T530DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p461#06")
+    c.applicable_models = [a, b]
+    c.text = (
+        "Resolution(해상도): 최대 1200 × 6000dpi (Windows만 해당) "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "최대 1200 × 6000dpi "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/DCP-T835DW/ MFC-T930DW/MFC-T935DW)"
+    )
+    for model in (a, b):
+        assert module._claims_are_grounded(
+            f"{model}의 최대 해상도는 1200 × 6000dpi입니다. [{c.chunk_id}]",
+            [model], [c],
+        )
+
+
+def test_footnote_model_lists_without_spec_values_do_not_trigger_row_filter():
+    c = chunk("MAN-INKJET-CVT830#p60#02")
+    c.applicable_models = ["DCP-T830DW", "MFC-T930DW"]
+    c.text = (
+        "1 MFC-T930DW/MFC-T935DW만 해당 "
+        "2 DCP-T730DW/DCP-T830DW/MFC-T930DW만 해당 "
+        "3 MFC-T930DW/MFC-T935DW만 해당"
+    )
+    assert module._numeric_text_for_model(c, "DCP-T830DW") == module._normalize_model_list_separators(c.text)
+
+
+def test_country_specific_model_lists_fall_back_to_whole_chunk_check():
+    c = chunk("MAN-LASER-CVL2508#p630#04")
+    c.applicable_models = ["DCP-L2640DW", "MFC-L2805DW"]
+    c.text = (
+        "인박스 토너 › 약 1,200페이지: (한국 제외) DCP-L2640DW/MFC-L2805DW\n"
+        "인박스 토너 › 약 3,000페이지: (인도의 경우) DCP-L2640DW "
+        "(한국의 경우) MFC-L2805DW"
+    )
+    assert module._claims_are_grounded(
+        f"MFC-L2805DW 한국 인박스 토너 수명은 약 3,000페이지입니다. [{c.chunk_id}]",
+        ["MFC-L2805DW"], [c],
+    )
+
+
 def test_trailing_model_rows_without_separator_keep_values_separate():
     a, b = "HL-L2464DW", "DCP-L2640DW"
     c = chunk("MAN-LASER-CVL2508#p627#01")
