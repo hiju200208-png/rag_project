@@ -185,6 +185,9 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         comparison = len(filter_models) >= 2 or bool(family_groups)
         if step and int(step.get("window", 0)) > 0 and not comparison:
             hits = telemetry.observe("first_step", ensure_first_step, hits, store, int(step["window"]), k)
+        msg = RETRIEVAL.get(base, {}).get("error_message_lookup")
+        if msg and int(msg.get("position", 0)) > 0:
+            hits = ensure_error_message(query, hits, store, filter_models, int(msg["position"]), k)
         nxt = RETRIEVAL.get(base, {}).get("procedure_next_step")
         if (nxt and int(nxt.get("window", 0)) > 0 and not comparison
                 and any("pre_post_step" in r.attributes for r in analysis.requirements)):
@@ -263,6 +266,51 @@ def _first_step_map(store: ChunkStore) -> dict[str, str]:
         store._first_step_map = out
         cached = out
     return cached
+
+
+# 메시지 표 행은 "[메시지 이름] › 원인: 조치" 줄로 시작한다 (메뉴 경로의 [일반 설정] 같은 괄호는 제외)
+_MSG_NAME_RE = re.compile(r"^\[([^\[\]\n]{2,40})\]\s*›", re.MULTILINE)
+_MSG_SECTION_HINT = ("메시지",)
+
+
+def _message_index(store: ChunkStore) -> list[tuple[str, frozenset[str], str]]:
+    """(chunk_id, 적용 모델, 공백 없앤 메시지 이름) — 오류·유지보수 메시지 표 행에 나오는 [메시지] 이름 목록."""
+    cached = getattr(store, "_message_index_cache", None)
+    if cached is not None:
+        return cached
+    index = []
+    all_chunks = getattr(store, "all", None)
+    for c in (all_chunks() if callable(all_chunks) else []):
+        if c.chunk_type != "table_row" or not any(h in (c.section or "") for h in _MSG_SECTION_HINT):
+            continue
+        for name in _MSG_NAME_RE.findall(c.text):
+            key = re.sub(r"\s+", "", name)
+            if len(key) >= 3:
+                index.append((c.chunk_id, frozenset(c.applicable_models), key))
+    try:
+        store._message_index_cache = index  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+    return index
+
+
+def ensure_error_message(query: str, hits: Hits, store: ChunkStore, models: list[str], position: int, k: int) -> Hits:
+    """질문에 LCD 메시지 이름("토너 부족", [크기 오류 DX] 등)이 그대로 있으면 그 메시지가 적힌 메시지 표 행을
+    position 위치 안으로 올린다 (질문 모델에 적용되는 행만, 추가 API 호출 0).
+    11/25 Day-3 1차: "토너 부족" 질문에서 메시지 표(p445)가 14위라 생성 근거에 못 들어가 보류."""
+    q = re.sub(r"\s+", "", query)
+    wanted = []
+    for cid, applicable, key in _message_index(store):
+        if key in q and (not models or applicable & set(models)):
+            wanted.append((len(key), cid))  # 긴 이름 우선 (아래 정렬)
+    if not wanted:
+        return hits
+    ordered = [cid for _, cid in sorted(wanted, key=lambda t: -t[0])]
+    picked = list(dict.fromkeys(ordered))[:2]
+    rest = [(cid, sc) for cid, sc in hits if cid not in picked]
+    top_score = hits[0][1] if hits else 1.0
+    head = rest[:max(position - 1, 0)]
+    return (head + [(cid, top_score) for cid in picked] + rest[len(head):])[:k]
 
 
 def ensure_first_step(hits: Hits, store: ChunkStore, window: int, k: int) -> Hits:

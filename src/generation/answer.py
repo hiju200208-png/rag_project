@@ -1193,10 +1193,26 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks[:5], 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(_stable_evidence(evidence_chunks, ids)[:5], 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
+
+
+def _stable_evidence(chunks, ranked_ids: list[str]) -> list:
+    """인용 청크를 (문서, 쪽) 하나씩만 남기고 검색 순위 순으로 정렬한다.
+    11/25 Day-3 1차: 검색 Top5는 두 회차가 같았는데 답 속 인용 순서·중복 쪽 수가 달라 근거 목록이 3문항에서 갈림.
+    GENERATION["stable_evidence"]가 False면 첫 언급 순서 그대로."""
+    if not GENERATION.get("stable_evidence", False):
+        return list(chunks)
+    rank = {cid: i for i, cid in enumerate(ranked_ids)}
+    picked, seen = [], set()
+    for chunk in sorted(chunks, key=lambda c: rank.get(c.chunk_id, len(rank))):
+        page = (chunk.document_id, chunk.pdf_page)
+        if page not in seen:
+            seen.add(page)
+            picked.append(chunk)
+    return picked
 
 
 def _soft_grounded(text: str, chunks, models: list[str]) -> bool:

@@ -43,6 +43,7 @@ def _b_path_by_default(monkeypatch, request):
     gen["abstain_recheck"] = {**gen.get("abstain_recheck", {}), "enabled": False}
     gen["scope_rules"] = False
     gen["grounding_soft_pass"] = False
+    gen["stable_evidence"] = False
     monkeypatch.setattr(module, "GENERATION", gen)
 
 

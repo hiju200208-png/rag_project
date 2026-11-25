@@ -4,7 +4,10 @@
 1. 누락 각주: PDF 쪽 하단 각주 블록이 청크 본문에 없으면(추출 단계에서 떨어짐) 원문 그대로 붙인다.
    예) 레이저 p631 드럼 수명 "약 15,000페이지 ¹"의 각주 "작업당 1페이지 기준 … A4/Letter 단면" — 청크에 없음.
    PDF에서 자동 추출하므로 설명서 문장은 저장소에 넣지 않는다 (data/processed/ 아래 생성, 커밋 금지 정책과 같음).
-2. 도해 라벨: 크기 도해의 기호(*, **, ***)·화살표 치수가 무엇을 재는지 그림에만 있고 글에는 없다.
+2. 표 모델 열 누락: PDF 표의 '적용 가능한 모델' 칸이 "MFC L2800DW
+- -"처럼 하이픈이 줄로 떨어져
+   청크에서 모델 열이 통째로 빠진 행(예: 레이저 p223 "적용 가능한 모델 › 20: 209"). PDF 표를 다시 읽어 모델 칸을 붙인다.
+3. 도해 라벨: 크기 도해의 기호(*, **, ***)·화살표 치수가 무엇을 재는지 그림에만 있고 글에는 없다.
    PDF 그림을 사람이 보고 적은 짧은 주석(우리 문장)만 둔다.
 
 실행: python -m src.data.context_supplements   → data/processed/context_supplements.json
@@ -83,10 +86,62 @@ def missing_footnotes(chunks: list[dict], raw_dir: Path = RAW_DIR) -> dict[str, 
     return found
 
 
+_SPLIT_CODE_RE = re.compile(r"\b(DCP|MFC|HL)[\s-]+([A-Z]{1,2}\d{3,4}[A-Z]*)")
+_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+")
+_NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _clean_cell(cell) -> str:
+    lines = [ln.strip() for ln in str(cell or "").splitlines() if ln.strip() and not re.fullmatch(r"[-\s]+", ln.strip())]
+    return _SPLIT_CODE_RE.sub(r"\1-\2", " ".join(lines)).replace("/ ", "/")
+
+
+def table_model_rows(chunks: list[dict], raw_dir: Path = RAW_DIR) -> dict[str, list[str]]:
+    """{chunk_id: ["[표 행 원문] 열: 값 | ..."]} — 모델 코드가 없는 표 행 청크에 PDF 표의 같은 행(모델 칸 포함)을 붙인다.
+    같은 쪽 표에서 모델 칸이 있고, 그 행의 숫자 값(2자리 이상 1개 이상)이 모두 청크 본문에 있는 행만 짝짓는다."""
+    import pymupdf
+
+    rows_by_page: dict[tuple[str, int], list[dict]] = {}
+    for c in chunks:
+        if c.get("chunk_type") == "table_row" and not _CODE_RE.search(c["text"]):
+            rows_by_page.setdefault((c["document_id"], c["pdf_page"]), []).append(c)
+    found: dict[str, list[str]] = {}
+    for doc, fname in RAW_FILES.items():
+        path = raw_dir / fname
+        pages = sorted(p for d, p in rows_by_page if d == doc)
+        if not path.exists() or not pages:
+            continue
+        with pymupdf.open(path) as pdf:
+            for number in pages:
+                try:
+                    tables = pdf[number - 1].find_tables().tables
+                except Exception:  # noqa: BLE001 - 표 인식 실패 쪽은 건너뛴다
+                    continue
+                for table in tables:
+                    grid = [[_clean_cell(c) for c in row] for row in table.extract()]
+                    if len(grid) < 2:
+                        continue
+                    header = grid[0]
+                    for row in grid[1:]:
+                        if not any(_CODE_RE.search(cell) for cell in row):
+                            continue
+                        values = [n for cell in row if not _CODE_RE.search(cell) for n in _NUM_RE.findall(cell)]
+                        if not any(len(n.replace(",", "").replace(".", "")) >= 2 for n in values):
+                            continue
+                        line = " | ".join(f"{h or '-'}: {v}" for h, v in zip(header, row) if v)
+                        for c in rows_by_page[(doc, number)]:
+                            text_nums = set(_NUM_RE.findall(c["text"]))
+                            if all(n in text_nums for n in values):
+                                found.setdefault(c["chunk_id"], []).append(f"[표 행 원문] {line}")
+    return found
+
+
 def build(chunks_path: Path = CHUNKS_PATH, out: Path = SUPPLEMENTS_PATH) -> dict[str, str]:
     chunks = [json.loads(line) for line in chunks_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     ids = {c["chunk_id"] for c in chunks}
     result: dict[str, list[str]] = {cid: [note] for cid, note in FIGURE_NOTES.items() if cid in ids}
+    for cid, notes in table_model_rows(chunks).items():
+        result.setdefault(cid, []).extend(notes)
     for cid, notes in missing_footnotes(chunks).items():
         result.setdefault(cid, []).extend(notes)
     merged = {cid: "\n".join(notes) for cid, notes in sorted(result.items())}

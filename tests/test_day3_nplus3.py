@@ -1,0 +1,45 @@
+"""11/25 N+3: LCD 메시지 표 조회 · 근거 목록 안정화 · 표 모델 칸 보충."""
+from src.common.schemas import Chunk
+from src.data import context_supplements as cs
+from src.generation import answer as module
+from src.retrieval import base
+from src.retrieval.corpus import ChunkStore
+
+
+def _c(cid, text, section="문제 해결 > 오류 및 유지보수 메시지", models=("DCP-L2605DW",), kind="table_row", page=445):
+    return Chunk(chunk_id=cid, document_id="MAN-LASER-CVL2508", applicable_models=list(models),
+                 source_url="u", title="t", section=section, pdf_page=page, version="v",
+                 collected_at="2026-11-25", chunk_type=kind, text=text)
+
+
+STORE = ChunkStore([
+    _c("L#p445#01", "오류 메시지 › 원인: 조치\n[토너 부족] › 토너 카트리지의 수명이 다 되었습니다.: 새 토너를 주문하십시오."),
+    _c("L#p449#01", "[토너 부족] › 수명이 다 되어 갑니다.: 주문", models=("MFC-L2885DW",), page=449),
+    _c("L#p500#01", "1. [일반 설정]을 누릅니다.", section="문제 해결 > 오류 및 유지보수 메시지 > 절차", kind="procedure", page=500),
+    _c("L#p10#01", "인쇄 품질 토너 얼룩", section="인쇄 품질", page=10),
+])
+HITS = [("L#p10#01", 1.0), ("x", 0.9), ("y", 0.8), ("z", 0.7)]
+
+
+def test_message_named_in_question_moves_into_top2_for_that_model():
+    out = base.ensure_error_message("DCP-L2605DW에 '토너 부족'이 뜨면 인쇄를 멈춰야 하나요?", HITS, STORE,
+                                    ["DCP-L2605DW"], 2, 20)
+    assert [cid for cid, _ in out[:3]] == ["L#p10#01", "L#p445#01", "x"]
+    assert "L#p449#01" not in [cid for cid, _ in out]  # 다른 모델 행은 올리지 않는다
+
+
+def test_menu_brackets_and_unnamed_questions_do_not_trigger():
+    assert base.ensure_error_message("DCP-L2605DW 일반 설정 메뉴는?", HITS, STORE, ["DCP-L2605DW"], 2, 20) == HITS
+    assert base.ensure_error_message("DCP-L2605DW 토너는 몇 장?", HITS, STORE, ["DCP-L2605DW"], 2, 20) == HITS
+
+
+def test_stable_evidence_dedupes_pages_and_orders_by_retrieval_rank(monkeypatch):
+    gen = dict(module.GENERATION); gen["stable_evidence"] = True
+    monkeypatch.setattr(module, "GENERATION", gen)
+    a, a2, b = _c("L#p20#01", "a", page=20), _c("L#p20#02", "a2", page=20), _c("L#p30#01", "b", page=30)
+    out = module._stable_evidence([b, a2, a], ["L#p20#01", "L#p20#02", "L#p30#01"])
+    assert [c.chunk_id for c in out] == ["L#p20#01", "L#p30#01"]
+
+
+def test_split_model_codes_in_pdf_cells_are_rejoined():
+    assert cs._clean_cell("MFC L2800DW/MFC L2805DW\n- -") == "MFC-L2800DW/MFC-L2805DW"

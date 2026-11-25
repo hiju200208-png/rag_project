@@ -103,6 +103,8 @@ RETRIEVAL = {
                  # 절차 다음 단계 보장: 질문이 순서("~한 다음")를 물을 때 상위 window 절차 청크의 다음 단계를 바로 뒤에.
                  # 쪽을 넘어 끊긴 절차용. 0이면 끔
                  "procedure_next_step": {"window": 0},
+                 # LCD 메시지 표 조회 (11/25): 질문에 메시지 이름이 그대로 있으면 그 메시지 표 행을 2위 안으로. 0이면 끔
+                 "error_message_lookup": {"position": 2},
                  # B05: lexical candidate diagnosis, prefix context, bounded recovery; validate before enabling.
                  "adaptive_retrieval": False},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
@@ -149,6 +151,8 @@ GENERATION = {
     "context_supplements": True,
     # 교정 후에도 근거 세부 검증 실패 시, 모델 범위가 맞는 정확한 인용이 있으면 보류 대신 답한다 (answer._soft_grounded)
     "grounding_soft_pass": True,
+    # 근거 목록: (문서, 쪽) 중복 제거 + 검색 순위 순 (answer._stable_evidence). 회차 간 근거 일치(재현성)용
+    "stable_evidence": True,
     # 설명서 밖 정보(가격·실시간 기기 상태·내부 부품·출시 등)를 LLM 없이 보류 (src/generation/scope_rules.py)
     "scope_rules": True,
     # 추론 노력 (reasoning_effort). None이면 보내지 않는다. 공급자가 거부(400)하면 이 필드 없이 한 번 더 보낸다.
