@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -59,7 +60,9 @@ def document_for_model(code: str) -> str | None:
 EMBEDDING = {"provider": "openai", "model": "text-embedding-3-small", "batch_size": 64,
              "query_timeout_s": 8.0, "query_max_retries": 1,
              "build_timeout_s": 60.0, "build_max_retries": 3}
-VECTOR_STORE = {"backend": "chroma", "path": INDEX_DIR / "chroma"}  # 미정: 로컬 실행형
+# backend: "chroma" = 로컬 파일(chunks.jsonl·bm25.pkl·index/chroma, PC·VM) | "supabase" = Supabase DB (Vercel 서버).
+# 서버에서만 환경 변수 RAG_INDEX_BACKEND=supabase로 바꾼다 (src/retrieval/remote_index.py, docs/vercel-supabase.md)
+VECTOR_STORE = {"backend": os.environ.get("RAG_INDEX_BACKEND", "chroma"), "path": INDEX_DIR / "chroma"}
 # 모델 코드는 Kiwi에 넣기 전에 정규식으로 떼어 한 토큰으로 보존한다 (src/retrieval/tokenizer.py)
 BM25 = {"tokenizer": "kiwi", "path": INDEX_DIR / "bm25.pkl", "k1": 1.5, "b": 0.75, "use_section": True}
 RETRIEVAL = {

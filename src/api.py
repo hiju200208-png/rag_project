@@ -39,7 +39,8 @@ app = FastAPI(title="Brother RAG Agent", lifespan=lifespan)
 
 @lru_cache(maxsize=1)
 def git_short_sha() -> str:
-    configured = os.environ.get("GIT_COMMIT_SHA")
+    # Vercel은 git 저장소 없이 실행되고, Git 연동 배포면 VERCEL_GIT_COMMIT_SHA를 넣어 준다
+    configured = os.environ.get("GIT_COMMIT_SHA") or os.environ.get("VERCEL_GIT_COMMIT_SHA")
     if configured:
         return configured[:7]
     try:

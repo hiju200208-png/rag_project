@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
+  "functions": {
+    "src/api.py": {
+      "maxDuration": 120,
+      "excludeFiles": "{tests/**,docs/**,results/**,logs/**,data/raw/**,data/processed/**,data/faq/**,index/**,supabase/**,deploy/**,src/ui/**,.rag-league/**}"
+    }
+  }
+}
