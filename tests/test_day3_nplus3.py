@@ -43,3 +43,12 @@ def test_stable_evidence_dedupes_pages_and_orders_by_retrieval_rank(monkeypatch)
 
 def test_split_model_codes_in_pdf_cells_are_rejoined():
     assert cs._clean_cell("MFC L2800DW/MFC L2805DW\n- -") == "MFC-L2800DW/MFC-L2805DW"
+
+
+def test_recheck_missing_value_without_number_is_abstain():
+    f = module._recheck_states_value_missing
+    assert f("HL-L2464DW의 퓨저 유니트 교체 주기는 몇 페이지인가요?",
+             "교체 주기는 근거에 제시되어 있지 않습니다. 비품 교체 주기는 인쇄 분량에 따라 달라집니다. [L#p508#01]")
+    assert not f("DCP-T530DW 봉투 최대 매수와 허용 평량은 얼마인가요?",
+                 "최대 10매입니다. 허용 평량은 제공된 근거에 없습니다. [I#p42#01]")
+    assert not f("MFC-L2885DW LCD 크기는 몇 인치인가요?", "2.7인치입니다. [L#p622#05]")

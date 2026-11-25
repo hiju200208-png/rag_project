@@ -1078,6 +1078,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             return False
         input_tokens += new_reply.input_tokens
         output_tokens += new_reply.output_tokens
+        if _recheck_states_value_missing(question, new_reply.text):
+            # 값을 묻는 질문에 "근거에 없다" + 일반론만 낸 재확인 답은 답변이 아니라 보류다
+            # (11/25 실측: 퓨저 교체 주기 질문에서 이런 답이 나가 답변 불가 문항 오답 위험)
+            return False
         reply, chunks, prompt = new_reply, wider, recheck_prompt
         return True
 
@@ -1190,6 +1194,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = corrected
         evidence_chunks = corrected_evidence
     evidence_chunks = _cited_chunks(reply.text, chunks)
+    if _recheck_states_value_missing(question, reply.text):
+        # 값 질문에 "근거에 없다" + 일반론뿐인 답: 정답형이면 어차피 0점, 답변 불가면 오답(False Answer) → 보류
+        return insufficient_result()
 
     metrics = current_metrics()
     evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
@@ -1219,6 +1226,23 @@ def _stable_evidence(chunks, ranked_ids: list[str]) -> list:
             seen.add(page)
             picked.append(chunk)
     return picked
+
+
+RECHECK_MISSING_RE = re.compile(
+    r"(?:근거|설명서|자료|문서)(?:에|에서|에는)?\s*(?:제시|명시|기재|나와|언급)\s*(?:되어|돼)?\s*(?:있지|있지는)?\s*않|"
+    r"(?:근거|설명서|자료|문서)(?:에|에는)\s*없|확인할\s*수\s*없"
+)
+
+
+def _recheck_states_value_missing(question: str, text: str) -> bool:
+    """값을 묻는 질문에서, 재확인 답이 '근거에 없다'고 말하고 그 밖의 줄에 숫자 값이 하나도 없으면 True."""
+    if not VALUE_REQUEST_RE.search(question or ""):
+        return False
+    lines = [ln for ln in re.split(r"[\r\n]+|(?<=[.。])\s+", text or "") if ln.strip()]
+    if not any(RECHECK_MISSING_RE.search(ln) or MISSING_VALUE_RE.search(ln) for ln in lines):
+        return False
+    rest = [ln for ln in lines if not (RECHECK_MISSING_RE.search(ln) or MISSING_VALUE_RE.search(ln))]
+    return not any(NUMBER_RE.search(INLINE_CITATION_RE.sub("", ln)) for ln in rest)
 
 
 def _soft_grounded(text: str, chunks, models: list[str]) -> bool:
