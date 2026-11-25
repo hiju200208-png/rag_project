@@ -213,6 +213,21 @@ def _avg(xs: list[float]) -> float | None:
     return sum(xs) / len(xs) if xs else None
 
 
+def reported_tokens(row: dict) -> tuple[int | None, str]:
+    usage = row.get("usage")
+    if usage is None:
+        return None, "missing"
+    if not isinstance(usage, dict):
+        return None, "invalid"
+    values = [usage.get(key) for key in ("input_tokens", "output_tokens", "total_tokens")]
+    if any(value is None for value in values):
+        return None, "missing"
+    if any(type(value) is not int or value < 0 for value in values):
+        return None, "invalid"
+    input_tokens, output_tokens, total = values
+    return (total, "reported") if input_tokens + output_tokens == total else (None, "mismatch")
+
+
 def summarize(rows: list[dict]) -> dict:
     """rows는 scores가 채워진 로그. 반환값은 지표 8종 + 추정 Composite."""
     n = len(rows)
@@ -226,7 +241,9 @@ def summarize(rows: list[dict]) -> dict:
     chunk_hits = [r["scores"].get("hit5_chunk") for r in answerable
                   if r["scores"].get("hit5_chunk") is not None]
     lat = [r["latency_ms"] for r in rows if r["scores"]["completed"]]
-    tokens = [(r.get("usage") or {}).get("total_tokens") or 0 for r in rows]
+    usage = [reported_tokens(r) for r in rows]
+    tokens = [total for total, _ in usage if total is not None]
+    unanswerable = [r["scores"] for r in rows if not r.get("answerable", True)]
 
     answer_acc = _avg(ans_scored)
     evidence_acc = _avg(ev)
@@ -245,6 +262,13 @@ def summarize(rows: list[dict]) -> dict:
         "hit_at_5_chunk": _avg([float(h) for h in chunk_hits]),  # gold_chunk_ids 라벨이 있는 문항만
         "hit_chunk_n": len(chunk_hits),
         "abstention_accuracy": _avg([float(s["abstain_ok"]) for s in sc]),
+        "correct_abstention_rate": _avg([float(s["abstain_ok"]) for s in unanswerable]),
+        "correct_abstention_n": len(unanswerable),
+        "false_answers": sum(s["completed"] and not s["abstained"] for s in unanswerable),
+        "internal_evidence_accuracy": _avg([
+            r["scores"]["evidence"] if r["scores"]["evidence"] is not None else 0.0
+            for r in answerable
+        ]),
         "unjust_refusals": sum(s["unjust_refusal"] for s in sc),
         "success_rate": _avg([float(s["completed"]) for s in sc]),
         "timeout_rate": _avg([float(r["kind"] == "timeout") for r in rows]),
@@ -259,6 +283,9 @@ def summarize(rows: list[dict]) -> dict:
             "p95": percentile(lat, 95),
             "max": max(lat) if lat else None,
         },
-        "tokens_per_item": _avg([float(t) for t in tokens]),
+        "tokens_per_item": _avg(tokens) if len(tokens) == n else None,
+        "reported_tokens_per_measured_item": _avg(tokens),
+        "usage_counts": {status: sum(state == status for _, state in usage)
+                         for status in ("reported", "missing", "invalid", "mismatch")},
         "composite_estimate": composite,
     }

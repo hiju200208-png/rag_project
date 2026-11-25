@@ -40,13 +40,21 @@ def load_questions(path: Path, only: set[str] | None = None) -> list[dict]:
         qs = json.load(f)
     if not isinstance(qs, list) or not qs:
         sys.exit(f"[실패] {path}에 문항이 없습니다. 공개 DEV 문항을 먼저 넣어 주세요 (data/questions.example.json 참고).")
+    seen = set()
     for q in qs:
-        missing = REQUIRED_KEYS - q.keys()
+        missing = REQUIRED_KEYS - q.keys() if isinstance(q, dict) else REQUIRED_KEYS
         if missing:
-            sys.exit(f"[실패] {q.get('query_id', '?')}: 필수 키 없음 {sorted(missing)}")
+            sys.exit(f"[실패] 필수 문항 키 없음 {sorted(missing)}")
+        if any(not isinstance(q[key], str) or not q[key].strip() for key in REQUIRED_KEYS):
+            sys.exit("[실패] 문항 ID 또는 질문이 비어 있습니다")
+        if q["query_id"] in seen:
+            sys.exit(f"[실패] 중복 문항 ID: {q['query_id']}")
+        seen.add(q["query_id"])
         if q.get("answerable", True) and not q.get("gold_evidence"):
             print(f"[경고] {q['query_id']}: 정답형인데 gold_evidence가 없어 근거·Hit@5를 채점할 수 없습니다")
     if only:
+        if only - seen:
+            sys.exit(f"[실패] 없는 문항 ID: {sorted(only - seen)}")
         qs = [q for q in qs if q["query_id"] in only]
     return qs
 
@@ -124,8 +132,15 @@ def run_one(endpoint: str, q: dict, run_id: str, config: str) -> dict:
 
 
 def attach_scores(rows: list[dict], questions: dict[str, dict]) -> None:
+    ids = [r.get("query_id") for r in rows]
+    if any(not isinstance(qid, str) or qid not in questions for qid in ids):
+        raise ValueError("log contains a missing or unknown query_id")
+    if len(set(ids)) != len(ids):
+        raise ValueError("log contains duplicate query_id values")
     for r in rows:
-        r["scores"] = metrics.score_item(questions[r["query_id"]], r)
+        question = questions[r["query_id"]]
+        r["answerable"] = question.get("answerable", True)
+        r["scores"] = metrics.score_item(question, r)
 
 
 def _line(r: dict) -> str:
@@ -160,11 +175,14 @@ def print_summary(sm: dict) -> None:
     print(f"  Evidence Accuracy         : {_fmt(sm['evidence_accuracy'])}  (n={sm['evidence_n']})")
     print(f"  Hit@5 (참고)              : {_fmt(sm['hit_at_5'])}  (n={sm['hit_n']})")
     print(f"  Abstention Accuracy       : {_fmt(sm['abstention_accuracy'])}  · 부당 거부 {sm['unjust_refusals']}건")
+    print(f"  Correct Abstention        : {_fmt(sm['correct_abstention_rate'])}  (n={sm['correct_abstention_n']})")
+    print(f"  내부 Evidence Accuracy    : {_fmt(sm['internal_evidence_accuracy'])}")
     print(f"  Success / Timeout         : {_fmt(sm['success_rate'])} / {_fmt(sm['timeout_rate'])}")
     print(f"  오류 {sm['errors']} · 계약위반 {sm['contract_fails']} · 타임아웃 {sm['timeouts']} · 재시도 {sm['retries']}")
     print(f"  Latency ms                : mean {lat['mean']} · p50 {_fmt(lat['p50'], False)} · "
           f"p95 {_fmt(lat['p95'], False)} · max {lat['max']}")
     print(f"  Tokens / 문항             : {_fmt(sm['tokens_per_item'], pct=False)}")
+    print(f"  API Usage                 : {sm['usage_counts']}")
 
 
 def save(rows: list[dict], summary: dict, meta: dict) -> Path:
