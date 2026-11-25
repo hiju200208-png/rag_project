@@ -37,10 +37,21 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Brother RAG Agent", lifespan=lifespan)
 
+# 브라우저에서 부르는 외부 페이지(예: 운영진 검증 페이지)를 허용할 주소. 쉼표로 여러 개.
+# 비워 두면(기본) CORS 헤더를 붙이지 않는다 → Runner·서버 간 호출은 영향 없음 (CORS는 브라우저만 검사)
+_cors = [o.strip().rstrip("/") for o in os.environ.get("CORS_ALLOW_ORIGINS", "").split(",") if o.strip()]
+if _cors:
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(CORSMiddleware, allow_origins=_cors, allow_methods=["GET", "POST"],
+                       allow_headers=["Content-Type", "ngrok-skip-browser-warning"], allow_credentials=False,
+                       max_age=600)
+
 
 @lru_cache(maxsize=1)
 def git_short_sha() -> str:
-    configured = os.environ.get("GIT_COMMIT_SHA")
+    # Vercel은 git 저장소 없이 실행되고, Git 연동 배포면 VERCEL_GIT_COMMIT_SHA를 넣어 준다
+    configured = os.environ.get("GIT_COMMIT_SHA") or os.environ.get("VERCEL_GIT_COMMIT_SHA")
     if configured:
         return configured[:7]
     try:
