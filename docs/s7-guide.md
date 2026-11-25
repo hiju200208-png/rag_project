@@ -43,7 +43,7 @@
 |---|---|
 | Git | 저장소 받기 |
 | uv | 파이썬 환경 관리 (`pip install uv` 또는 공식 설치 스크립트) |
-| Python 3.13 | `uv sync --python 3.13`이 알아서 받아 줍니다 |
+| Python 3.13 | `uv sync --all-groups --python 3.13`이 알아서 받아 줍니다 |
 | OpenAI API 키 | 생성(gpt-6-luna)·임베딩(text-embedding-3-small)에 사용 |
 | 공식 PDF 4종 | 운영진은 파일을 나눠 주지 않습니다. 각자 공식 URL에서 받습니다 |
 
@@ -53,7 +53,7 @@
 git clone https://github.com/hiju200208-png/rag_project.git
 cd rag_project
 git switch ui/s1-s7-local        # S7이 main에 병합되기 전까지
-uv sync --python 3.13
+uv sync --all-groups --python 3.13
 ```
 
 ### 2-3. `.env` — 각자 PC에만, 절대 커밋하지 않기

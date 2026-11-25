@@ -3,7 +3,7 @@
 공식 평가는 "제출한 main 커밋 == 실행 중인 코드"여야 하고, PDF·청크·색인은 저장소에 없다.
 그래서 서버 PC에서는 제출할 커밋을 받은 뒤 이 명령으로 데이터를 다시 만든다.
 
-사용 (서버 PC, uv sync 후):
+사용 (서버 PC, uv sync --all-groups 후):
   uv run python -m src.ops.prepare_server              # 제출 준비: 전체 준비 + 엄격 판정
   uv run python -m src.ops.prepare_server --download   # PDF가 없으면 Brother 공식 URL에서 받기
   uv run python -m src.ops.prepare_server --redownload # 해시가 다른 PDF를 옆에 백업하고 다시 받기
@@ -58,7 +58,7 @@ def run(module: str, *args: str) -> bool:
 def check_packages() -> None:
     missing = [p for p in REQUIRED_PACKAGES if importlib.util.find_spec(p) is None]
     if missing:
-        report("[실패]", "패키지", f"없음: {', '.join(missing)} → uv sync")
+        report("[실패]", "패키지", f"없음: {', '.join(missing)} → uv sync --all-groups")
     else:
         report("[OK]", "패키지", f"{len(REQUIRED_PACKAGES)}개 확인")
 

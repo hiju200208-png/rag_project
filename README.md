@@ -19,7 +19,7 @@ Brother 프린터·복합기 10개 모델의 기술지원 질문에 공식 한�
 ## 설치
 
 ```bash
-uv sync                      # Python 3.13, 의존성은 pyproject.toml
+uv sync --all-groups         # Python 3.13, 의존성은 pyproject.toml (그냥 uv sync는 PDF·Chroma·S7 패키지를 지움)
 copy .env.example .env       # OPENAI_API_KEY 입력 (OpenAI 키만 사용)
 ```
 
@@ -60,7 +60,7 @@ uv run pytest
 **1. 준비 (처음 한 번)**
 
 ```powershell
-uv sync --python 3.13
+uv sync --all-groups --python 3.13
 Copy-Item .env.example .env        # 본인 OPENAI_API_KEY만 입력. 키는 커밋·공유하지 않기
 # 위 '원본 자료 준비' 표대로 PDF를 data/raw/에 넣기
 uv run python -m src.data.verify_sources        # [일치]가 문서 수만큼 나와야 함

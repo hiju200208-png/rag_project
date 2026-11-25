@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Brother 프린터 10개 모델 기술지원 RAG Agent"
 requires-python = ">=3.13"
 # 서버(/health · /agent/invoke) 실행에 필요한 것만. Vercel은 이 목록을 설치한다 (함수 크기 500MB 제한).
-# PC·VM에서만 쓰는 도구(PDF 처리·Chroma 색인·S7 화면)는 아래 local 그룹 — uv sync가 기본으로 같이 설치한다.
+# PC·VM에서만 쓰는 도구(PDF 처리·Chroma 색인·S7 화면)는 아래 local 그룹 — 기본 설치에서 빠지므로 PC·VM은 `uv sync --all-groups`.
 dependencies = [
   "pydantic>=2.6",
   "python-dotenv>=1.0",
@@ -34,7 +34,8 @@ local = [
 # 패키지로 설치하지 않고 저장소 루트에서 python -m src.<모듈> 로 실행한다.
 [tool.uv]
 package = false
-default-groups = ["dev", "local"]  # PC·VM의 uv sync는 지금처럼 전부 설치
+default-groups = ["dev"]  # local은 기본에서 뺌: Vercel이 기본 그룹을 설치해 torch 등으로 함수 크기(500MB)를 넘김.
+# 주의: 그냥 `uv sync`는 local 패키지를 지운다(정확 동기화). PC·VM은 항상 `uv sync --all-groups`. `uv run`은 지우지 않는다.
 
 # Vercel: 공식 서버 앱 위치 (src/app.py는 Streamlit이라 자동 탐지에 맡기지 않는다). docs/vercel-supabase.md
 [tool.vercel]

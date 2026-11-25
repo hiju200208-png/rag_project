@@ -42,7 +42,7 @@ main() {
   git pull --ff-only origin main
 
   echo "== 3/5 패키지"
-  "$UV" sync --frozen
+  "$UV" sync --frozen --all-groups  # local 그룹(PDF·Chroma)은 기본 설치에서 빠져 있다
 
   echo "== 4/5 데이터·색인 준비 (제출 준비 판정)"
   if ! "$UV" run python -m src.ops.prepare_server --download; then
