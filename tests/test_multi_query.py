@@ -181,15 +181,19 @@ def test_family_comparison_search_keeps_filter_and_skips_rerank(env, monkeypatch
     assert out.rerank["skipped"] == "family_comparison"
 
 
-def test_next_step_inserted_after_predecessor(env):  # noqa: F811
+def test_next_step_inserted_after_predecessor():
+    from src.common.config import CHUNKS_PATH
     from src.retrieval.base import _next_step_map, ensure_next_step
+    from src.retrieval.corpus import ChunkStore
 
-    store = env["store"]
-    nxt = _next_step_map(store)
-    if not nxt:
-        pytest.skip("fixture has no multi-chunk procedure")
-    a, b = next(iter(nxt.items()))
-    hits = [(a, 1.0)] + [(f"x{i}", 0.5) for i in range(10)]
+    if not CHUNKS_PATH.exists():
+        pytest.skip("source corpus not prepared")
+    store = ChunkStore.from_file()
+    a = "MAN-INKJET-CVT830#p31#05"
+    b = "MAN-INKJET-CVT830#p32#01"
+    assert _next_step_map(store)[a] == b
+    other = [c.chunk_id for c in store.all() if c.chunk_id not in {a, b}][:10]
+    hits = [(a, 1.0)] + [(cid, 0.5) for cid in other]
     out = ensure_next_step(hits, store, window=5, k=20)
     assert out[0][0] == a and out[1][0] == b and len(out) == 12
 

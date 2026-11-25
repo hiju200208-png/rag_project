@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+import json
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from src.common.config import CHUNKS_PATH
@@ -25,6 +26,21 @@ def chunks_fingerprint(chunks: Sequence[Chunk]) -> str:
         h.update(c.chunk_id.encode())
         h.update("|".join(c.applicable_models).encode())
         h.update(hashlib.sha256(index_text(c).encode()).digest())
+    return h.hexdigest()
+
+
+def evidence_fingerprint(chunks: Sequence[Chunk], source_hashes: Mapping[str, str]) -> str:
+    """Versioned digest of evidence content and provenance, independent of ranking order."""
+    h = hashlib.sha256(b"evidence-v1\n")
+    h.update(json.dumps(dict(source_hashes), sort_keys=True).encode())
+    fields = {"chunk_id", "document_id", "document_type", "pdf_page", "pdf_page_end",
+              "printed_page", "applicable_models", "section", "source_url", "title",
+              "version", "chunk_type", "text"}
+    for chunk in sorted(chunks, key=lambda c: c.chunk_id):
+        record = chunk.model_dump(include=fields)
+        record["applicable_models"] = sorted(record["applicable_models"])
+        h.update(b"\n")
+        h.update(json.dumps(record, ensure_ascii=False, sort_keys=True).encode())
     return h.hexdigest()
 
 
