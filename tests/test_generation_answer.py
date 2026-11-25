@@ -1250,6 +1250,27 @@ def test_spaced_slash_model_lists_keep_trailing_resolution_values():
     assert not module._claims_are_grounded(swapped, [a, b], [c])
 
 
+def test_spaced_slash_model_lists_keep_trailing_nozzle_values():
+    a, b = "DCP-T530DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p456#01")
+    c.applicable_models = [a, b]
+    c.text = (
+        "프린트 헤드 › 컬러: 피에조, 70 노즐 x 3 포함 "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "피에조, 210 노즐 x 3 포함 "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/DCP-T835DW/MFC-T930DW/ MFC-T935DW)"
+    )
+    assert module._claims_are_grounded(
+        f"{a}의 컬러 프린트 헤드는 70 노즐 x 3입니다. [{c.chunk_id}]", [a], [c],
+    )
+    assert module._claims_are_grounded(
+        f"{b}의 컬러 프린트 헤드는 210 노즐 x 3입니다. [{c.chunk_id}]", [b], [c],
+    )
+    assert not module._claims_are_grounded(
+        f"{a}의 컬러 프린트 헤드는 210 노즐 x 3입니다. [{c.chunk_id}]", [a], [c],
+    )
+
+
 def test_equal_values_with_spaced_slash_model_lists_are_not_overblocked():
     a, b = "DCP-T530DW", "MFC-T930DW"
     c = chunk("MAN-INKJET-CVT830#p461#06")
