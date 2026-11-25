@@ -259,11 +259,21 @@ def _conditions(text: str) -> tuple[str, ...]:
 
 # B03 STRUCTURE extension: explicit query hints only. Keep the v1 requirements,
 # coverage keys, fallback and evidence types unchanged for existing B04/B05.
-_STRUCTURE_REF = re.compile(
-    r"(?P<kind>그림|도해|도면|도식|각주|주석)\s*(?:번호\s*)?"
-    r"(?P<label>\(?\d{1,3}\)?)(?![\d.]|\s*(?:mm|cm|kg|g|dpi|ppm|매|장|쪽|초|분))",
+# Label lists are local to an explicit reference introducer. Reject measurements,
+# decimals, ranges and model fragments rather than treating them as labels.
+_STRUCTURE_REF_HEAD = re.compile(
+    r"(?P<kind>그림|도해|도면|도식|일러스트|각주|주석)\s*(?:번호\s*)?",
     re.IGNORECASE,
 )
+_STRUCTURE_REF_NUMBER = re.compile(
+    r"(?<![A-Za-z0-9-])(?P<label>\d{1,3}(?:\s*[-–]\s*[A-Za-z])?)"
+    r"(?![\dA-Za-z-]|\.\d|\s*[-–]|\s*(?:mm|cm|kg|g|dpi|ppm|ipm|매|장|쪽|초|분|%|인치|번부터|부터|이상|이하))",
+    re.IGNORECASE,
+)
+_STRUCTURE_REF_JOIN = re.compile(r"\s*(?:와|과|및|또는|,|·|/|랑)\s*")
+_STRUCTURE_NUMBER_HEAD = re.compile(r"(?<![가-힣])번호\s*")
+_STRUCTURE_QSG = re.compile(r"\bQSG\b|빠른\s*설정\s*가이드", re.IGNORECASE)
+_STRUCTURE_BRANCH = re.compile(r"(?<![A-Za-z0-9-])\d{1,3}\s*[-–]\s*[A-Za-z](?![A-Za-z0-9-])")
 _STRUCTURE_FIGURE = _rx(r"그림", r"도해", r"도면", r"도식", r"일러스트")
 _STRUCTURE_NOTE = _rx(r"각주", r"주석", r"참고\s*(?:표시|사항)")
 _STRUCTURE_PANEL = _rx(r"제어판", r"조작\s*(?:부|패널)", r"컨트롤\s*패널")
@@ -271,18 +281,44 @@ _STRUCTURE_ICON = _rx(r"아이콘", r"기호", r"버튼\s*그림", r"표시등")
 _STRUCTURE_LOCATION = _rx(r"위치", r"어디", r"어느\s*쪽", r"어느\s*부분")
 _STRUCTURE_CAPTION = _rx(r"캡션", r"그림\s*설명", r"도해\s*설명", r"표\s*제목")
 _STRUCTURE_TABLE = _rx(r"표\s*(?:의|에서|에|안|속|행|열|머리글|제목)", r"사양표", r"설정표", r"행\s*과\s*열", r"열\s*과\s*행")
-_STRUCTURE_DIMENSION = _rx(r"치수", r"크기", r"너비", r"높이", r"깊이", r"폭", r"가로", r"세로")
-_STRUCTURE_DIRECTIONS = {
-    "width": _rx(r"너비", r"폭", r"가로"),
-    "height": _rx(r"높이"),
-    "depth": _rx(r"깊이"),
-    "vertical": _rx(r"세로"),  # vertical is not automatically height or depth
-    "front": _rx(r"앞면", r"앞쪽"), "rear": _rx(r"뒷면", r"뒤쪽"),
-    "left": _rx(r"왼쪽", r"좌측"), "right": _rx(r"오른쪽", r"우측"),
-    "up": _rx(r"위쪽", r"위로"), "down": _rx(r"아래쪽", r"아래로"),
+# Allow common Korean particles only at a word boundary. In particular,
+# do not find a direction within another Korean word.
+def _structure_word(*words: str) -> re.Pattern:
+    particles = r"(?:에서|으로|부터|까지|와|과|은|는|이|가|을|를|의|로|에|도|만)?"
+    return re.compile(r"(?<![가-힣A-Za-z])(?:" + "|".join(words) + ")" + particles + r"(?![가-힣A-Za-z])")
+
+
+_STRUCTURE_DIMENSION = _rx(r"치수", r"크기", r"길이", r"(?<![A-Za-z])(?:mm|cm)(?![A-Za-z])", r"밀리미터", r"센티미터")
+_STRUCTURE_PHYSICAL = _structure_word("너비", "폭", "높이", "깊이")
+_STRUCTURE_RESOLUTION = _rx(r"해상도", r"(?<![A-Za-z])dpi(?![A-Za-z])")
+_STRUCTURE_ARTIFACT = _rx(r"줄무늬", r"줄\s*이\s*생", r"줄\s*이\s*나", r"띠\s*모양", r"밴딩")
+_STRUCTURE_AXES = {
+    "width": _structure_word("너비", "폭", "가로"),
+    "height": _structure_word("높이"),
+    "depth": _structure_word("깊이"),
+    "vertical": _structure_word("세로"),
 }
+_STRUCTURE_RESOLUTION_AXES = {
+    "horizontal": _structure_word("가로", "수평"),
+    "vertical": _structure_word("세로", "수직"),
+}
+_STRUCTURE_DIRECTIONS = {
+    "front": _structure_word("앞면", "앞쪽"), "rear": _structure_word("뒷면", "뒤쪽"),
+    "left": _structure_word("왼쪽", "좌측"), "right": _structure_word("오른쪽", "우측"),
+    "up": _structure_word("위쪽", "위로"), "down": _structure_word("아래쪽", "아래로"),
+}
+# Explicit region expressions found in the public manual corpus. No inference
+# from language, location or model code, and no country-group membership mapping.
+_STRUCTURE_REGION_NAME = r"(?:대한민국|한국|뉴질랜드|호주|인도|필리핀|기타\s*국가)"
+_STRUCTURE_REGION = re.compile(
+    r"(?<![가-힣A-Za-z])" + _STRUCTURE_REGION_NAME
+    + r"(?:\s*(?:및|와|과|,|·)\s*" + _STRUCTURE_REGION_NAME + r")*"
+    + r"\s*(?:의\s*경우|에서|용|제외)(?:는|의|만|도|을|를)?(?![가-힣A-Za-z])"
+)
+
+
 _STRUCTURE_CONDITION = re.compile(
-    r"(?:[^\s,;:?!]+\s+){0,4}[^\s,;:?!]*(?:의\s*경우|인\s*경우|일\s*때|만\s*해당|전용|제외|예외|조건|제한)"
+    r"(?:[^\s,;:?!()\[\]{}]+\s+){0,4}[^\s,;:?!()\[\]{}]*(?:의\s*경우|인\s*경우|일\s*때|만\s*해당|전용|제외|예외|조건|제한)"
 )
 _STRUCTURE_UNITS = re.compile(
     r"(?<![A-Za-z])(?:g\s*/\s*m[²2]|g\s*/\s*m\^2|kg|mm|cm|dpi|ppm|ipm|dB|MB|GB|kW|W|V|℃|%|인치|매|페이지)(?![A-Za-z])",
@@ -290,6 +326,55 @@ _STRUCTURE_UNITS = re.compile(
 )
 _STRUCTURE_PATH = re.compile(r"\[([^\[\]\r\n]{1,40})\]")
 _STRUCTURE_SYMBOL = re.compile(r"(?<!\*)\*{1,3}(?!\*)")
+
+
+def _structure_refs(clause: str, figure: bool, note: bool) -> list[dict]:
+    refs: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(kind: str, label: str) -> None:
+        label = re.sub(r"\s+", "", label).replace("–", "-").upper()
+        if (kind, label) not in seen:
+            seen.add((kind, label))
+            refs.append({"kind": kind, "label": label})
+
+    def read_list(pos: int, kind: str) -> None:
+        # Limit a single list to eight explicit labels; never scan ahead for
+        # unrelated numbers, and do not consume another reference introducer.
+        for _ in range(8):
+            prefix = re.match(r"\s*\(?\s*", clause[pos:])
+            pos += prefix.end()
+            match = _STRUCTURE_REF_NUMBER.match(clause, pos)
+            if not match:
+                break
+            end = match.end()
+            closing = re.match(r"\s*\)", clause[end:])
+            if closing:
+                end += closing.end()
+                if re.match(r"\s*(?:mm|cm|kg|g|dpi|ppm|ipm|매|장|쪽|초|분|%|인치)", clause[end:], re.IGNORECASE):
+                    break
+            add(kind, match["label"])
+            join = _STRUCTURE_REF_JOIN.match(clause, end)
+            if not join:
+                break
+            pos = join.end()
+
+    for m in _STRUCTURE_REF_HEAD.finditer(clause):
+        read_list(m.end(), "footnote" if m["kind"] in {"각주", "주석"} else "figure")
+    # An unqualified 'number' in a clause with both a figure and note is
+    # ambiguous. Do not bind it to either one.
+    if figure != note:
+        for m in _STRUCTURE_NUMBER_HEAD.finditer(clause):
+            read_list(m.end(), "figure" if figure else "footnote")
+    # Only explicit guide context can introduce unqualified branch labels.
+    # They are step labels, not an inferred figure or a step dependency.
+    if (figure or _STRUCTURE_QSG.search(clause)) and not note:
+        for m in _STRUCTURE_BRANCH.finditer(clause):
+            if _STRUCTURE_REF_NUMBER.match(clause, m.start()):
+                label = re.sub(r"\s+", "", m.group()).replace("–", "-").upper()
+                if ("figure", label) not in seen:
+                    add("figure" if figure else "step", label)
+    return refs
 
 
 def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | None:
@@ -306,12 +391,21 @@ def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | Non
     location = bool(_STRUCTURE_LOCATION.search(clause))
     caption = bool(_STRUCTURE_CAPTION.search(clause))
     table = bool(_STRUCTURE_TABLE.search(clause))
-    directions = _matches(_STRUCTURE_DIRECTIONS, clause)
-    dimension = bool(_STRUCTURE_DIMENSION.search(clause))
+    resolution = bool(_STRUCTURE_RESOLUTION.search(clause))
+    physical = bool(_STRUCTURE_DIMENSION.search(clause) or _STRUCTURE_PHYSICAL.search(clause))
+    artifact = bool(_STRUCTURE_ARTIFACT.search(clause))
+    # Mixed contexts stay conservative; an axis must not be treated as a
+    # physical dimension merely because it occurs in a resolution/symptom.
+    dimension = physical and not resolution and not artifact
+    axes = _matches(_STRUCTURE_AXES, clause) if dimension else ()
+    resolution_axes = _matches(_STRUCTURE_RESOLUTION_AXES, clause) if resolution and not artifact else ()
+    directions = (*axes, *(_matches(_STRUCTURE_DIRECTIONS, clause) if figure or panel else ()))
+    refs = _structure_refs(clause, figure, note)
+    regions = tuple(dict.fromkeys(m.group() for m in _STRUCTURE_REGION.finditer(clause)))
     menu = bool(re.search(r"메뉴|경로|하위\s*메뉴", clause))
     path_parts = tuple(_STRUCTURE_PATH.findall(clause)) if menu else ()
     hierarchy = menu and (len(path_parts) >= 2 or bool(re.search(r"→|›|하위\s*메뉴|상위\s*메뉴", clause)))
-    conditions = tuple(dict.fromkeys(m.group(0).strip() for m in _STRUCTURE_CONDITION.finditer(clause)))
+    conditions = tuple(dict.fromkeys([*(m.group(0).strip() for m in _STRUCTURE_CONDITION.finditer(clause)), *regions]))
     # A lone condition word is not a concrete condition value.
     condition = bool(conditions) or any("condition_exception" in r.intents for r in requirements)
     kinds = []
@@ -325,7 +419,10 @@ def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | Non
         (note, "footnote_reference", ("footnote", "note_or_restriction")),
         (table, "table_structure", ("spec_table",)),
         (hierarchy, "menu_hierarchy", ("menu_path",)),
-        (dimension and bool(directions), "dimension_direction", ("spec_table",)),
+        (dimension and bool(axes), "dimension_direction", ("spec_table",)),
+        (bool(resolution_axes), "resolution_direction", ("spec_table",)),
+        (bool(regions), "regional_condition", ("spec_table", "note_or_restriction")),
+        (any(r["kind"] == "step" for r in refs), "guide_step_reference", ("procedure",)),
     ):
         if applies:
             kinds.append(kind)
@@ -340,10 +437,6 @@ def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | Non
     if condition:
         kinds.append("condition_exception")
         evidence.append("note_or_restriction")
-    refs = []
-    for match in _STRUCTURE_REF.finditer(clause):
-        refs.append({"kind": "footnote" if match["kind"] in {"각주", "주석"} else "figure",
-                     "label": match["label"].strip("()")})
     # Explicit symbol context only; remove paired markdown emphasis markers.
     symbol_text = re.sub(r"(?<!\*)\*\*(?![\s*])[^*\n]*?[^\s*]\*\*(?!\*)", " ", clause)
     symbols = tuple(dict.fromkeys(_STRUCTURE_SYMBOL.findall(symbol_text))) if (figure or note or icon) else ()
@@ -357,7 +450,7 @@ def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | Non
     # Multiple model names in one clause are not enough to bind each item,
     # symbol or condition to a particular model. Keep all, signal ambiguity.
     ambiguous = (len(models) > 1 and (len(items) > 1 or bool(refs or symbols or conditions)))
-    if any(r.scope_kind == "family_common" for r in requirements):
+    if (physical and resolution and resolution_axes) or any(r.scope_kind == "family_common" for r in requirements):
         ambiguous = True
     return {
         "requirement_ids": [r.requirement_id for r in requirements],
@@ -365,6 +458,7 @@ def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | Non
         "intents": kinds, "expected_evidence_type": list(dict.fromkeys(evidence)),
         "references": refs, "symbols": list(symbols), "directions": list(directions),
         "conditions": list(conditions), "units": list(units),
+        "resolution_axes": list(resolution_axes), "region_conditions": list(regions),
         "numeric_attributes": list(numeric_attributes),
         "menu_segments": list(path_parts), "ambiguous_binding": ambiguous,
         "source": "rule_extraction",
