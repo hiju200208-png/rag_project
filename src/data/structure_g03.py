@@ -16,6 +16,12 @@
 - #65의 자동 원문 대조 결과(위첨자 플래그 · 같은 표 영역 · 청크 줄 유일 대응 · 각주 본문 청크 하나)는
   audit.producer_verified에 남긴다.
 - #65 검증 실패 사유는 audit.problems에 그대로 남긴다 (B08은 verified=False 레코드 · edge를 쓰지 않는다).
+- 칸 대응이 불확실한 행(ATTRIBUTION_UNCERTAIN)의 연결은 edge로 만들지 않고 review_candidates에만 남긴다.
+  위첨자가 다른 행에 붙었을 수 있어서다 (예: 레이저 622쪽 '인쇄 방법' ↔ 실제 '소비 전력 › 인쇄'의 ENERGY STAR 각주).
+
+커밋 표기
+- base_commit: 청크(데이터)를 만든 main 커밋 = manifest의 base_commit과 같은 뜻.
+- producer_commit: 이 번들을 만든 레코드 · 어댑터 코드 커밋.
 
 validate()는 계약 §"확인한 구조 검사"를 그대로 검사한다: 레코드 ID 유일, anchor 실재 · 문서 일치,
 모델 범위 ⊆ 공식 대상 모델 ∩ anchor 적용 모델, 페이지 범위 유효, edge 양 끝 존재 · 문서 · scope 일치,
@@ -36,6 +42,8 @@ from src.data.structure_records import current_fingerprint
 SCHEMA_VERSION = "0.1-draft"
 OUT_PATH = ROOT / "data" / "structure" / "g03_footnote_bundle.json"
 REVIEW_STATUS = "auto_checked"
+# #65가 "PDF 칸 ↔ 청크 줄 대응이 하나로 정해지지 않음"으로 표시한 문제: 이 행의 연결은 edge로 내보내지 않는다
+ATTRIBUTION_UNCERTAIN = {"cell_count_differs_between_pdf_and_chunk", "generic_cell_text"}
 
 
 def _documents() -> dict[str, dict]:
@@ -77,13 +85,15 @@ def _footnote(r: dict) -> dict:
     }
 
 
-def convert(source: dict, *, chunks_sha256: str | None = None, base_commit: str | None = None) -> dict:
+def convert(source: dict, *, chunks_sha256: str | None = None, base_commit: str | None = None,
+            producer_commit: str | None = None) -> dict:
     """#65 footnote_records.json(version 2) → G03 번들. 레코드에 없는 사실은 만들지 않는다."""
     if source.get("version") != 2:
         raise ValueError(f"지원하지 않는 #65 레코드 버전: {source.get('version')}")
     by_id = {r["record_id"]: r for r in source["records"]}
     records: list[dict] = []
     edges: list[dict] = []
+    review: list[dict] = []
     for r in source["records"]:
         if r["content_type"] == "footnote":
             records.append(_footnote(r))
@@ -92,8 +102,14 @@ def convert(source: dict, *, chunks_sha256: str | None = None, base_commit: str 
             raise ValueError(f"모르는 content_type: {r['content_type']}")
         cell = _cell(r)
         records.append(cell)
+        uncertain = sorted(ATTRIBUTION_UNCERTAIN & set(r["audit"].get("problems", [])))
         for fid in r["linked_record_ids"]:
             fn = by_id[fid]
+            if uncertain:
+                review.append({"from_record_id": r["record_id"], "to_record_id": fid, "relation_type": "has_footnote",
+                               "reason": "row_cell_attribution_uncertain", "problems": uncertain,
+                               "pdf_cell": r["audit"]["pdf_cell"], "footnote_label": str(fn["audit"]["footnote_no"])})
+                continue
             models = [m for m in r["applicable_models"] if m in set(fn["applicable_models"])]
             edges.append({
                 "from_record_id": r["record_id"], "to_record_id": fid, "relation_type": "has_footnote",
@@ -105,9 +121,10 @@ def convert(source: dict, *, chunks_sha256: str | None = None, base_commit: str 
             })
     return {
         "schema_version": SCHEMA_VERSION, "purpose": "footnote_relations_from_pr65",
-        "production_enabled": False, "base_commit": base_commit,
+        "production_enabled": False, "base_commit": base_commit, "producer_commit": producer_commit,
         "corpus_fingerprint": source["chunks_fingerprint"], "chunks_sha256": chunks_sha256,
         "documents": _documents(), "records": records, "edges": edges,
+        "review_candidates": review,
     }
 
 
@@ -195,6 +212,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="저장된 번들을 현재 청크로 다시 검사")
     ap.add_argument("--records", type=Path, default=RECORDS_PATH)
     ap.add_argument("--out", type=Path, default=OUT_PATH)
+    ap.add_argument("--base-commit", help="청크를 만든 main 커밋 (기본: 현재 HEAD)")
     args = ap.parse_args()
     chunks = _load_chunks(CHUNKS_PATH)
     fp = current_fingerprint(CHUNKS_PATH)
@@ -202,7 +220,8 @@ def main() -> int:
         bundle = json.loads(args.out.read_text(encoding="utf-8"))
     else:
         source = json.loads(args.records.read_text(encoding="utf-8"))
-        bundle = convert(source, chunks_sha256=_sha256(CHUNKS_PATH), base_commit=_head())
+        bundle = convert(source, chunks_sha256=_sha256(CHUNKS_PATH), base_commit=args.base_commit or _head(),
+                         producer_commit=_head())
     problems = validate(bundle, chunks, fingerprint=fp)
     if bundle.get("chunks_sha256") and bundle["chunks_sha256"] != _sha256(CHUNKS_PATH):
         problems.append("chunks_sha256 != current chunks file")

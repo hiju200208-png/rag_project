@@ -15,7 +15,7 @@ CHUNKS = [
 ]
 
 
-def source(row_verified=True):
+def source(row_verified=True, problem="next_page_not_continuation"):
     def fn(fid, n, text):
         return {"record_id": fid, "parent_chunk_id": f"{DOC}#p61#06", "document_id": DOC,
                 "content_type": "footnote", "applicable_models": list(MODELS),
@@ -31,7 +31,7 @@ def source(row_verified=True):
              "scope_id": f"{DOC}#p61#fn1", "linked_record_ids": [FN3, FN1], "verified": row_verified,
              "audit": {"pdf_cell": "다용도 용지함", "markers": [1, 3], "y": 595.7,
                        "chunk_line": "다용도 용지함 3: 최대 80매 1",
-                       "problems": [] if row_verified else ["cell_count_differs_between_pdf_and_chunk"]}},
+                       "problems": [] if row_verified else [problem]}},
         ],
         "skipped": [],
     }
@@ -67,9 +67,27 @@ def test_unverified_row_makes_edges_unverified_and_keeps_reason():
     b = convert(source(row_verified=False))
     cell = next(r for r in b["records"] if r["record_id"] == ROW)
     assert cell["audit"]["producer_verified"] is False
-    assert cell["audit"]["problems"] == ["cell_count_differs_between_pdf_and_chunk"]
+    assert cell["audit"]["problems"] == ["next_page_not_continuation"]
     assert b["edges"] and not any(e["producer_verified"] for e in b["edges"])
+    assert b["review_candidates"] == []
     assert validate(b, CHUNKS) == []
+
+
+@pytest.mark.parametrize("problem", ["cell_count_differs_between_pdf_and_chunk", "generic_cell_text"])
+def test_uncertain_row_attribution_goes_to_review_not_edges(problem):
+    # 칸 대응이 불확실하면 위첨자가 다른 행에 붙었을 수 있다 (레이저 622쪽 '인쇄 방법' ↔ ENERGY STAR 각주)
+    b = convert(source(row_verified=False, problem=problem))
+    assert b["edges"] == []
+    assert {(c["to_record_id"], c["footnote_label"], c["reason"]) for c in b["review_candidates"]} == {
+        (FN3, "3", "row_cell_attribution_uncertain"), (FN1, "1", "row_cell_attribution_uncertain")}
+    assert all(c["problems"] == [problem] for c in b["review_candidates"])
+    assert any(r["record_id"] == ROW for r in b["records"])  # 레코드 · audit 이유는 남긴다
+    assert validate(b, CHUNKS) == []
+
+
+def test_base_and_producer_commit_are_separate():
+    b = convert(source(), base_commit="6dc3a91", producer_commit="01d4154")
+    assert (b["base_commit"], b["producer_commit"]) == ("6dc3a91", "01d4154")
 
 
 def test_edge_models_are_intersection():
