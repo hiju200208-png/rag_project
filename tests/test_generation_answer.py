@@ -947,6 +947,8 @@ def test_partial_numeric_match_is_rejected(monkeypatch):
         ("15A", "15 A"),
         ("20kW", "20 kW"),
         ("35dB", "35 dB"),
+        ("400페이지", "400 페이지"),
+        ("400페이지", "400쪽"),
     ],
 )
 def test_number_with_attached_unit_matches_spaced_source(monkeypatch, answer_value, chunk_value):
@@ -964,7 +966,10 @@ def test_number_with_attached_unit_matches_spaced_source(monkeypatch, answer_val
     assert result.status == Status.ANSWERED
 
 
-@pytest.mark.parametrize(("wrong_value", "chunk_value"), [("920W", "470 W"), ("280W", "270 W"), ("20mm", "207.4 mm")])
+@pytest.mark.parametrize(
+    ("wrong_value", "chunk_value"),
+    [("920W", "470 W"), ("280W", "270 W"), ("20mm", "207.4 mm"), ("401페이지", "400페이지")],
+)
 def test_wrong_integer_with_attached_unit_is_rejected(monkeypatch, wrong_value, chunk_value):
     c = chunk("MAN-LASER-CVL2508#p622#01")
     c.text = f"본체 사양 값: {chunk_value}"
@@ -982,7 +987,8 @@ def test_wrong_integer_with_attached_unit_is_rejected(monkeypatch, wrong_value, 
 
 @pytest.mark.parametrize(
     ("answer_value", "chunk_value"),
-    [("920kg", "920 W"), ("20kW", "20 W"), ("15A", "15 V"), ("35dB", "35 W")],
+    [("920kg", "920 W"), ("20kW", "20 W"), ("15A", "15 V"), ("35dB", "35 W"),
+     ("400개", "400페이지")],
 )
 def test_same_number_with_different_unit_is_rejected(monkeypatch, answer_value, chunk_value):
     c = chunk("MAN-LASER-CVL2508#p622#01")
@@ -997,6 +1003,21 @@ def test_same_number_with_different_unit_is_rejected(monkeypatch, answer_value, 
     result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
 
     assert result.status == Status.GENERATION_ERROR
+
+
+def test_real_fax_memory_chunk_checks_attached_korean_page_unit():
+    c = chunk("MAN-LASER-CVL2508#p626#06")
+    c.applicable_models = ["MFC-L2805DW"]
+    c.text = "메모리 전송 (MFC-L2800DW, MFC-L2805DW, MFC-L2820DW): 최대 400페이지 1"
+
+    assert module._claims_are_grounded(
+        f"MFC-L2805DW의 메모리 전송은 최대 400페이지입니다. [{c.chunk_id}]",
+        ["MFC-L2805DW"], [c],
+    )
+    assert not module._claims_are_grounded(
+        f"MFC-L2805DW의 메모리 전송은 최대 401페이지입니다. [{c.chunk_id}]",
+        ["MFC-L2805DW"], [c],
+    )
 
 
 def test_korean_attributive_form_matches_source_label(monkeypatch):

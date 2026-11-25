@@ -21,7 +21,7 @@ INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
     r"°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
-    r"초|분|시간|쪽|매|대|개|%"
+    r"초|분|시간|페이지|쪽|매|대|개|%"
 )
 NUMBER_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(?P<number>\d+(?:[.,]\d+)*)(?![\d.])"
@@ -506,7 +506,8 @@ def _normalize_model_list_separators(text: str) -> str:
 
 
 def _normalize_unit(unit: str | None) -> str:
-    return re.sub(r"\s+", "", unit or "").lower()
+    normalized = re.sub(r"\s+", "", unit or "").lower()
+    return "페이지" if normalized == "쪽" else normalized
 
 
 ANSWER_CLAUSE_SEPARATORS = "/|;•\n\r,"
