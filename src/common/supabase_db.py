@@ -18,7 +18,7 @@ from src.common.errors import RetrievalError
 
 ENV = "SUPABASE_DB_URL"
 SCHEMA_ENV = "RAG_DB_SCHEMA"
-MIGRATION = Path(__file__).resolve().parents[2] / "supabase" / "migrations" / "20261125090000_rag_index.sql"
+MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "supabase" / "migrations"
 CONNECT_TIMEOUT_S = 8
 _lock = threading.Lock()
 _conn = None
@@ -43,8 +43,9 @@ def schema() -> str:
 
 
 def migration_sql() -> str:
-    """supabase/migrations의 SQL에서 __SCHEMA__를 실제 스키마 이름으로 바꾼 것."""
-    return MIGRATION.read_text(encoding="utf-8").replace("__SCHEMA__", schema())
+    """supabase/migrations의 SQL 전부(파일 이름 순)에서 __SCHEMA__를 실제 스키마 이름으로 바꾼 것."""
+    sql = "\n".join(p.read_text(encoding="utf-8") for p in sorted(MIGRATIONS_DIR.glob("*.sql")))
+    return sql.replace("__SCHEMA__", schema())
 
 
 def _connect():

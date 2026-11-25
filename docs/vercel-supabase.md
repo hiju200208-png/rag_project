@@ -9,9 +9,10 @@
 |---|---|---|
 | API | `uvicorn src.api:app` + ngrok | Vercel Function (`[tool.vercel] entrypoint = "src.api:app"`) |
 | 청크·BM25 토큰 | `chunks.jsonl`, `index/bm25.pkl` | Supabase `<스키마>.chunks` (시작할 때 한 번 읽어 메모리에) |
-| 벡터 검색 | Chroma (근사 HNSW) | pgvector `<스키마>.match_chunks` (정확 검색, 1,829행) |
+| 벡터 검색 | Chroma (근사 HNSW) | pgvector `<스키마>.match_chunks` (정확 검색) |
 | 색인 검증 | `index/manifest.json` | `<스키마>.index_meta` (fingerprint·청크 수·임베딩 모델·BM25 설정) |
 | 요청 기록 | `logs/agent.jsonl` | `<스키마>.request_logs` (질문 원문 없음, 필드 같음) |
+| Usage 보존(#62) | `logs/usage_audit.jsonl` | `<스키마>.usage_audit` (요청이 끝날 때 한 번에 insert, 질문 원문 없음) |
 | `/health` commit | `git rev-parse` | `VERCEL_GIT_COMMIT_SHA` |
 
 - 코드 분기는 `VECTOR_STORE["backend"]` 하나다. 서버에서만 환경 변수 `RAG_INDEX_BACKEND=supabase`. PC·VM은 기본값 `chroma` 그대로라 **지금 동작은 바뀌지 않는다.**
@@ -47,7 +48,7 @@ RAG_DB_SCHEMA=p3_yg920_rag
 python -m src.ops.upload_index --setup
 ```
 
-SQL Editor·DBeaver에서 직접 하려면 `supabase/migrations/20261125090000_rag_index.sql`의 `__SCHEMA__`를 스키마 이름으로 모두 바꾼 뒤 **스크립트 실행(Alt+X)**.
+SQL Editor·DBeaver에서 직접 하려면 `supabase/migrations/`의 SQL 파일을 이름 순서대로 하나씩, `__SCHEMA__`를 스키마 이름으로 모두 바꾼 뒤 **스크립트 실행(Alt+X)**. 이미 만든 스키마에 `usage_audit` 표를 더하려면 `--setup`을 한 번 더 돌리면 된다.
 
 ## 3. 색인 올리기 (PC, 색인을 새로 만들 때마다)
 
@@ -95,6 +96,7 @@ uv run python -m src.ops.check_endpoint https://<프로젝트>.vercel.app
 - 첫 요청(콜드 스타트)은 Supabase에서 청크를 읽고 Kiwi를 띄우느라 몇 초 더 걸린다 (로컬 측정: 시작 약 2초). 5분 이상 쉬었다가 한 번 불러 확인한다.
 - 지역: `icn1`(서울)과 `iad1`(미국 동부)을 한 번씩 재 본다. 질문 하나에 OpenAI 호출이 여러 번이라 OpenAI에 가까운 쪽이 빠를 수도 있다. 바꾸면 Supabase도 같은 지역이어야 한다.
 - 요청 기록: `python -m src.ops.request_log --supabase` (오늘 KST 기준 요약).
+- Usage 보존 대조: `python -m src.ops.usage_audit_check --supabase --since <KST 시각+09:00>` (usage_audit ↔ request_logs 엄격 대조).
 
 ## 6. 전환과 되돌리기 (팀 합의 후)
 

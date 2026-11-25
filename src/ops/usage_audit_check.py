@@ -124,8 +124,10 @@ def passed(result: dict) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--journal", required=True, type=Path)
-    parser.add_argument("--api-log", required=True, type=Path)
+    parser.add_argument("--journal", type=Path)
+    parser.add_argument("--api-log", type=Path)
+    parser.add_argument("--supabase", action="store_true",
+                        help="read <RAG_DB_SCHEMA>.usage_audit and request_logs instead of files (Vercel server)")
     parser.add_argument("--since", help="exclude rows strictly before this timezone-aware ISO time "
                         "(e.g. 2026-11-25T13:00+09:00). Use an isolated log file when possible.")
     args = parser.parse_args()
@@ -138,10 +140,20 @@ def main() -> int:
         if since is None or since.tzinfo is None:
             print("INVALID: --since needs a timezone-aware ISO time")
             return 2
+    files = args.journal is not None and args.api_log is not None
+    if (args.supabase and (args.journal or args.api_log)) or (not args.supabase and not files):
+        print("INVALID: give --journal and --api-log, or --supabase alone")
+        return 2
     try:
-        journal, jbad = read_rows(args.journal)
-        api, abad = read_rows(args.api_log)
-    except OSError as exc:
+        if args.supabase:
+            from src.ops import request_log
+
+            journal, jbad = request_log.load_usage_audit_supabase(), 0
+            api, abad = request_log.load_supabase(), 0
+        else:
+            journal, jbad = read_rows(args.journal)
+            api, abad = read_rows(args.api_log)
+    except Exception as exc:  # noqa: BLE001 - OSError (files) or RetrievalError (DB): never a pass
         print(f"UNAVAILABLE: {type(exc).__name__}")
         return 2
     result = verify(journal, api, since)

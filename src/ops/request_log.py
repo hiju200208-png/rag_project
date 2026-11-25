@@ -10,6 +10,7 @@ Day-1(11/23)에는 uvicorn 화면의 상태 코드만 있어서 500의 원인을
 기록에 실패해도 응답에는 영향을 주지 않는다 (예외를 삼킨다).
 기록 위치: 파일(기본, PC·VM) | Supabase <RAG_DB_SCHEMA>.request_logs (Vercel 서버. 색인 backend가 supabase이면 자동,
 AGENT_LOG_SINK=file|supabase로 직접 고를 수도 있다). 요약은 --supabase로 DB 기록을 읽는다.
+Usage 보존(#62) 이벤트도 같은 sink를 따른다: 파일이면 logs/usage_audit.jsonl, Supabase이면 <RAG_DB_SCHEMA>.usage_audit.
 
 사용:
   python -m src.ops.request_log                      # 오늘(KST) 요청 요약
@@ -81,6 +82,29 @@ def _write_supabase(record: dict) -> None:
 
     db.execute(f"insert into {db.schema()}.request_logs (request_id, commit, record) values (%s, %s, %s::jsonb)",
                (record.get("request_id"), record.get("commit"), json.dumps(record, ensure_ascii=False)))
+
+
+def usage_audit_store():
+    """usage_audit.capture(store=...)에 넘길 함수. 파일 sink(기본)이면 None = 지금처럼 JSONL."""
+    return write_usage_audit if sink() == "supabase" else None
+
+
+def write_usage_audit(rows: list[dict]) -> None:
+    """한 요청의 usage audit 이벤트 전부를 한 문장으로 넣는다 (왕복 1번). 실패는 호출한 쪽(Audit.flush)이 삼킨다."""
+    from src.common import supabase_db as db
+
+    db.execute(
+        f"insert into {db.schema()}.usage_audit (invocation_id, request_id, event, record) "
+        "select r->>'invocation_id', r->>'request_id', r->>'event', r "
+        "from jsonb_array_elements(%s::jsonb) with ordinality as t(r, n) order by n",
+        (json.dumps(rows, ensure_ascii=False),))
+
+
+def load_usage_audit_supabase() -> list[dict]:
+    """<스키마>.usage_audit → usage_audit.jsonl과 같은 dict 줄 목록 (넣은 순서)."""
+    from src.common import supabase_db as db
+
+    return [r[0] for r in db.fetch(f"select record from {db.schema()}.usage_audit order by id")]
 
 
 def write_record(record: dict, path: Path | None = None) -> None:
