@@ -19,6 +19,7 @@ from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
 
+from src.common import usage_audit
 from src.common.config import RETRIEVAL
 from src.retrieval.corpus import ChunkStore
 
@@ -114,7 +115,8 @@ def openai_llm(prompt: str, client=None) -> LlmReply:
     if cfg().get("max_output_tokens"):
         extra["max_completion_tokens"] = int(cfg()["max_output_tokens"])
     try:
-        resp = client.chat.completions.create(
+        resp = usage_audit.call(
+            "rerank", client.chat.completions.create,
             model=llm_model(), messages=[{"role": "user", "content": prompt}], **extra)
     except Exception as e:  # 타임아웃·연결·4xx/5xx
         name = type(e).__name__
