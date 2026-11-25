@@ -1,6 +1,6 @@
 # Day-3 B10 Context Packing (독립 정책, 운영 미연결)
 
-`src/retrieval/context_packing.py` — `pack_context(ranked_ids, baseline_ids, lookup, *, models, link, limit)`
+`src/retrieval/context_packing.py` — `pack_context(ranked_ids, baseline_ids, lookup, *, requirements, link, limit)`
 
 - 입력: 기존 검색 순위, 기존 Context 선택(`answer._select_context` 결과), 요청 모델, B08 `LinkResult`, 청크 수 예산
 - 출력 `PackResult`: state(packed/fallback), chunk_ids, protected_ids, unmet, reason, sources(청크별 문서·PDF 시작/끝 쪽), context_chars, baseline_chars
@@ -22,3 +22,12 @@
 ## 하지 않은 것
 - `answer.py` 연결(D07, 생성 담당). 운영 경로 변경 없음
 - 실제 G03 구조 데이터 검증 — 합성 fixture만 사용
+
+## 리뷰 반영 (#68 독립 검토)
+- **요구사항 계약:** `requirements=[PackRequirement(model, item, conditions)]`. 모든 요구(모델 × 항목)가 검증된 묶음으로 확인될 때만 Packing. 하나라도 미확인이면 기존 Context로 되돌림(fallback)
+  - 조건이 붙은 요구는 B08에 조건 계약이 아직 없어 항상 fallback → **복합·조건 질문은 활성화 대상 아님**
+  - 모델 또는 항목이 비어 있거나 요구 목록이 비면 fallback
+- **같은 부모 청크 공유:** 여러 레코드의 연결 청크를 합집합으로 보존. 레코드·seed 입력 순서와 무관하게 (순위, ID) 순
+- **중복 제거:** 내부 공백 삭제 없이 본문 동일성만 봄(줄바꿈 종류와 앞뒤 공백만 정규화)
+- **보호 청크 포함 검증:** 최종 결과에 protected_ids가 전부 없으면 fallback
+- **토큰 예산:** 이 모듈은 청크 수 예산만 다룸. 토큰·글자 예산은 **D07 연동 검증 과제**(context_chars·baseline_chars는 진단값)
