@@ -10,7 +10,6 @@ from src.retrieval.rerank import (
     rerank_lists,
 )
 
-
 LIMITS = [None, 20, 15, 10]
 
 
@@ -76,14 +75,13 @@ def test_score_budget_fallback_preserves_pool(limit, reason):
     with patch.dict(cfg(), {
         "candidates": 20,
         "score_candidates_limit": limit,
-    }):
-        with patch(
-            "src.retrieval.rerank.score_candidates",
-            side_effect=RerankFailed(reason, usage),
-        ):
-            output, result = rerank_lists(
-                "test query", ["DCP-T830DW"], [hits], None
-            )
+    }), patch(
+        "src.retrieval.rerank.score_candidates",
+        side_effect=RerankFailed(reason, usage),
+    ):
+        output, result = rerank_lists(
+            "test query", ["DCP-T830DW"], [hits], None
+        )
 
     assert output[0] == hits
     assert result.fallback == reason
@@ -96,11 +94,89 @@ def test_invalid_score_budget_rejected(limit):
     with patch.dict(cfg(), {
         "candidates": 20,
         "score_candidates_limit": limit,
-    }):
-        with pytest.raises(ValueError):
-            rerank_lists(
-                "test query",
-                ["DCP-T830DW"],
-                [make_hits()],
-                None,
-            )
+    }), pytest.raises(ValueError):
+        rerank_lists(
+            "test query",
+            ["DCP-T830DW"],
+            [make_hits()],
+            None,
+        )
+
+
+@pytest.mark.parametrize("limit", [True, False, 10.0, 10.5, "10"])
+def test_non_integer_score_budget_rejected(limit):
+    with (
+        patch.dict(cfg(), {"candidates": 20, "score_candidates_limit": limit}),
+        pytest.raises(ValueError, match="integer"),
+    ):
+        rerank_lists("query", ["DCP-T830DW"], [make_hits()], None)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("limit", [10, 15, 20])
+def test_explicit_budget_is_global(shared, limit):
+    from src.retrieval.hybrid import interleave
+
+    first = make_hits()
+    second = [(f"other-{i:02}", 1 / i) for i in range(1, 21)]
+    if shared:
+        second[:3] = first[:3]
+    lists = [first, second]
+    expected = [cid for cid, _ in interleave(lists, limit)]
+    with (
+        patch.dict(cfg(), {"candidates": 20, "score_candidates_limit": limit}),
+        patch("src.retrieval.rerank.score_candidates", side_effect=mock_score) as scorer,
+    ):
+        out, result = rerank_lists("query", ["A", "B"], lists, None)
+    assert scorer.call_args.args[2] == expected
+    assert len(expected) == len(set(expected)) == limit
+    assert result.usage.calls == 1
+    for original, ranked in zip(lists, out, strict=True):
+        assert len(ranked) == len(original)
+        assert {cid for cid, _ in ranked} == {cid for cid, _ in original}
+        assert [cid for cid, score in ranked if score == -1.0] == [
+            cid for cid, _ in original if cid not in expected
+        ]
+
+
+def test_none_budget_preserves_legacy_union_order():
+    first = make_hits()
+    second = first[:2] + [("other", 0.1)]
+    expected = [cid for cid, _ in first] + ["other"]
+    with (
+        patch.dict(cfg(), {"candidates": 20, "score_candidates_limit": None}),
+        patch("src.retrieval.rerank.score_candidates", side_effect=mock_score) as scorer,
+    ):
+        out, _ = rerank_lists("query", ["A", "B"], [first, second], None)
+    assert scorer.call_args.args[2] == expected
+    assert [len(hits) for hits in out] == [20, 3]
+
+
+def test_invalid_json_after_budgeted_call_preserves_usage():
+    from src.retrieval.rerank import LlmReply
+
+    hits = make_hits()
+    with (
+        patch.dict(cfg(), {"candidates": 20, "score_candidates_limit": 10}),
+        patch("src.retrieval.rerank.build_prompt", return_value="mock prompt") as build,
+    ):
+        out, result = rerank_lists(
+            "query", ["A"], [hits], None, lambda _: LlmReply("not json", 100, 20)
+        )
+    assert len(build.call_args.args[2]) == 10
+    assert out == [hits]
+    assert result.fallback == "parse_error"
+    assert result.usage.calls == 1
+    assert result.usage.total_tokens == 120
+
+
+def test_empty_budgeted_candidates_preserve_failure():
+    with (
+        patch.dict(cfg(), {"candidates": 20, "score_candidates_limit": 10}),
+        patch("src.retrieval.rerank.score_candidates") as scorer,
+    ):
+        out, result = rerank_lists("query", ["A"], [[]], None)
+    scorer.assert_not_called()
+    assert out == [[]]
+    assert result.fallback == "no_candidates"
+    assert result.usage.calls == 0

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from src.common.config import RETRIEVAL
 from src.retrieval.corpus import ChunkStore
+from src.retrieval.hybrid import interleave
 
 OFFICIAL_LLM = "gpt-6-luna"
 PROMPT_DIR = Path(__file__).parent / "prompts"
@@ -296,16 +297,21 @@ def rerank_lists(query: str, models: Sequence[str], lists: Sequence[Hits], store
     t0 = time.perf_counter()
     limit = int(cfg()["candidates"])
     configured_limit = cfg().get("score_candidates_limit")
-    score_limit = limit if configured_limit is None else int(configured_limit)
+    if configured_limit is not None and (
+        type(configured_limit) is not int or not 1 <= configured_limit <= limit
+    ):
+        raise ValueError("score_candidates_limit must be an integer between 1 and candidates")
 
-    if configured_limit is not None and not 1 <= score_limit <= limit:
-        raise ValueError("score_candidates_limit must be between 1 and candidates")
-
-    # Keep the retrieval pool independent of the LLM scoring budget.
+    # Keep each retrieval pool independent of the LLM scoring budget.
     lists = [list(h[:limit]) for h in lists]
     ids: list[str] = []
-    for h in lists:
-        ids += [cid for cid, _ in h[:score_limit] if cid not in ids]
+    if configured_limit is None:
+        # Preserve the historical list-major union when no limit is configured.
+        for h in lists:
+            ids += [cid for cid, _ in h if cid not in ids]
+    else:
+        # Explicit experimental limit is global, unique and model-interleaved.
+        ids = [cid for cid, _ in interleave(lists, configured_limit)]
     before = {}
     for h in lists:
         for r, (cid, s) in enumerate(h, 1):
