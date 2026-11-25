@@ -147,6 +147,25 @@ def test_llm_generation_error_still_http_500(monkeypatch):
     assert exc.value.status_code == 500
 
 
+def test_rerank_api_limit_error_is_http_500_and_logged(monkeypatch):
+    from src.common.errors import RetrievalError
+    from src.generation import answer as answer_module
+    from src.retrieval import base
+
+    error = "재정렬 LLM 호출 실패: api_error:RateLimitError (status=429 provider_request_id=req-test-123)"
+    monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: (_ for _ in ()).throw(RetrievalError(error)))
+    monkeypatch.setattr(answer_module, "_call_llm", lambda prompt: pytest.fail("생성 LLM을 호출하면 안 됩니다"))
+    logged = []
+    monkeypatch.setattr(api, "_log_request", lambda req, result, code, *rest: logged.append((result, code)))
+
+    with pytest.raises(HTTPException) as exc:
+        api.invoke(SimpleRequest("MFC-L2885DW의 사양은?"))
+
+    assert exc.value.status_code == 500
+    assert logged[0][1] == 500
+    assert logged[0][0].error == error
+
+
 def test_generation_incomplete_becomes_abstention_not_http_error(monkeypatch):
     """재생성까지 빈 답이면 장애가 아니라 보류: 200, abstained=true, 사용한 토큰은 그대로 보고."""
     from src.generation import answer as answer_module

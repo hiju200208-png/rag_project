@@ -3,7 +3,7 @@
 - 공식 평가 규칙: 질문 처리 중 생성형 LLM 호출은 gpt-6-luna만. 실제 SDK usage(토큰)를 돌려주어
   API 담당이 /agent/invoke의 usage에 합산할 수 있게 한다 (추정값 금지).
 - 호출 대상은 LLM 최대 1회. 기본 분기에서 비교·모델 미지정은 재정렬하지 않는다. 옵션을 끄면 비교 후보를 한 번에 채점한다.
-- 실패(타임아웃·API 오류·응답 해석 실패)하면 B 순서를 그대로 돌려주고 이유를 남긴다. 검색 실패나 근거 부족으로 바꾸지 않는다.
+- 재정렬 응답 해석 실패는 B 순서로 복귀한다. API 호출 장애는 검색 오류로 전달해 정상 답변으로 숨기지 않는다.
 - 프롬프트는 파일로 버전 관리: src/retrieval/prompts/<prompt_version>.txt
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from src.common.config import RETRIEVAL
+from src.common.errors import RetrievalError
 from src.retrieval.corpus import ChunkStore
 
 OFFICIAL_LLM = "gpt-6-luna"
@@ -118,7 +119,14 @@ def openai_llm(prompt: str, client=None) -> LlmReply:
             model=llm_model(), messages=[{"role": "user", "content": prompt}], **extra)
     except Exception as e:  # 타임아웃·연결·4xx/5xx
         name = type(e).__name__
-        raise RerankFailed("timeout" if "Timeout" in name else f"api_error:{name}") from e
+        # 운영진 장애 문의에 필요한 정보만 보존한다. 예외 원문에는 민감정보가 섞일 수 있어 기록하지 않는다.
+        status = getattr(e, "status_code", None)
+        request_id = getattr(e, "request_id", None)
+        detail = " ".join(part for part in (
+            f"status={status}" if isinstance(status, int) else "",
+            f"provider_request_id={request_id}" if request_id else "",
+        ) if part) or None
+        raise RerankFailed("timeout" if "Timeout" in name else f"api_error:{name}", detail=detail) from e
     usage = getattr(resp, "usage", None)
     if usage is None:
         raise RerankFailed("no_usage")  # 토큰을 추정하지 않는다
@@ -314,6 +322,11 @@ def rerank_lists(query: str, models: Sequence[str], lists: Sequence[Hits], store
         out = [order(h, scores) for h in lists]
         fallback, detail = None, None
     except RerankFailed as e:
+        # 인증·한도·연결·시간 초과 등 공급자 호출 실패를 B 결과의 정상 200 응답으로 숨기지 않는다.
+        # 응답 해석/점수 오류처럼 공급자 호출 자체는 성공한 경우에만 B 순서로 복귀한다.
+        if e.reason in {"no_api_key", "no_usage", "timeout"} or e.reason.startswith("api_error:"):
+            detail = f" ({e.detail})" if e.detail else ""
+            raise RetrievalError(f"재정렬 LLM 호출 실패: {e.reason}{detail}") from e
         out, usage, fallback, detail = lists, e.usage, e.reason, e.detail
     return out, RerankOutcome(hits=[x for h in out for x in h], before=before, usage=usage, fallback=fallback,
                               fallback_detail=detail, latency_ms=round((time.perf_counter() - t0) * 1000, 1))

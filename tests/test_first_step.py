@@ -123,14 +123,13 @@ def test_c_rerank_still_gets_step_one_when_llm_prefers_later_step(tmp_path):
 def test_c_rerank_fallback_and_comparison_keep_b_behavior(tmp_path, monkeypatch):
     from src.common import config
     from src.retrieval.base import search_with
-    from src.retrieval.rerank import RerankFailed
     from tests.test_rerank import FakeLlm
 
     env = _env(tmp_path, C_CHUNKS)
     q = "DCP-T830DW 용지 걸림"
     b = search_with(q, method="B_hybrid", k=20, models=None, **env)
-    c = search_with(q, method="C_rerank", k=20, models=None, llm_fn=FakeLlm(fail=RerankFailed("timeout")), **env)
-    assert c.rerank["fallback"] == "timeout" and _ids(c) == _ids(b)
+    c = search_with(q, method="C_rerank", k=20, models=None, llm_fn=FakeLlm(reply="점수 없음"), **env)
+    assert c.rerank["fallback"] == "parse_error" and _ids(c) == _ids(b)
     # 기본값: 비교 질문은 재정렬하지 않으며 B 순서·점수를 유지한다.
     cmp_q = "DCP-T830DW와 MFC-T930DW 용지 걸림 차이"
     b_cmp = search_with(cmp_q, method="B_hybrid", k=20, models=None, **env)

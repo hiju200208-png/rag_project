@@ -9,6 +9,7 @@ import pytest
 from openai import OpenAI
 
 from src.common import config
+from src.common.errors import RetrievalError
 from src.common.schemas import GoldEvidence
 from src.retrieval import rerank
 from src.retrieval.base import search_with
@@ -299,14 +300,15 @@ def test_single_model_question_still_reranked_by_default(env):  # noqa: F811
     assert llm.calls == 1 and ids(out)[0] == target and out.rerank.get("skipped") is None
 
 
-@pytest.mark.parametrize("reason", ["timeout", "api_error:APIConnectionError"])
-def test_llm_failure_falls_back_to_b(env, reason):  # noqa: F811
+@pytest.mark.parametrize("reason", [
+    "no_api_key", "no_usage", "timeout", "api_error:APIConnectionError",
+    "api_error:AuthenticationError", "api_error:RateLimitError",
+])
+def test_llm_call_failure_is_not_a_normal_b_answer(env, reason):  # noqa: F811
     q = "DCP-T830DW 용지 걸림"
-    out = C(env, q, FakeLlm(fail=RerankFailed(reason)))
-    assert ids(out) == ids(B(env, q))  # B 순서 그대로
-    assert out.rerank["fallback"] == reason
-    assert out.llm_usage.total_tokens == 0
-    assert all(c.before_rank == c.rank for c in out.result.candidates)
+    with pytest.raises(RetrievalError, match="재정렬 LLM 호출 실패") as exc:
+        C(env, q, FakeLlm(fail=RerankFailed(reason)))
+    assert reason in str(exc.value)
 
 
 def test_unreadable_reply_falls_back_but_counts_tokens(env):  # noqa: F811
@@ -397,6 +399,17 @@ def test_openai_llm_5xx_is_api_error():
     with pytest.raises(RerankFailed) as e:
         openai_llm("프롬프트", client=sdk_client(lambda r: httpx.Response(503, json={"error": {"message": "x"}})))
     assert e.value.reason.startswith("api_error:")
+
+
+def test_openai_llm_rate_limit_keeps_safe_error_metadata():
+    with pytest.raises(RerankFailed) as exc:
+        openai_llm("프롬프트", client=sdk_client(lambda r: httpx.Response(
+            429, headers={"x-request-id": "req-test-123"},
+            json={"error": {"message": "quota exceeded"}},
+        )))
+    assert exc.value.reason == "api_error:RateLimitError"
+    assert exc.value.detail == "status=429 provider_request_id=req-test-123"
+    assert "quota exceeded" not in exc.value.detail
 
 
 def test_openai_llm_without_usage_is_failure_not_zero():
@@ -503,9 +516,9 @@ def test_gold_rank_before_uses_b_result_not_reversed_c(env):  # noqa: F811
 
 
 def test_gold_rank_before_on_fallback_equals_gold_rank(env):  # noqa: F811
-    """재정렬 실패면 B 순서 그대로이므로 두 값이 같다."""
+    """응답 해석 실패로 B 순서에 복귀하면 두 값이 같다."""
     q = "DCP-T830DW 용지 걸림"
-    out = C(env, q, FakeLlm(fail=RerankFailed("timeout")))
+    out = C(env, q, FakeLlm(reply="점수 없음"))
     gold = page_of(env, ids(out)[2])
     r = make_record(run_id="r", query=q, method="C_rerank", result=out.result, store=env["store"], gold=[gold],
                     answerable=True, rerank=out.rerank)
@@ -632,9 +645,9 @@ def test_rerank_status_parse_failure(env, tmp_path):  # noqa: F811
 @pytest.mark.parametrize("reason", ["timeout", "api_error:InternalServerError"])
 def test_rerank_status_api_error(env, tmp_path, reason):  # noqa: F811
     s, row = _status_run(env, tmp_path, lambda q, m: C(env, q, FakeLlm(fail=RerankFailed(reason))))
-    assert row["rerank_status"] == "fallback" and row["rerank"]["fallback"] == reason
-    assert "latency_ms" in row["rerank"]
-    assert s["rerank_fallback_reasons"] == {reason: 1} and s["rerank_success"] == 0
+    assert row["status"] == "retrieval_error" and row["rerank_status"] == "not_attempted"
+    assert reason in row["error"]
+    assert s["errors"] == 1 and s["rerank_fallbacks"] == []
 
 
 def test_rerank_status_skipped_for_comparison(env, tmp_path):  # noqa: F811
