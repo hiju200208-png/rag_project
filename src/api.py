@@ -106,7 +106,8 @@ def invoke(req: InvokeRequest) -> InvokeResponse:
     started = time.perf_counter()
     with (
         usage_audit.capture(
-            getattr(req, "request_id", None), path=request_log.LOG_PATH.with_name("usage_audit.jsonl")
+            getattr(req, "request_id", None), path=request_log.LOG_PATH.with_name("usage_audit.jsonl"),
+            store=request_log.usage_audit_store(),
         ) as audit,
         telemetry.capture() as trace,
     ):

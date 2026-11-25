@@ -275,7 +275,8 @@ def test_real_postgres_migration_upload_and_verify(monkeypatch, chunks):
     monkeypatch.setenv(db.SCHEMA_ENV, schema)
     db.reset()
     with psycopg.connect(url, autocommit=True) as c:
-        c.execute(f"drop table if exists {schema}.chunks, {schema}.index_meta, {schema}.request_logs cascade")
+        c.execute(f"drop table if exists {schema}.chunks, {schema}.index_meta, {schema}.request_logs, "
+                  f"{schema}.usage_audit cascade")
         c.execute(f"drop function if exists {schema}.match_chunks")
     upload_index.setup()
     upload_index.setup()  # 두 번 실행해도 된다
@@ -307,10 +308,20 @@ def test_real_postgres_migration_upload_and_verify(monkeypatch, chunks):
 
         request_log.write_record({"request_id": "pg-1", "commit": "abc1234"})
         assert db.fetch(f"select record->>'commit' from {schema}.request_logs where request_id = 'pg-1'") == [("abc1234",)]
+        request_log.write_usage_audit([{"version": 1, "event": "request_started", "invocation_id": "i-pg",
+                                        "request_id": "pg-1"},
+                                       {"version": 1, "event": "request_finished", "invocation_id": "i-pg",
+                                        "request_id": "pg-1"}])
+        assert db.fetch(f"select event from {schema}.usage_audit where invocation_id = 'i-pg' order by id") == [
+            ("request_started",), ("request_finished",)]
+        assert [r["event"] for r in request_log.load_usage_audit_supabase()][-2:] == [
+            "request_started", "request_finished"]
         anon = os.environ.get("RAG_TEST_PG_ANON_URL")  # anon 역할로 접속 (없으면 생략)
         if anon:
             with psycopg.connect(anon, autocommit=True) as c, pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(f"select count(*) from {schema}.chunks")
+            with psycopg.connect(anon, autocommit=True) as c, pytest.raises(psycopg.errors.InsufficientPrivilege):
+                c.execute(f"select count(*) from {schema}.usage_audit")
     finally:
         runtime.reset()
         db.reset()

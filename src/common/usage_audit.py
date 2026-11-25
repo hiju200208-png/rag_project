@@ -70,6 +70,8 @@ def _usage_reason(stage: str, raw: dict | None) -> str | None:
 class Audit:
     path: Path
     request_id: str | None
+    store: Callable[[list[dict]], None] | None = None  # 있으면 파일 대신 모아 두었다가 끝에 한 번 넘긴다
+    pending: list[dict] = field(default_factory=list)
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     calls: list[dict] = field(default_factory=list)
     write_errors: int = 0
@@ -81,6 +83,9 @@ class Audit:
                "invocation_id": self.invocation_id, "request_id": self.request_id, **payload}
         try:
             line = json.dumps(row, ensure_ascii=False, allow_nan=False)
+            if self.store is not None:
+                self.pending.append(json.loads(line))
+                return
             with _LOCK:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with self.path.open("a", encoding="utf-8") as f:
@@ -88,6 +93,17 @@ class Audit:
         except (OSError, TypeError, ValueError) as exc:
             self.write_errors += 1
             print(f"[usage_audit] write failed: {type(exc).__name__}", file=sys.stderr)
+
+    def flush(self) -> None:
+        """store 모드: 모아 둔 이벤트를 한 번에 넘긴다. 실패해도 예외를 내지 않는다 (응답이 우선)."""
+        if self.store is None or not self.pending:
+            return
+        rows, self.pending = self.pending, []
+        try:
+            self.store(rows)
+        except Exception as exc:  # noqa: BLE001 - 기록 실패가 Runner 응답을 막으면 안 된다
+            self.write_errors += 1
+            print(f"[usage_audit] store failed: {type(exc).__name__}", file=sys.stderr)
 
     def reconcile(self, input_tokens: int, output_tokens: int) -> None:
         self.reported = (input_tokens, output_tokens)
@@ -119,8 +135,11 @@ class Audit:
 
 
 @contextmanager
-def capture(request_id: str | None, *, path: Path) -> Iterator[Audit]:
-    audit = Audit(path, request_id)
+def capture(request_id: str | None, *, path: Path,
+            store: Callable[[list[dict]], None] | None = None) -> Iterator[Audit]:
+    """store가 없으면 이벤트마다 path(JSONL)에 한 줄씩 (PC·VM 기본).
+    store가 있으면 파일을 쓰지 않고 요청이 끝날 때 이벤트 전부를 store(rows)로 한 번 넘긴다 (Vercel → Supabase)."""
+    audit = Audit(path, request_id, store)
     token = _ACTIVE.set(audit)
     phase_token = _PHASE.set(None)
     try:
@@ -129,6 +148,7 @@ def capture(request_id: str | None, *, path: Path) -> Iterator[Audit]:
     finally:
         try:
             audit.emit("request_finished", **audit.summary())
+            audit.flush()
         finally:
             _PHASE.reset(phase_token)
             _ACTIVE.reset(token)
