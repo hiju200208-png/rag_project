@@ -9,7 +9,7 @@
 |---|---|---|
 | API | `uvicorn src.api:app` + ngrok | Vercel Function (`[tool.vercel] entrypoint = "src.api:app"`) |
 | 청크·BM25 토큰 | `chunks.jsonl`, `index/bm25.pkl` | Supabase `<스키마>.chunks` (시작할 때 한 번 읽어 메모리에) |
-| 벡터 검색 | Chroma (근사 HNSW) | pgvector `<스키마>.match_chunks` (정확 검색, 1,829행) |
+| 벡터 검색 | Chroma (근사 HNSW) | pgvector `<스키마>.match_chunks` (정확 검색) |
 | 색인 검증 | `index/manifest.json` | `<스키마>.index_meta` (fingerprint·청크 수·임베딩 모델·BM25 설정) |
 | 요청 기록 | `logs/agent.jsonl` | `<스키마>.request_logs` (질문 원문 없음, 필드 같음) |
 | Usage 보존(#62) | `logs/usage_audit.jsonl` | `<스키마>.usage_audit` (요청이 끝날 때 한 번에 insert, 질문 원문 없음) |
