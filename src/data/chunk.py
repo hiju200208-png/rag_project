@@ -53,6 +53,14 @@ ONLY_MODELS = re.compile(r"^[\s/]*((DCP|MFC|HL)-[A-Z0-9]+[\s/]*)+$")
 INLINE_SCOPE = re.compile(r"^(?:(?:\d{1,2}|[a-z])\.\s*)?\(\s*((?:DCP|MFC|HL)-[A-Z0-9]+[^)]*)(\))?")
 FEATURE_SCOPE = re.compile(r"^이 기능은 (.+?)에서 사용할 수 있습니다")  # 모델 코드 목록 또는 "MFC 모델"
 SCOPE_ONLY = re.compile(r"^\(?[\s/]*((DCP|MFC|HL)-[A-Z0-9]+[\s/]*)+\)?$")  # 괄호 목록만 있는 줄 (그림 설명 등)
+# 각주 목록의 번호 줄 (왼쪽 여백의 작은 숫자 하나: 잉크젯 459쪽 "4" 6.4pt). 괄호 모델 범위는 그 각주에서 끝난다
+FOOTNOTE_NO_MAX_SIZE = 7.2
+FOOTNOTE_NO_MAX_X = 60
+
+
+def is_footnote_number(line: dict) -> bool:
+    return (line["kind"] == "body" and re.fullmatch(r"\d{1,2}", line["text"].strip()) is not None
+            and line.get("size", 99) <= FOOTNOTE_NO_MAX_SIZE and line.get("x0", 999) < FOOTNOTE_NO_MAX_X)
 
 
 def first_content_page(toc: list) -> int:
@@ -370,6 +378,12 @@ def build(doc_meta: dict) -> list[Chunk]:
                     flush()
                     buf.extend(carry)
                     state["feature"] = feature_scope(doc_id, feature.group(1))
+                if (kind == "small" and state["inline"] and not state["inline_open"]
+                        and buf and buf[-1]["kind"] in ("body", "bullet")):
+                    # 본문 괄호 범위는 그 문단까지. 아래 표의 행까지 그 범위로 묶지 않는다
+                    # (잉크젯 462쪽: "• (MFC-T930DW/…) 네트워크 인쇄…" 뒤 네트워크 보안 표 · 무선 보안 각주가 MFC 전용이 되던 것)
+                    flush()
+                    state.update(inline=None, inline_open=False)
                 if kind == "body" and ONLY_MODELS.match(text):  # 이동 링크가 다음 줄로 넘어간 모델 목록
                     continue  # (표 칸의 모델 목록은 값의 적용 범위라서 남긴다)
                 # --- 괄호 모델 범위 (본문만. 표 칸의 괄호는 표 처리에서 다룬다)
@@ -387,14 +401,17 @@ def build(doc_meta: dict) -> list[Chunk]:
                     buf.append({**l, "pdf_page": page["pdf_page"], "printed_page": page["printed_page"]})
                     continue
                 if scope:
-                    carry = []  # 바로 앞의 "[중요]"·글머리표는 새 범위의 일부
-                    while buf and buf[-1]["kind"] in ("heading", "bullet"):
+                    carry = []  # 바로 앞의 "[중요]"·글머리표 · 각주 번호는 새 범위의 일부
+                    while buf and (buf[-1]["kind"] in ("heading", "bullet") or is_footnote_number(buf[-1])):
                         carry.insert(0, buf.pop())
                     flush()
                     buf.extend(carry)
                     state.update(inline=scope.group(1), inline_open=scope.group(2) is None)
-                elif state["inline"] and (STEP.match(text) or SUBSTEP.match(text) or kind == "bullet"):
-                    flush()  # 다음 단계·글머리표부터는 원래 범위로 돌아간다
+                elif state["inline"] and (STEP.match(text) or SUBSTEP.match(text) or kind == "bullet"
+                                          or is_footnote_number(l)):
+                    # 다음 단계·글머리표·각주 번호부터는 원래 범위로 돌아간다
+                    # (잉크젯 459쪽: 각주 3의 모델군별 조건 뒤 공통 각주 4 · 5 · 6이 앞 모델 범위에 딸려 가던 것)
+                    flush()
                     state.update(inline=None, inline_open=False)
                 buf.append({**l, "pdf_page": page["pdf_page"], "printed_page": page["printed_page"]})
     flush()

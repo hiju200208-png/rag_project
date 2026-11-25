@@ -350,3 +350,20 @@ def test_table_value_cites_page_where_value_is(chunks, doc, needle, page, absent
     hits = [c for c in chunks if c["document_id"] == doc and c["chunk_type"] == "table_row" and needle in c["text"]]
     assert hits and all(c["pdf_page"] == page for c in hits), [(c["chunk_id"], c["pdf_page"]) for c in hits]
     assert not any(needle in c["text"] for c in on_page(chunks, doc, absent_page))
+
+
+# ---- 괄호 모델 범위는 그 문단 · 그 각주까지 (잉크젯 459 · 462쪽): 공통 각주 · 아래 표가 앞 모델 범위에 딸려 가지 않음
+ALL_INK = {"DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"}
+
+
+@pytest.mark.parametrize("doc,page,needle,models", [
+    (INK, 459, "IEC 62301 Edition 2.0", ALL_INK),                    # 공통 각주 4 (각주 3의 T730 이후 범위에 딸려 가던 것)
+    (INK, 459, "(DCP-T530DW/DCP-T535DW/DCP-T536DW) 단면 인쇄", {"DCP-T530DW"}),  # 각주 3의 모델군별 조각은 그대로
+    (INK, 462, "네트워크 보안(무선)", ALL_INK),                       # 글머리표 "(MFC-T930DW/…)" 범위가 표로 새던 것
+    (INK, 462, "네트워크 보안(유선)", {"DCP-T830DW", "DCP-T835DW", "MFC-T930DW"}),  # 원문 행 아래 범위 줄
+    (INK, 462, "Wi-Fi Direct는 WPA2-PSK(AES)만", ALL_INK),
+])
+def test_inline_model_scope_ends_at_footnote_and_table(chunks, doc, page, needle, models):
+    hits = [c for c in on_page(chunks, doc, page) if needle in c["text"]]
+    assert len(hits) == 1, [c["chunk_id"] for c in hits]
+    assert set(hits[0]["applicable_models"]) == models, hits[0]["applicable_models"]
