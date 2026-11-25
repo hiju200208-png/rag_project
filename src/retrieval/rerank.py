@@ -295,10 +295,17 @@ def rerank_lists(query: str, models: Sequence[str], lists: Sequence[Hits], store
     llm_fn = llm_fn or openai_llm
     t0 = time.perf_counter()
     limit = int(cfg()["candidates"])
+    configured_limit = cfg().get("score_candidates_limit")
+    score_limit = limit if configured_limit is None else int(configured_limit)
+
+    if configured_limit is not None and not 1 <= score_limit <= limit:
+        raise ValueError("score_candidates_limit must be between 1 and candidates")
+
+    # Keep the retrieval pool independent of the LLM scoring budget.
     lists = [list(h[:limit]) for h in lists]
     ids: list[str] = []
     for h in lists:
-        ids += [cid for cid, _ in h if cid not in ids]
+        ids += [cid for cid, _ in h[:score_limit] if cid not in ids]
     before = {}
     for h in lists:
         for r, (cid, s) in enumerate(h, 1):
