@@ -30,6 +30,67 @@ HEADER_ROW = re.compile(r"^레벨 1\b")  # 설정 테이블의 머리글 행
 # 그 아래 모델 목록 줄은 머리 칸의 적용 범위가 아니라 행마다 새 칸이다.
 # 예: 223쪽 동보 전송 그룹 — MFC-L2800DW/MFC-L2805DW 20 · 209 | MFC-L2820DW/MFC-L2885DW/… 20 · 199
 MODEL_HEADER = "적용 가능한 모델"
+# 방향 · 위치 머리글 "상단 (1)" … "오른쪽 (4)" (잉크젯 51 · 67쪽, 레이저 55쪽 인쇄·스캔 불가능 영역).
+# 값이 열 위치로만 머리글과 맞물려 있어 "봉투용지 › 12mm › 3mm › 12mm: 3mm"처럼 짝을 잃는다 → 열 이름과 값을 쌍으로 남긴다.
+DIRECTION = re.compile(r"^(상단|하단|왼쪽|오른쪽)\s*\(\d\)$")
+
+
+def _direction_rows(lines: list[dict]) -> list[dict]:
+    """방향 머리글 표 → 행마다 "머리 칸 › 상단 12mm · 왼쪽 3mm …".
+
+    한 열에 머리글이 두 줄이면 ("상단 (1)" 아래 "하단 (3)") 그 열 값은 두 방향 모두에 해당한다 → "상단·하단 3mm".
+    값 칸이 여러 줄이면 ("(ADF)" "1.0 mm" "(스캐너 유리)" "3.0 mm") 머리 칸 없는 줄은 앞 행의 같은 열에 잇는다.
+    """
+    heads = [l for l in lines if DIRECTION.match(l["text"].strip())]
+    bottom = max(l["y0"] for l in heads)
+    first_dir_x = min(l["x0"] for l in heads)
+    dir_cols: dict[float, list[str]] = {}
+    for l in sorted(heads, key=lambda l: (l["x0"], l["y0"])):
+        x = next((c for c in dir_cols if abs(c - l["x0"]) <= X_TOL), l["x0"])
+        dir_cols.setdefault(x, []).append(DIRECTION.match(l["text"].strip()).group(1))
+    labels = {x: "·".join(names) for x, names in dir_cols.items()}
+
+    def dir_col(x: float) -> float:
+        return min(labels, key=lambda c: abs(c - x))
+
+    body = [l for l in lines if l["y0"] > bottom + 2 and l["kind"] == "small"]
+    pieces: list[dict] = []
+    path: dict[float, str] = {}  # 머리 칸 열 x → 글
+    row: dict | None = None      # {"values": {열: [글]}, "meta"}
+
+    def emit() -> None:
+        if row and row["values"]:
+            head = " › ".join(path[c] for c in sorted(path))
+            vals = " · ".join(f"{labels[c]} {' '.join(row['values'][c])}" for c in sorted(row["values"]))
+            pieces.append({"text": f"{head} › {vals}" if head else vals, "scope": None, **row["meta"]})
+
+    for band in _bands(body):
+        head_cells = [l for l in band if l["x0"] < first_dir_x - X_TOL]
+        value_cells = [l for l in band if l["x0"] >= first_dir_x - X_TOL]
+        if head_cells:  # 새 행
+            emit()
+            for l in head_cells:
+                for k in [k for k in path if k >= l["x0"] - X_TOL]:
+                    del path[k]
+                path[l["x0"]] = l["text"].strip()
+            row = {"values": {}, "meta": {"pdf_page": band[0]["pdf_page"], "printed_page": band[0]["printed_page"]}}
+        elif row is None:
+            continue
+        for l in value_cells:
+            row["values"].setdefault(dir_col(l["x0"]), []).append(l["text"].strip())
+    emit()
+    return pieces
+
+
+def _bands(lines: list[dict]) -> list[list[dict]]:
+    """같은 쪽에서 y가 2 이내인 줄끼리 한 줄(띠)로, 왼쪽부터."""
+    out: list[list[dict]] = []
+    for l in sorted(lines, key=lambda l: (l["pdf_page"], l["y0"], l["x0"])):
+        if out and out[-1][0]["pdf_page"] == l["pdf_page"] and abs(l["y0"] - out[-1][0]["y0"]) < 2:
+            out[-1].append(l)
+        else:
+            out.append([l])
+    return [sorted(b, key=lambda l: l["x0"]) for b in out]
 # 머리 칸 항목 이름 뒤에 붙은 모델 목록: "자동 양면 송신(MFC-L2885DW/…)" (레이저 625쪽). 줄이 넘어가 ")"가 다음 줄에 올 수 있음
 HEAD_INLINE_LIST = re.compile(r"\s*\((?=\s*(?:DCP|MFC|HL)-)[^()]*\)?\s*$")
 ARROW_GLYPH = re.compile(r"(?<![A-Za-z])uu(?![A-Za-z])")  # PDF의 화살표(→) 글리프가 "uu"로 추출됨
@@ -89,6 +150,8 @@ def rows(lines: list[dict]) -> list[dict]:
     표가 다음 쪽으로 이어지면 쪽 맨 위에 되풀이된 항목 이름은 건너뛰고, 끊긴 모델 목록은 이어 붙인다
     (예: 잉크젯 459쪽 "수동 급지 슬롯 (DCP-T530DW/…" → 460쪽 "DCP-T730DW/DCP-T735DW)").
     """
+    if any(DIRECTION.match(l["text"].strip()) for l in lines):
+        return _direction_rows(lines)
     cols = _columns(lines)
     bullets = [l["x0"] for l in lines if l["kind"] == "bullet" and l["text"] == "•"]  # "-"는 '없음' 표시
     value_x = min(bullets) if bullets else cols[-1]
