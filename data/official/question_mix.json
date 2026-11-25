@@ -1,5 +1,5 @@
 {
-  "basis": "유형 이름은 공개 DEV10과 같음 + Day-2 이후 유형 추가. Day-1·Day-2 공식 30문항(Hidden)은 원문·정답 없이 유형 개수와 묻는 방식(문체)만 반영. Day-2부터 빠른 설정 가이드 2종 추가(BROTHER10-PUBLIC-v2)",
+  "basis": "유형 이름은 공개 DEV10과 같음 + Day-2 이후 유형 추가. Day-1·Day-2 공식 30문항(Hidden)은 원문·정답 없이 유형 개수와 묻는 방식(문체)만 반영. Day-2부터 빠른 설정 가이드 2종 추가(BROTHER10-PUBLIC-v2) · 요일별 출제 포인트·기본 구성은 data/notices/<날짜>.json의 question_focus",
   "types": {
     "spec": "기본 사양·기능: 한 모델의 사양·기능 값 하나 (부록 사양표 위주, 본문 기능 수치 포함)",
     "procedure": "초기 설치·연결: 포장 제거, 잉크·토너 준비, 초기 설정, 유선·무선 연결 (빠른 설정 가이드 위주)",
@@ -7,7 +7,8 @@
     "model_distinction": "모델 간 비교: 두 모델 각각의 값, 또는 어느 모델이 지원하는지",
     "compound": "복합 조건·다중 항목: 한 모델의 두 항목을 한 질문에",
     "condition": "각주·예외·적용 조건: 특정 모델에서만, 측정 조건, 각주, '~경우에만' 같은 예외",
-    "insufficient_info": "정보 부족·범위 밖: 설명서에 없는 정보, 지원 10종 밖 모델 → 답하지 않아야 정답"
+    "insufficient_info": "정보 부족·범위 밖: 설명서에 없는 정보, 지원 10종 밖 모델 → 답하지 않아야 정답",
+    "figure": "그림·도해 연결: 그림의 번호·위치 표시((1)·① 등)·캡션이 가리키는 부품·위치와 그 설명·값 (Day-3 STRUCTURE부터)"
   },
   "default_preset": "hidden100",
   "presets": {
@@ -77,6 +78,23 @@
         "holdout": 20
       },
       "style": "hidden"
+    },
+    "structure100": {
+      "label": "STRUCTURE 구성 (표 행·모델별 값·조건·그림 · 개발 60 / 검증 20 / 최종 독립 20)",
+      "counts": {
+        "spec": 25,
+        "model_distinction": 20,
+        "condition": 15,
+        "compound": 15,
+        "figure": 10,
+        "procedure": 10,
+        "insufficient_info": 5
+      },
+      "split": {
+        "dev": 60,
+        "val": 20,
+        "holdout": 20
+      }
     }
   },
   "split_labels": {

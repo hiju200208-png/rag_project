@@ -918,7 +918,9 @@ def gen_label(g: tuple[Path, dict]) -> str:
     name = meta.get("name") or path.stem.removeprefix("gen_")
     at = (meta.get("created_at") or "")[5:16].replace("-", "/").replace("T", " ")
     n = sum(meta.get("made", {}).values()) if meta.get("made") else ""
-    return " · ".join(str(x) for x in (name, f"{n}문항" if n else "", at) if x)
+    focus = meta.get("focus") or {}
+    day = f"{focus.get('label', '')} {focus.get('stage', '')} 기준".strip() if focus else ""
+    return " · ".join(str(x) for x in (name, f"{n}문항" if n else "", day if day != "기준" else "", at) if x)
 
 
 def sample_by_mix(qs: list[dict], mix: dict[str, int], n: int = 30, seed: str = "") -> list[dict]:

@@ -836,14 +836,25 @@ def _tab_home(p: W.DateProfile) -> None:
 
 
 # ------------------------------------------------------------------ 탭: 문항 생성
-def _tab_generate() -> None:
+def _tab_generate(p: W.DateProfile) -> None:
+    from src.ui.qgen import load_focus
+
     mix = W.load_mix()
+    focus = load_focus(p.date)
+    if focus:
+        st.html(f'<div class="ts-plan"><b>{Y.e(p.label)} {Y.e(focus.get("stage", ""))} 공지 기준으로 출제해요</b>'
+                + "".join(f"<div>• {Y.e(x)}</div>" for x in focus.get("instructions") or [])
+                + f'<div class="ts-hint" style="margin:4px 0 0">출처: data/notices/{Y.e(focus.get("notice", ""))} · '
+                f'맨 위 요일을 바꾸면 그날 공지 기준으로 바뀌어요.</div></div>')
+    else:
+        st.info(f"{p.label} 공지에 출제 포인트(question_focus)가 없어요. 공통 구성으로 만들어요.")
     st.caption("공식 PDF 4종(설명서 2 + 빠른 설정 가이드 2)의 **쪽 원문**으로 평가 문항을 만들어요. 유형은 공개 DEV10과 같은 이름, "
                "비율·문체는 Day-1·2 공식(Hidden) 30문항의 유형 개수와 묻는 방식만 반영해요 (원문·정답은 쓰지 않음, data/official/question_mix.json). "
                "정답 값은 그 쪽 원문에 글자 그대로 있는지 확인하고, 없으면 버려요. 생성 모델 gpt-6-luna.")
     if mix:
         types = mix.get("types", {})
-        names = {"hidden100": "Hidden 패턴", "target100": "100점 목표", "simple100": "간단", "day1like100": "Day-1 비율"}
+        names = {"structure100": "STRUCTURE", "hidden100": "Hidden 패턴", "target100": "100점 목표", "simple100": "간단",
+                 "day1like100": "Day-1 비율"}
         st.dataframe(pd.DataFrame([{
             "유형": t, "설명": types.get(t, ""), "Day-1 공식(추정)": mix.get("day1_observed", {}).get(t, 0),
             "Day-2 공식": mix.get("day2_observed", {}).get(t, 0),
@@ -851,22 +862,25 @@ def _tab_generate() -> None:
             **{names.get(k, k): v["counts"].get(t, 0) for k, v in (mix.get("presets") or {}).items()},
         } for t in types]), hide_index=True, use_container_width=True)
     presets = mix.get("presets") or {}
-    pname = _select(st, "문항 구성", list(presets), index=list(presets).index(mix.get("default_preset"))
-                         if mix.get("default_preset") in presets else 0,
-                         format_func=lambda k: presets[k].get("label", k)) if presets else None
+    default = focus.get("preset") if focus.get("preset") in presets else mix.get("default_preset")
+    pname = _select(st, "문항 구성", list(presets), index=list(presets).index(default) if default in presets else 0,
+                         key=f"gen_preset_{p.date}",
+                         format_func=lambda k: presets[k].get("label", k)
+                         + (f" ← {p.label} 공지 기본" if k == focus.get("preset") else "")) if presets else None
     if pname:
         conf = presets[pname]
         st.caption("유형별 개수: " + " · ".join(f"{t} {k}" for t, k in conf["counts"].items())
                    + " · 구분: " + " / ".join(f"{(mix.get('split_labels') or {}).get(k, k)} {v}"
                                               for k, v in (conf.get("split") or {}).items()))
     c0, c1, c2 = st.columns([2, 1, 2])
-    set_name = c0.text_input("세트 이름", placeholder="예: day2-qsg-1차 (비우면 만든 시각)", max_chars=40,
+    set_name = c0.text_input("세트 이름", placeholder=f"예: {p.label.lower()}-structure-30 (비우면 만든 시각)", max_chars=40,
                              help="목록에 보이는 이름이에요. 한글·영문·숫자·-·_ 를 쓸 수 있어요.")
     n = c1.number_input("만들 문항 수", min_value=10, max_value=200, value=100, step=10)
     c2.html('<div class="ts-hint" style="margin-top:28px">100문항에 약 2~3분 · 토큰 약 15~20만 (6개씩 병렬). '
             "만든 세트는 이 PC의 results/scratch/sets/에만 저장돼요 (PDF 파생 데이터라 git에 올리지 않음).</div>")
     if st.button(f"새로 {n}문항 만들기", type="primary"):
-        _, code = _stream([sys.executable, "-m", "src.ui.qgen", "--n", str(int(n)), *(["--preset", pname] if pname else []),
+        _, code = _stream([sys.executable, "-m", "src.ui.qgen", "--n", str(int(n)), "--date", p.date,
+                           *(["--preset", pname] if pname else []),
                            *(["--name", set_name.strip()] if set_name.strip() else [])], "문항 만드는 중…")
         if code == 0:
             st.rerun()
@@ -1027,7 +1041,7 @@ def render() -> None:
     with t7:
         _tab_rehearsal(p, endpoint)
     with t8:
-        _tab_generate()
+        _tab_generate(p)
     with t6:
         _tab_official(p)
     with t3:

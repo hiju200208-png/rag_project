@@ -161,3 +161,39 @@ def test_hidden_pattern_seeds_menu_pairs_differ_and_style_in_prompt():
     assert menu and all("MFC-L2885DW" in s.models and len(set(s.models)) == 2 for s in menu)
     assert "MFC-L2805DW" not in menu[0].models or "HL-L2464DW" not in menu[0].models
     assert "일상어" not in G.STYLE and "풀어 쓴다" in G.STYLE
+
+
+def test_daily_notice_focus_drives_preset_seeds_and_prompt():
+    """요일마다 그날 공지(question_focus)에 맞게 출제: Day-3 STRUCTURE → 구성·후보·프롬프트가 바뀐다."""
+    f3 = G.load_focus("2026-11-25")
+    assert f3["stage"] == "STRUCTURE" and f3["preset"] == "structure100" and f3["table_rows"] and f3["similar_models"]
+    assert G.load_focus("2026-11-24")["preset"] == "hidden100"
+    assert G.load_focus("2026-11-26")["stage"] == "STRUCTURE"  # 공지 전 날짜는 직전 공지를 따른다
+    assert G.load_focus(None) == {}
+    mix = G.load_mix()
+    assert "figure" in G.preset(mix, "structure100")["counts"]
+    chunks = [
+        {"chunk_id": "D#p5#01", "document_id": "MAN-INKJET-CVT830", "pdf_page": 5, "section": "용지 넣기",
+         "text": "용지 가이드(1)를 용지 크기에 맞게 조정합니다. 출력 용지함 지지대(2)를 당겨 펼칩니다.",
+         "applicable_models": ["DCP-T830DW"], "chunk_type": "procedure"},
+        {"chunk_id": "D#p9#01", "document_id": "MAN-INKJET-CVT830", "pdf_page": 9, "section": "부록 > 사양 › 일반",
+         "text": "무게 (DCP-T830DW, DCP-T835DW): 9.6 kg", "applicable_models": ["DCP-T830DW", "DCP-T835DW"],
+         "chunk_type": "table_row"},
+    ]
+    G.FOCUS.clear()
+    G.FOCUS.update(f3)
+    try:
+        seeds = G.build_seeds(chunks, mix, {"figure": 1, "spec": 4, "model_distinction": 1}, random.Random("f"))
+        assert any(s.qtype == "figure" for s in seeds)
+        assert any(s.qtype == "spec" and s.hint.startswith("같은 표 행") for s in seeds)
+        md = [s for s in seeds if s.qtype == "model_distinction"]
+        assert md and sorted(md[0].models) == ["DCP-T830DW", "DCP-T835DW"]  # 같은 계열 유사 모델
+        real_page_text = G.page_text
+        G.page_text = lambda doc, page: chunks[0]["text"]  # PDF 없이 프롬프트만 확인
+        try:
+            prompt = G.build_prompt(next(s for s in seeds if s.qtype == "figure"))
+        finally:
+            G.page_text = real_page_text
+        assert "Day-3 STRUCTURE" in prompt and "공지 출제 포인트" in prompt and "그림·도해의 번호" in prompt
+    finally:
+        G.FOCUS.clear()
