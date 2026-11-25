@@ -338,3 +338,15 @@ def test_table_rows_keep_title_above_table(chunks, doc, page, needle):
     rows = [line for c in on_page(chunks, doc, page) if c["chunk_type"] == "table_row"
             for line in c["text"].splitlines() if needle in line]
     assert rows and all(line.startswith("지원되는 문서 크기 › ") for line in rows)
+
+
+# ---- 표 행이 다음 쪽으로 넘어가면 넘어간 값은 그 쪽을 근거 쪽으로 (11/25 G03 사례 6 · 8: 근거 점수 = document_id + pdf_page)
+@pytest.mark.parametrize("doc,needle,page,absent_page", [
+    (INK, "(MFC-T930DW, MFC-T935DW): 전원 Off 4 5: 약 0.10W", 457, 456),  # MFC-T930DW 소비 전력: 복사 · 대기 · 절전은 456, 전원 Off는 457 맨 위
+    (INK, "용지: 80gsm", 459, 458),                      # ADF 최대 20매(458) / 80gsm(459)
+    (LASER, "25 °C에서 약 490 W", 623, 622),            # 평균 복사 소비 전력: 모델 목록은 622 맨 아래, 값은 623 맨 위
+])
+def test_table_value_cites_page_where_value_is(chunks, doc, needle, page, absent_page):
+    hits = [c for c in chunks if c["document_id"] == doc and c["chunk_type"] == "table_row" and needle in c["text"]]
+    assert hits and all(c["pdf_page"] == page for c in hits), [(c["chunk_id"], c["pdf_page"]) for c in hits]
+    assert not any(needle in c["text"] for c in on_page(chunks, doc, absent_page))

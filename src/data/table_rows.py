@@ -96,36 +96,52 @@ def rows(lines: list[dict]) -> list[dict]:
     pieces: list[dict] = []
     cells: dict[float, dict] = {}  # 열 x → {"texts", "scope", "y"}
     values: list[str] = []
+    value_metas: list[dict] = []   # values와 같은 순서: 그 값 줄이 있는 쪽
     items: list[list[str]] = []
+    item_metas: list[list[dict]] = []  # items와 같은 모양: 항목 줄마다 쪽
     item_x: float | None = None
     row_meta: dict | None = None  # 행의 첫 값이 있는 쪽 (근거 쪽수)
     last_meta = {"pdf_page": lines[0]["pdf_page"], "printed_page": lines[0]["printed_page"]}
     page = lines[0]["pdf_page"]
     open_scope: dict | None = None  # ")"로 아직 닫히지 않은 머리 칸 모델 목록
 
+    def by_page(texts: list[str], metas: list[dict], fallback: dict) -> list[tuple[list[str], dict]]:
+        """값 줄을 쪽별로 나눈다. 행이 다음 쪽으로 넘어가면 넘어간 값은 그 쪽을 근거 쪽으로 쓴다
+        (예: 잉크젯 456쪽 MFC-T930DW 소비 전력의 "전원 Off 약 0.10W"는 457쪽 맨 위)."""
+        groups: list[tuple[list[str], dict]] = []
+        for t, m in zip(texts, metas, strict=True):
+            m = m or fallback
+            if groups and groups[-1][1]["pdf_page"] == m["pdf_page"]:
+                groups[-1][0].append(t)
+            else:
+                groups.append(([t], m))
+        return groups
+
     def emit_row() -> None:
-        nonlocal values, items, item_x, row_meta
+        nonlocal values, value_metas, items, item_metas, item_x, row_meta
         meta = row_meta or last_meta
         head = " › ".join(_join(cells[c]["texts"]) for c in sorted(cells) if cells[c]["texts"])
         # 칸의 모델 목록은 다음 줄로 이어질 수 있어서, 칸을 기억해 두고 표를 다 읽은 뒤 범위를 정한다
         row_cells = [cells[c] for c in sorted(cells)]
         if values and not HEADER_ROW.match(head):
-            text = f"{head}: {_join(values)}" if head else _join(values)
-            pieces.append({"text": text, "scope": None, "_cells": row_cells, **meta})
-        for it in items:
+            for part, pmeta in by_page(values, value_metas, meta):
+                text = f"{head}: {_join(part)}" if head else _join(part)
+                pieces.append({"text": text, "scope": None, "_cells": row_cells, **pmeta})
+        for it, metas in zip(items, item_metas, strict=True):
             lead = []
             for t in it:  # 항목 앞쪽의 모델 목록 줄들
                 if not MODEL_LIST.match(t):
                     break
                 lead.append(t)
-            body = _join(it[len(lead):]).strip()
-            if not body:
-                continue
             item_codes = _codes(lead)
             note = f" ({', '.join(item_codes)})" if item_codes else ""
-            pieces.append({"text": f"{head}{note}: {body}", "scope": "/".join(item_codes) or None,
-                           "_cells": None if item_codes else row_cells, **meta})
-        values, items, item_x, row_meta = [], [], None, None
+            for part, pmeta in by_page(it[len(lead):], metas[len(lead):], meta):
+                body = _join(part).strip()
+                if not body:
+                    continue
+                pieces.append({"text": f"{head}{note}: {body}", "scope": "/".join(item_codes) or None,
+                               "_cells": None if item_codes else row_cells, **pmeta})
+        values, value_metas, items, item_metas, item_x, row_meta = [], [], [], [], None, None
 
     for l in _reading_order(lines):
         x, y, text = l["x0"], l["y0"], l["text"]
@@ -174,18 +190,22 @@ def rows(lines: list[dict]) -> list[dict]:
             row_meta = row_meta or last_meta
             if text == "•":
                 items.append([])
+                item_metas.append([])
                 item_x = x
         elif (MODEL_LIST.match(text) and text.startswith("(")
               and (not items or any(not MODEL_LIST.match(t) for t in items[-1]))):
             # 글머리표 없이 "(모델 목록) 값"이 이어지는 칸: 앞 항목에 값이 이미 있으면 새 항목
             row_meta = row_meta or last_meta
             items.append([text])
+            item_metas.append([last_meta])
             item_x = min(item_x, x - 5) if item_x is not None else x - 5
         elif items and item_x is not None and x > item_x + 4:
             items[-1].append(text)
+            item_metas[-1].append(last_meta)
         else:
             row_meta = row_meta or last_meta
             values.append(text)
+            value_metas.append(last_meta)
     emit_row()
     for p in pieces:
         cells_of_row = p.pop("_cells")
