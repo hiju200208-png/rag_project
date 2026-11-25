@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src.common import usage_audit
 from src.common.config import EMBEDDING, INDEX_DIR
 from src.common.errors import RetrievalError
 from src.retrieval import telemetry
@@ -63,7 +64,10 @@ def _client(purpose: str):
 
 def embed_with(client, texts: list[str]) -> list[list[float]]:
     try:
-        resp = telemetry.observe("embedding_sdk", client.embeddings.create, model=model_name(), input=texts)
+        resp = usage_audit.call(
+            "embedding", telemetry.observe, "embedding_sdk", client.embeddings.create,
+            model=model_name(), input=texts,
+        )
         telemetry.embedding_usage(resp)
     except RetrievalError:
         raise

@@ -137,6 +137,33 @@ def _figure_labels(groups: list[list[dict]], i: int) -> bool:
     return one_row and not models_in(" ".join(l["text"] for l in g))
 
 
+REGION_CAPTION = re.compile(r"^\S.{0,18}의 경우$")
+
+
+def _caption_parts(seg: list[dict]) -> list[tuple[str | None, list[dict]]]:
+    """표 안의 국가 · 지역 제목 줄로 표를 나눈다: [(제목 또는 None, 줄들)].
+
+    제목 줄 = 맨 왼쪽 열에 혼자 있는 짧은 "~의 경우" 줄이고, 바로 아래(25pt 이내)에 여러 열짜리 줄(머리 행)이 온다.
+    예: 레이저 630쪽 비품 표 "호주 및 뉴질랜드의 경우" / "기타 국가의 경우" — 빠지면 지역 전용 값이 일반 값처럼 보인다.
+    """
+    left = min((l["x0"] for l in seg), default=0)
+
+    def is_caption(l: dict) -> bool:
+        if l["kind"] != "small" or not REGION_CAPTION.match(l["text"].strip()) or l["x0"] > left + 5:
+            return False
+        same_row = [o for o in seg if o is not l and o["pdf_page"] == l["pdf_page"] and abs(o["y0"] - l["y0"]) < 3]
+        below = [o for o in seg if o["pdf_page"] == l["pdf_page"] and 0 < o["y0"] - l["y0"] < 25]
+        return not same_row and len({round(o["x0"]) for o in below}) >= 2
+
+    parts: list[tuple[str | None, list[dict]]] = [(None, [])]
+    for l in seg:
+        if is_caption(l):
+            parts.append((l["text"].strip(), []))
+        else:
+            parts[-1][1].append(l)
+    return [p for p in parts if p[1]]
+
+
 def segments(lines: list[dict]) -> list[tuple[bool, list[dict]]]:
     """줄 목록을 [(표인가, 줄들)]로 나눈다. 표 칸(small)·글머리표가 이어지고 열이 2개 이상이면 표."""
     lines = [l for l in lines if not re.fullmatch(r"\*+", l["text"])]  # 그림 속 *, ** 표시
@@ -222,24 +249,31 @@ def build(doc_meta: dict) -> list[Chunk]:
                     chunk_type = "procedure" if any(STEP.match(l["text"]) for l in part) else "text"
                     add(join_lines(part), models, part[0], part[-1], chunk_type)
                 continue
-            # 표: 모델 목록이 없는 행은 묶어서 하나로, 모델별 값은 행마다 따로
-            common: list[dict] = []
-            for piece in table_rows.rows(seg) + [None]:
-                if (piece is not None and piece["scope"] is None and sum(len(p["text"]) for p in common) < MAX_CHARS
-                        and (not common or common[0]["pdf_page"] == piece["pdf_page"])):
-                    common.append(piece)
+            # 표: 모델 목록이 없는 행은 묶어서 하나로, 모델별 값은 행마다 따로.
+            # 국가 · 지역 제목 줄("호주 및 뉴질랜드의 경우")이 있으면 그 아래 행마다 앞에 붙이고 청크도 나눈다
+            for caption, part in _caption_parts(seg):
+                if not part or not table_rows.is_table(part):
                     continue
-                if common:
-                    add("\n".join(p["text"] for p in common), models, common[0], common[-1], "table_row")
-                    common = []
-                if piece is None:
-                    break
-                if piece["scope"] is None:
-                    common.append(piece)
-                    continue
-                scoped = [m for m in models if m in set(models_in(piece["scope"]))]
-                if scoped:  # 범위 밖 모델 전용 값은 버린다
-                    add(piece["text"], scoped, piece, piece, "table_row")
+                common: list[dict] = []
+                for piece in table_rows.rows(part) + [None]:
+                    if piece is not None and caption:
+                        piece = {**piece, "text": f"{caption} › {piece['text']}"}
+                    if (piece is not None and piece["scope"] is None
+                            and sum(len(p["text"]) for p in common) < MAX_CHARS
+                            and (not common or common[0]["pdf_page"] == piece["pdf_page"])):
+                        common.append(piece)
+                        continue
+                    if common:
+                        add("\n".join(p["text"] for p in common), models, common[0], common[-1], "table_row")
+                        common = []
+                    if piece is None:
+                        break
+                    if piece["scope"] is None:
+                        common.append(piece)
+                        continue
+                    scoped = [m for m in models if m in set(models_in(piece["scope"]))]
+                    if scoped:  # 범위 밖 모델 전용 값은 버린다
+                        add(piece["text"], scoped, piece, piece, "table_row")
         buf = []
 
     with open(doc_dir / "pages.jsonl", encoding="utf-8") as f:

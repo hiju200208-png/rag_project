@@ -19,8 +19,10 @@ from functools import lru_cache
 from itertools import pairwise
 from pathlib import Path
 
+from src.common import usage_audit
 from src.common.config import RETRIEVAL
 from src.retrieval.corpus import ChunkStore
+from src.retrieval.hybrid import interleave
 
 OFFICIAL_LLM = "gpt-6-luna"
 PROMPT_DIR = Path(__file__).parent / "prompts"
@@ -114,7 +116,8 @@ def openai_llm(prompt: str, client=None) -> LlmReply:
     if cfg().get("max_output_tokens"):
         extra["max_completion_tokens"] = int(cfg()["max_output_tokens"])
     try:
-        resp = client.chat.completions.create(
+        resp = usage_audit.call(
+            "rerank", client.chat.completions.create,
             model=llm_model(), messages=[{"role": "user", "content": prompt}], **extra)
     except Exception as e:  # 타임아웃·연결·4xx/5xx
         name = type(e).__name__
@@ -295,10 +298,22 @@ def rerank_lists(query: str, models: Sequence[str], lists: Sequence[Hits], store
     llm_fn = llm_fn or openai_llm
     t0 = time.perf_counter()
     limit = int(cfg()["candidates"])
+    configured_limit = cfg().get("score_candidates_limit")
+    if configured_limit is not None and (
+        type(configured_limit) is not int or not 1 <= configured_limit <= limit
+    ):
+        raise ValueError("score_candidates_limit must be an integer between 1 and candidates")
+
+    # Keep each retrieval pool independent of the LLM scoring budget.
     lists = [list(h[:limit]) for h in lists]
     ids: list[str] = []
-    for h in lists:
-        ids += [cid for cid, _ in h if cid not in ids]
+    if configured_limit is None:
+        # Preserve the historical list-major union when no limit is configured.
+        for h in lists:
+            ids += [cid for cid, _ in h if cid not in ids]
+    else:
+        # Explicit experimental limit is global, unique and model-interleaved.
+        ids = [cid for cid, _ in interleave(lists, configured_limit)]
     before = {}
     for h in lists:
         for r, (cid, s) in enumerate(h, 1):

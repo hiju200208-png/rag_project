@@ -41,7 +41,8 @@ def question_fingerprint(question: str) -> str:
 
 
 def build_record(*, question: str, request_id: str | None, commit: str, http_status: int, result,
-                 grounding_failure: bool, latency_ms: float, retrieval_trace: dict | None = None) -> dict:
+                 grounding_failure: bool, latency_ms: float, retrieval_trace: dict | None = None,
+                 usage_audit_id: str | None = None) -> dict:
     m = result.metrics
     return {
         "ts": dt.datetime.now(KST).isoformat(timespec="seconds"),
@@ -62,6 +63,7 @@ def build_record(*, question: str, request_id: str | None, commit: str, http_sta
         "evidence": [[c.document_id, c.pdf_page] for c in result.citations[:5]],
         "retrieved_chunk_ids": list(result.retrieved_chunk_ids[:20]),
         **({"retrieval_trace": retrieval_trace} if retrieval_trace is not None else {}),
+        **({"usage_audit_id": usage_audit_id} if usage_audit_id is not None else {}),
     }
 
 

@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
+from src.common import usage_audit
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -144,7 +145,8 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
     if GENERATION.get("max_completion_tokens"):
         kwargs["max_completion_tokens"] = int(GENERATION["max_completion_tokens"])
     try:
-        response = client.chat.completions.create(
+        response = usage_audit.call(
+            "generation", client.chat.completions.create,
             model=GENERATION["model"],
             messages=[{"role": "user", "content": prompt}],
             **kwargs,
@@ -797,7 +799,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             context=_context(chunks),
         )
         try:
-            reply = _call_llm(prompt)
+            with usage_audit.phase("initial"):
+                reply = _call_llm(prompt)
         except IncompleteGenerationError as exc:
             empty_input_tokens += exc.input_tokens
             empty_output_tokens += exc.output_tokens
@@ -805,7 +808,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 return incomplete_result(exc, "빈 답변 후 재생성을 시작할 시간이 부족합니다")
             retry_count = 1
             try:
-                reply = _call_llm(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}")
+                with usage_audit.phase("empty_retry"):
+                    reply = _call_llm(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}")
             except IncompleteGenerationError as retry_exc:
                 empty_input_tokens += retry_exc.input_tokens
                 empty_output_tokens += retry_exc.output_tokens
@@ -911,7 +915,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             + GROUNDING_RETRY_INSTRUCTION.format(invalid_answer=reply.text)
         )
         try:
-            corrected = _call_llm(correction_prompt)
+            with usage_audit.phase("grounding_retry"):
+                corrected = _call_llm(correction_prompt)
         except IncompleteGenerationError as exc:
             # 교정 답이 비면 첫 답에서 근거를 통과한 줄로 부분 답변, 없으면 근거 검증 실패(→ API 보류)
             input_tokens += exc.input_tokens
