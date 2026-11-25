@@ -60,13 +60,39 @@ class PageData:
 
 
 # ------------------------------------------------------------------ PDF 읽기 (I/O)
+# 단위 지수 위첨자 ("80 g/m" + 위첨자 "2" = g/m²): 각주 번호가 아니다 (레이저 624 · 625쪽 #65 재검증).
+# 숫자 2 · 3 전체를 빼면 진짜 각주 2 · 3도 잃으므로, 위치와 문맥으로만 구분한다:
+# 앞에 공백 없는 한 글자 2/3 + 앞 조각에 붙어 있음(간격 < 1pt) + 앞 조각이 길이 · 넓이 단위로 끝남.
+# 진짜 각주 표시는 앞에 공백이 붙어 나온다 (" 2", " 1": 625쪽 "용지 출력 2", "문서 크기 1").
+UNIT_BEFORE_EXPONENT = re.compile(r"(?:^|[\d\s/(])(?:[ckm]?m|g/m|in|ft)$")
+EXPONENT_GAP = 1.0
+
+
+def _is_unit_exponent(prev: dict | None, span: dict) -> bool:
+    text = span["text"]
+    return (prev is not None and bool(span["flags"] & 1) and text.strip() in {"2", "3"} and not text[0].isspace()
+            and span["bbox"][0] - prev["bbox"][2] < EXPONENT_GAP
+            and bool(UNIT_BEFORE_EXPONENT.search(prev["text"])))
+
+
+def _unit_exponents(spans: list[dict]) -> list[dict]:
+    """단위 지수 위첨자는 위첨자 표시만 떼고 본문 글자로 둔다. 청커도 위첨자 조각을 그대로 이어 붙여
+    청크 본문이 "g/m2"라서, 글자를 바꾸지 않아야 칸 대응 · 각주 본문 대조가 맞는다."""
+    out = []
+    for i, s in enumerate(spans):
+        if _is_unit_exponent(spans[i - 1] if i else None, s):
+            s = {**s, "flags": s["flags"] & ~1}
+        out.append(s)
+    return out
+
+
 def extract_page(page) -> PageData:
     lines = []
     for block in page.get_text("dict")["blocks"]:
         for ln in block.get("lines", []):
             spans = [s for s in ln["spans"] if s["text"].strip()]
             if spans:
-                lines.append(spans)
+                lines.append(_unit_exponents(spans))
     data = PageData()
     notes: list[dict] = []
     for spans in lines:

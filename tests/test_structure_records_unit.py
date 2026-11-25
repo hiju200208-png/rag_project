@@ -286,3 +286,51 @@ def test_footnote_with_two_model_groups_split_across_chunks_is_named():
                                                     chunk("03", f"({B}) ADF 기준입니다.", ctype="text")))
     r = rows_of(recs)[f"{DOC}#p1#01/L1"]
     assert not r["verified"] and "fn3_model_split_across_chunks" in r["audit"]["problems"]
+
+
+# ---- 단위 지수 위첨자 (g/m², mm²)는 각주 번호가 아니다 (#65 재검증: 레이저 624 · 625쪽 m²의 2가 각주 2로 연결됨)
+def span(x0, x1, text, sup=False, size=9.5):
+    return {"bbox": (x0, 0.0, x1, 10.0), "text": text, "flags": 1 if sup else 0, "size": size}
+
+
+@pytest.mark.parametrize("prev_text, sup_text, gap, exponent", [
+    ("용지: 80 g/m", "2", 0.0, True),        # 624쪽 ADF 권장 용지
+    ("60 - 163 g/m", "2", 0.0, True),        # 625쪽 표준 용지함
+    ("환경에서는 80 g/m", "2 ", 0.0, True),   # 각주 본문 안 (뒤 공백)
+    ("면적 10 cm", "2", 0.2, True),
+    ("부피 1 m", "3", 0.0, True),
+    ("용지 출력", " 2", 0.0, False),          # 625쪽 진짜 각주 2: 앞에 공백
+    ("60 - 163 g/m", "1", 0.0, False),        # 1은 지수가 아님
+    ("60 - 163 g/m", "2", 3.2, False),        # 떨어져 있으면 각주
+    ("Program", "2", 0.0, False),             # 단위가 아닌 m으로 끝남
+    ("음압 ", "2", 0.0, False),
+])
+def test_unit_exponent_is_told_apart_from_footnote_marker(prev_text, sup_text, gap, exponent):
+    prev = span(0.0, 50.0, prev_text)
+    sup = span(50.0 + gap, 54.0 + gap, sup_text, sup=True, size=7.6)
+    assert sr._is_unit_exponent(prev, sup) is exponent
+    out = sr._unit_exponents([prev, sup])
+    assert out[1]["text"] == sup_text                       # 글자는 그대로 (청크 본문도 "g/m2")
+    assert bool(out[1]["flags"] & 1) is (not exponent)       # 지수면 위첨자 표시만 뗀다
+
+
+class FakePage:
+    def __init__(self, lines):
+        self._lines = lines
+
+    def get_text(self, kind):
+        return {"blocks": [{"lines": [{"spans": spans} for spans in self._lines]}]}
+
+    def find_tables(self):
+        return type("T", (), {"tables": []})()
+
+
+def test_extract_page_keeps_real_footnote_after_unit_exponent():
+    # 625쪽 표준 용지함: "60 - 163 g/m" + 지수 2(붙음) + 각주 1(3.2pt 떨어짐) → 각주 표시는 1만
+    page = FakePage([[span(326, 380, "60 - 163 g/m"), span(380, 384, "2", sup=True, size=7.6),
+                      span(387.2, 391, "1", sup=True, size=7.6)],
+                     [span(326, 380, "용지: 80 g/m"), span(380, 384, "2", sup=True, size=7.6)],
+                     [span(100, 140, "용지 출력"), span(140, 144, " 2", sup=True, size=7.6)]])
+    data = sr.extract_page(page)
+    assert sorted((m["cell"], m["markers"]) for m in data.marked) == [("60 - 163 g/m2", [1]), ("용지 출력", [2])]
+    # 지수만 있던 줄("용지: 80 g/m2")은 각주 표시 칸이 아니다
