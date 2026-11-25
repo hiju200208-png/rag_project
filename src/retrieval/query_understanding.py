@@ -256,6 +256,140 @@ def _conditions(text: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+
+# B03 STRUCTURE extension: explicit query hints only. Keep the v1 requirements,
+# coverage keys, fallback and evidence types unchanged for existing B04/B05.
+_STRUCTURE_REF = re.compile(
+    r"(?P<kind>그림|도해|도면|도식|각주|주석)\s*(?:번호\s*)?"
+    r"(?P<label>\(?\d{1,3}\)?)(?![\d.]|\s*(?:mm|cm|kg|g|dpi|ppm|매|장|쪽|초|분))",
+    re.IGNORECASE,
+)
+_STRUCTURE_FIGURE = _rx(r"그림", r"도해", r"도면", r"도식", r"일러스트")
+_STRUCTURE_NOTE = _rx(r"각주", r"주석", r"참고\s*(?:표시|사항)")
+_STRUCTURE_PANEL = _rx(r"제어판", r"조작\s*(?:부|패널)", r"컨트롤\s*패널")
+_STRUCTURE_ICON = _rx(r"아이콘", r"기호", r"버튼\s*그림", r"표시등")
+_STRUCTURE_LOCATION = _rx(r"위치", r"어디", r"어느\s*쪽", r"어느\s*부분")
+_STRUCTURE_CAPTION = _rx(r"캡션", r"그림\s*설명", r"도해\s*설명", r"표\s*제목")
+_STRUCTURE_TABLE = _rx(r"표\s*(?:의|에서|에|안|속|행|열|머리글|제목)", r"사양표", r"설정표", r"행\s*과\s*열", r"열\s*과\s*행")
+_STRUCTURE_DIMENSION = _rx(r"치수", r"크기", r"너비", r"높이", r"깊이", r"폭", r"가로", r"세로")
+_STRUCTURE_DIRECTIONS = {
+    "width": _rx(r"너비", r"폭", r"가로"),
+    "height": _rx(r"높이"),
+    "depth": _rx(r"깊이"),
+    "vertical": _rx(r"세로"),  # vertical is not automatically height or depth
+    "front": _rx(r"앞면", r"앞쪽"), "rear": _rx(r"뒷면", r"뒤쪽"),
+    "left": _rx(r"왼쪽", r"좌측"), "right": _rx(r"오른쪽", r"우측"),
+    "up": _rx(r"위쪽", r"위로"), "down": _rx(r"아래쪽", r"아래로"),
+}
+_STRUCTURE_CONDITION = re.compile(
+    r"(?:[^\s,;:?!]+\s+){0,4}[^\s,;:?!]*(?:의\s*경우|인\s*경우|일\s*때|만\s*해당|전용|제외|예외|조건|제한)"
+)
+_STRUCTURE_UNITS = re.compile(
+    r"(?<![A-Za-z])(?:g\s*/\s*m[²2]|g\s*/\s*m\^2|kg|mm|cm|dpi|ppm|ipm|dB|MB|GB|kW|W|V|℃|%|인치|매|페이지)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_STRUCTURE_PATH = re.compile(r"\[([^\[\]\r\n]{1,40})\]")
+_STRUCTURE_SYMBOL = re.compile(r"(?<!\*)\*{1,3}(?!\*)")
+
+
+def _structure_hints(clause: str, requirements: list[Requirement]) -> dict | None:
+    """Extract explicit structure needs; never assert document/model facts.
+
+    One hint per clause preserves co-occurrence without inventing a model/value
+    or symbol/direction mapping. A consumer must independently validate the
+    complete evidence group. No current search policy consumes these hints.
+    """
+    figure = bool(_STRUCTURE_FIGURE.search(clause))
+    note = bool(_STRUCTURE_NOTE.search(clause))
+    panel = bool(_STRUCTURE_PANEL.search(clause))
+    icon = bool(_STRUCTURE_ICON.search(clause))
+    location = bool(_STRUCTURE_LOCATION.search(clause))
+    caption = bool(_STRUCTURE_CAPTION.search(clause))
+    table = bool(_STRUCTURE_TABLE.search(clause))
+    directions = _matches(_STRUCTURE_DIRECTIONS, clause)
+    dimension = bool(_STRUCTURE_DIMENSION.search(clause))
+    menu = bool(re.search(r"메뉴|경로|하위\s*메뉴", clause))
+    path_parts = tuple(_STRUCTURE_PATH.findall(clause)) if menu else ()
+    hierarchy = menu and (len(path_parts) >= 2 or bool(re.search(r"→|›|하위\s*메뉴|상위\s*메뉴", clause)))
+    conditions = tuple(dict.fromkeys(m.group(0).strip() for m in _STRUCTURE_CONDITION.finditer(clause)))
+    # A lone condition word is not a concrete condition value.
+    condition = bool(conditions) or any("condition_exception" in r.intents for r in requirements)
+    kinds = []
+    evidence = []
+    for applies, kind, types in (
+        (figure, "figure_reference", ("figure", "figure_label")),
+        (figure and dimension, "diagram_dimensions", ("figure_label", "spec_table")),
+        (panel and icon, "panel_symbol", ("figure", "figure_label")),
+        ((figure or panel) and location, "component_location", ("figure", "figure_label")),
+        (caption, "caption", ("caption",)),
+        (note, "footnote_reference", ("footnote", "note_or_restriction")),
+        (table, "table_structure", ("spec_table",)),
+        (hierarchy, "menu_hierarchy", ("menu_path",)),
+        (dimension and bool(directions), "dimension_direction", ("spec_table",)),
+    ):
+        if applies:
+            kinds.append(kind)
+            evidence.extend(types)
+    # A condition on an explicit specification also needs scoped evidence.
+    if condition and any("spec" in r.intents for r in requirements) and not kinds:
+        kinds.append("conditional_spec")
+        evidence.append("spec_table")
+    # Ordinary numeric, procedure, support and menu questions stay unchanged.
+    if not kinds:
+        return None
+    if condition:
+        kinds.append("condition_exception")
+        evidence.append("note_or_restriction")
+    refs = []
+    for match in _STRUCTURE_REF.finditer(clause):
+        refs.append({"kind": "footnote" if match["kind"] in {"각주", "주석"} else "figure",
+                     "label": match["label"].strip("()")})
+    # Explicit symbol context only; remove paired markdown emphasis markers.
+    symbol_text = re.sub(r"(?<!\*)\*\*(?![\s*])[^*\n]*?[^\s*]\*\*(?!\*)", " ", clause)
+    symbols = tuple(dict.fromkeys(_STRUCTURE_SYMBOL.findall(symbol_text))) if (figure or note or icon) else ()
+    units = tuple(dict.fromkeys(m.group(0) for m in _STRUCTURE_UNITS.finditer(clause)))
+    numeric_attributes = tuple(dict.fromkeys(a for r in requirements for a in r.attributes
+                                             if a in {"value", "unit", "range", "min", "max"}))
+    if numeric_attributes and (table or dimension or note or condition):
+        kinds.append("numeric_constraint")
+    models = tuple(dict.fromkeys(r.model for r in requirements if r.model))
+    items = tuple(dict.fromkeys(r.item for r in requirements if r.item))
+    # Multiple model names in one clause are not enough to bind each item,
+    # symbol or condition to a particular model. Keep all, signal ambiguity.
+    ambiguous = (len(models) > 1 and (len(items) > 1 or bool(refs or symbols or conditions)))
+    if any(r.scope_kind == "family_common" for r in requirements):
+        ambiguous = True
+    return {
+        "requirement_ids": [r.requirement_id for r in requirements],
+        "models": list(models), "items": list(items), "clause": clause,
+        "intents": kinds, "expected_evidence_type": list(dict.fromkeys(evidence)),
+        "references": refs, "symbols": list(symbols), "directions": list(directions),
+        "conditions": list(conditions), "units": list(units),
+        "numeric_attributes": list(numeric_attributes),
+        "menu_segments": list(path_parts), "ambiguous_binding": ambiguous,
+        "source": "rule_extraction",
+    }
+
+
+def _structure_extra(requirements: list[Requirement], *, safe_models: bool,
+                     reasons: list[str]) -> dict:
+    by_clause: dict[str, list[Requirement]] = {}
+    for req in requirements:
+        by_clause.setdefault(req.clause, []).append(req)
+    hints = [hint for clause, reqs in by_clause.items()
+             if (hint := _structure_hints(clause, reqs)) is not None]
+    if not hints:
+        return {}
+    # Only the legacy no-intent flag may be bypassed for *offline* structure
+    # analysis. Existing fallback_required is never changed. Ambiguity, model
+    # uncertainty, or capped requirements block downstream structure use.
+    blocked = (not safe_models or any(r != "no_intent_matched" for r in reasons)
+               or any(h["ambiguous_binding"] for h in hints))
+    return {"structure": {"version": "structure_query_v1", "hints": hints,
+                          "eligible_for_matching": not blocked,
+                          "production_enabled": False}}
+
+
 def analyze(question: str) -> QueryAnalysis:
     rec = recognition(question)
     text = rec.normalized_query or ""
@@ -351,4 +485,6 @@ def analyze(question: str) -> QueryAnalysis:
         unresolved_mentions=unresolved, question_intents=tuple(intents), features=_features(text),
         relation_types=tuple(dict.fromkeys(relations)), requirements=tuple(requirements),
         model_dependency_hint=dependency, confidence_status=confidence, fallback_required=bool(reasons),
-        fallback_reasons=tuple(reasons), compared_families=compared, extra={"short_forms": rec.short_forms})
+        fallback_reasons=tuple(reasons), compared_families=compared,
+        extra={"short_forms": rec.short_forms, **_structure_extra(
+            requirements, safe_models=rec.safe_to_apply, reasons=reasons)})
