@@ -16,6 +16,7 @@ from src.ops.request_log import question_fingerprint
 from src.ops.usage_audit_check import passed, verify
 from src.retrieval import evidence_eval
 from src.retrieval.corpus import chunks_fingerprint, load_chunks
+from src.retrieval.telemetry import CONTEXT_PHASES
 
 CONTROLS = ("corpus_fingerprint", "corpus_count", "settings")
 SETTINGS = (
@@ -220,8 +221,8 @@ def join_context(rows: list[dict], api_rows: list[dict], commit: str | None) -> 
         if len(matches) == 1 and row.get("attempts") == 1 and isinstance(row.get("question"), str):
             entry = matches[0]
             actual_commit = entry.get("commit")
-            trace = entry.get("retrieval_trace")
-            trace = trace.get("context") if isinstance(trace, dict) else None
+            envelope = entry.get("retrieval_trace")
+            trace = envelope.get("context") if isinstance(envelope, dict) else None
             trace = trace if isinstance(trace, dict) else {}
             ranked = rank_ids(row.get("retrieved_chunk_ids"))
             selected = rank_ids(trace.get("chunk_ids"))
@@ -238,9 +239,32 @@ def join_context(rows: list[dict], api_rows: list[dict], commit: str | None) -> 
                 row = {**row, "context_chunk_ids": selected, "context_sha256": digest,
                        "context_fallback_reason": trace.get("fallback_reason"),
                        "context_settings": trace.get("settings"),
+                       "context_attempts": context_attempts(envelope.get("context_attempts")),
                        "evidence_chunk_ids": entry.get("evidence_chunk_ids")}
         joined.append(row)
     return joined
+
+
+def context_attempts(raw) -> list[dict] | None:
+    """Optional per-dispatch evidence is all-or-nothing and carries no inferred attempts."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    clean = []
+    previous = 0
+    for item in raw:
+        if (not isinstance(item, dict) or type(item.get("ordinal")) is not int or item["ordinal"] <= previous
+                or not isinstance(item.get("phase"), str) or item["phase"] not in CONTEXT_PHASES
+                or rank_ids(item.get("chunk_ids")) is None
+                or not isinstance(item.get("policy"), str) or not item["policy"]
+                or "compressed" not in item or (item["compressed"] is not None and
+                                                type(item["compressed"]) is not bool)
+                or any(not isinstance(item.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", item[key])
+                       for key in ("content_sha256", "prompt_sha256"))):
+            return None
+        previous = item["ordinal"]
+        clean.append({key: item[key] for key in ("ordinal", "phase", "chunk_ids", "policy", "compressed",
+                                               "content_sha256", "prompt_sha256")})
+    return clean
 
 
 def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list[str]) -> dict:
@@ -315,6 +339,7 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
         "context_sha256": row.get("context_sha256"),
         "context_fallback_reason": row.get("context_fallback_reason"),
         "context_settings": row.get("context_settings"),
+        "context_attempts": context_attempts(row.get("context_attempts")),
         "usage": usage, "reported_tokens": total, "audit_match": audit_match,
         "actual_tokens": actual_tokens, "sdk_calls": sdk_calls, "validator": validation_result,
         "latency_ms": row.get("latency_ms") if number(row.get("latency_ms")) else None,
@@ -348,7 +373,8 @@ def compare_item(before: dict, after: dict) -> list[str]:
 
 def repeat_item(a: dict, b: dict) -> dict:
     fields = ("abstained", "facts", "models", "claim_signature", "groups", "cited_chunks",
-              "retrieved_groups", "rank5", "rank20", "context", "context_sha256", "context_groups")
+              "retrieved_groups", "rank5", "rank20", "context", "context_sha256", "context_attempts",
+              "context_groups")
     values = ("legacy_answer", "answer", "evidence")
     return {
         "minimum": {k: min(a[k], b[k]) if None not in (a[k], b[k]) else None for k in values},

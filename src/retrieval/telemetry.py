@@ -48,16 +48,37 @@ class SearchTrace:
 class RequestTrace:
     searches: list[SearchTrace] = field(default_factory=list)
     context: dict | None = None
+    context_attempts: list[dict] = field(default_factory=list)
 
     def snapshot(self) -> dict:
         result = {"version": 1, "searches": [s.snapshot() for s in self.searches]}
         if self.context is not None:
             result["context"] = self.context
+        if self.context_attempts:
+            result["context_attempts"] = self.context_attempts.copy()
         return result
 
 
 _REQUEST: ContextVar[RequestTrace | None] = ContextVar("retrieval_request", default=None)
 _ACTIVE: ContextVar[SearchTrace | None] = ContextVar("retrieval_search", default=None)
+CONTEXT_PHASES = frozenset({"initial", "correction", "reconfirm"})
+
+
+def record_context_attempt(*, phase: str, ordinal: int, chunk_ids, rendered_context: str,
+                           rendered_prompt: str, policy: str, compressed: bool | None) -> None:
+    """Integration hook at actual SDK dispatch. No text is persisted."""
+    trace = _REQUEST.get()
+    if trace is None:
+        return
+    if (phase not in CONTEXT_PHASES or type(ordinal) is not int or ordinal < 1 or not policy
+            or trace.context_attempts and ordinal <= trace.context_attempts[-1]["ordinal"]):
+        raise ValueError("invalid or unordered Context attempt")
+    trace.context_attempts.append({
+        "phase": phase, "ordinal": ordinal, "chunk_ids": list(chunk_ids),
+        "content_sha256": hashlib.sha256(rendered_context.encode("utf-8")).hexdigest(),
+        "prompt_sha256": hashlib.sha256(rendered_prompt.encode("utf-8")).hexdigest(),
+        "policy": policy, "compressed": compressed,
+    })
 
 
 def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int) -> None:
