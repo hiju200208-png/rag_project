@@ -44,6 +44,7 @@ def _b_path_by_default(monkeypatch, request):
     gen["scope_rules"] = False
     gen["grounding_soft_pass"] = False
     gen["stable_evidence"] = False
+    gen["evidence_spec_augment"] = False
     monkeypatch.setattr(module, "GENERATION", gen)
 
 

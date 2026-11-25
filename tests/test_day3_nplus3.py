@@ -52,3 +52,14 @@ def test_recheck_missing_value_without_number_is_abstain():
     assert not f("DCP-T530DW 봉투 최대 매수와 허용 평량은 얼마인가요?",
                  "최대 10매입니다. 허용 평량은 제공된 근거에 없습니다. [I#p42#01]")
     assert not f("MFC-L2885DW LCD 크기는 몇 인치인가요?", "2.7인치입니다. [L#p622#05]")
+
+
+def test_spec_page_with_same_values_is_added_once(monkeypatch):
+    gen = dict(module.GENERATION); gen["evidence_spec_augment"] = True
+    monkeypatch.setattr(module, "GENERATION", gen)
+    body = _c("L#p514#01", "드럼 수명은 약 15,000페이지입니다.", section="일반 유지보수", page=514)
+    spec = _c("L#p631#02", "DR2560 › 약 15,000페이지 1", section="부록 > 비품", page=631)
+    other = _c("L#p630#01", "TN2560XL › 약 3,000페이지", section="부록 > 비품", page=630)
+    out = module._augment_spec_evidence([body], [body, other, spec], "약 15,000페이지입니다. [L#p514#01]")
+    assert [c.chunk_id for c in out] == ["L#p514#01", "L#p631#02"]
+    assert module._augment_spec_evidence([body], [body, other], "메뉴를 누릅니다.") == [body]

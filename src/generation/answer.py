@@ -1206,10 +1206,40 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(_stable_evidence(evidence_chunks, ids)[:5], 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(
+            _augment_spec_evidence(_stable_evidence(evidence_chunks, ids), chunks, reply.text)[:5], 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
+
+
+SPEC_SECTION_PREFIXES = ("부록",)
+
+
+def _augment_spec_evidence(evidence, context_chunks, answer_text: str) -> list:
+    """답의 수치가 그대로 들어 있는 사양·부록 청크가 생성 근거에 있었는데 인용되지 않았으면 근거에 1개 덧붙인다.
+    설명서는 같은 값을 본문(절차·설명)과 부록 사양표에 함께 싣는 경우가 많고, 공식 정답 쪽이 부록인 경우가 있다
+    (v2 실측: 드럼 수명 p514 인용 ↔ p631, 확대·축소 비율 p146 ↔ p460). 답 글은 바꾸지 않는다."""
+    if not GENERATION.get("evidence_spec_augment", False):
+        return list(evidence)
+    values = {
+        m.group("number").replace(",", "")
+        for m in NUMBER_RE.finditer(INLINE_CITATION_RE.sub("", answer_text or ""))
+        if m.group("unit") or len(m.group("number").replace(",", "")) >= 2
+    }
+    if not values:
+        return list(evidence)
+    cited_pages = {(c.document_id, c.pdf_page) for c in evidence}
+    need = min(2, len(values))
+    for chunk in context_chunks:
+        if (chunk.document_id, chunk.pdf_page) in cited_pages:
+            continue
+        if not (chunk.section or "").startswith(SPEC_SECTION_PREFIXES):
+            continue
+        found = {m.group("number").replace(",", "") for m in NUMBER_RE.finditer(chunk.text)}
+        if len(values & found) >= need:
+            return [*evidence, chunk]
+    return list(evidence)
 
 
 def _stable_evidence(chunks, ranked_ids: list[str]) -> list:

@@ -153,6 +153,8 @@ GENERATION = {
     "grounding_soft_pass": True,
     # 근거 목록: (문서, 쪽) 중복 제거 + 검색 순위 순 (answer._stable_evidence). 회차 간 근거 일치(재현성)용
     "stable_evidence": True,
+    # 답 수치가 그대로 있는 부록(사양) 청크가 근거 후보에 있었으면 근거에 1개 추가 (answer._augment_spec_evidence)
+    "evidence_spec_augment": True,
     # 설명서 밖 정보(가격·실시간 기기 상태·내부 부품·출시 등)를 LLM 없이 보류 (src/generation/scope_rules.py)
     "scope_rules": True,
     # 추론 노력 (reasoning_effort). None이면 보내지 않는다. 공급자가 거부(400)하면 이 필드 없이 한 번 더 보낸다.
