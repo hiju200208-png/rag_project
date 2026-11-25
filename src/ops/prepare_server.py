@@ -38,7 +38,8 @@ REQUIRED_PACKAGES = ["pydantic", "dotenv", "pymupdf", "kiwipiepy", "rank_bm25", 
 # 2026-11-25 Day-3: 설명서 1,778 (잉크젯 758 · 레이저 1,020) + 빠른 설정 가이드 46 (잉크젯 32 · 레이저 14)
 #   1,829 → 1,820 (#57: 잉크젯 763 → 754, p53 · 55 · 155 · 156 조각 합침) → 1,823 (#72 쪽을 넘는 표 행 분리: 잉크젯 754 → 757, 레이저 그대로)
 #   → 1,824 (#79 공통 각주 4 · 5 · 6을 각주 3의 모델 범위에서 분리: 잉크젯 757 → 758)
-EXPECTED_CHUNKS = 1824
+#   → 1,836 ("적용 가능한 모델" 표의 모델 목록 줄을 행마다 새 칸으로: 레이저 172·176·212·223·230·241·542쪽, 1,020 → 1,032)
+EXPECTED_CHUNKS = 1836
 INDEX_LOCK = ROOT / "index" / ".build.lock"  # 검색 담당 src/retrieval/indexing.py의 LOCK_PATH와 같은 위치
 
 results: list[tuple[str, str, str]] = []  # (상태, 단계, 설명)
