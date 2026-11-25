@@ -573,11 +573,20 @@ def _numeric_source_segments(text: str) -> list[str]:
         comma_parts.append(row[start:])
         for part in comma_parts:
             start = 0
+            previous_model = None
             for match in MODEL_CODE_RE.finditer(part):
-                prefix = part[start:match.start()]
-                if NUMBER_RE.search(prefix) and MODEL_CODE_RE.search(prefix):
-                    segments.append(prefix.rstrip(" ,"))
-                    start = match.start()
+                if previous_model is not None:
+                    between = part[previous_model.end():match.start()]
+                    next_value = NUMBER_RE.search(between)
+                    if next_value:
+                        # "30 ppm (A) 34 ppm (B)" has trailing model labels;
+                        # "A: 30 ppm B: 34 ppm" has leading ones.
+                        prior_value = NUMBER_RE.search(part[start:previous_model.start()])
+                        boundary = (previous_model.end() + next_value.start()
+                                    if prior_value else match.start())
+                        segments.append(part[start:boundary].rstrip(" ,"))
+                        start = boundary
+                previous_model = match
             segments.append(part[start:])
     return [segment.strip() for segment in segments if segment.strip()]
 

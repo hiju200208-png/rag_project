@@ -1176,12 +1176,34 @@ def test_shared_value_row_still_supports_both_models():
     assert module._claims_are_grounded(answer, [a, b], [c])
 
 
+def test_shared_value_with_trailing_model_list_supports_both_models():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도: 34 ppm ({a}/{b})"
+
+    for model in (a, b):
+        assert module._claims_are_grounded(f"{model}: 34 ppm [{c.chunk_id}]", [model], [c])
+
+
 @pytest.mark.parametrize("separator", ["\n", ", "])
 def test_model_code_after_value_still_owns_its_numeric_row(separator):
     a, b = "HL-L2464DW", "DCP-L2640DW"
     c = chunk("MAN-LASER-CVL2508#p627#01")
     c.applicable_models = [a, b]
     c.text = f"인쇄 속도: 30 ppm ({a}){separator}인쇄 속도: 34 ppm ({b})"
+    correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_trailing_model_rows_without_separator_keep_values_separate():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도: 30 ppm ({a}) 인쇄 속도: 34 ppm ({b})"
     correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
     swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
 
