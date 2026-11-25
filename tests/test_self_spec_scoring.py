@@ -98,6 +98,21 @@ def test_chunk_hit_separates_same_page_wrong_row():
     assert metrics.score_item({"answerable": True, "gold_evidence": []}, right_row)["hit5_chunk"] is None
 
 
+def test_chunk_hit_distinguishes_required_chunks_from_alternatives():
+    first = f"{LAS}#p622#04"
+    second = f"{LAS}#p622#05"
+    q = {"gold_evidence": [{"document_id": LAS, "pdf_page": 622}],
+         "gold_chunk_ids": [first, second], "key_facts": ["LCD"]}
+    r = _row(answer="LCD", retrieved_chunk_ids=[first])
+    assert metrics.score_item(q, r)["hit5_chunk"] is True
+    q["gold_chunk_match"] = "all"
+    assert metrics.score_item(q, r)["hit5_chunk"] is False
+    r["retrieved_chunk_ids"] += [f"{LAS}#p622#0{i}" for i in (1, 2, 3, 6)] + [second]
+    assert metrics.score_item(q, r)["hit5_chunk"] is False
+    r["retrieved_chunk_ids"][4] = second
+    assert metrics.score_item(q, r)["hit5_chunk"] is True
+
+
 def test_summary_reports_chunk_hit_only_for_labeled():
     q1 = {"answerable": True, "gold_evidence": [{"document_id": LAS, "pdf_page": 622}],
           "gold_chunk_ids": [f"{LAS}#p622#09"], "key_facts": ["270W"]}
