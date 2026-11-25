@@ -86,3 +86,26 @@ def test_value_on_one_page_is_not_split():
     table = [pline(56, 100, "자동 문서 공급장치(ADF)", 458), pline(296, 100, "최대 20매", 458),
              pline(296, 112, "용지: 80gsm", 458)]
     assert [(p["text"], p["pdf_page"]) for p in rows(table)] == [("자동 문서 공급장치(ADF): 최대 20매 용지: 80gsm", 458)]
+
+
+def p223(x, y, text):
+    return {"x0": x, "y0": y, "text": text, "kind": "small", "pdf_page": 223, "printed_page": "216"}
+
+
+# 레이저 223쪽 동보 전송 그룹 표 (Day-3 1차 Hidden: 두 모델의 한도를 구분하지 못해 보류)
+MODEL_HEADER_TABLE = [
+    p223(61.4, 217.7, "적용 가능한 모델"), p223(261.1, 217.7, "최대 그룹 수"), p223(401.7, 217.7, "그룹 내 최대 개수"),
+    p223(61.4, 235.3, "MFC-L2800DW/MFC-L2805DW"), p223(261.1, 235.3, "20"), p223(401.7, 235.3, "209"),
+    p223(61.4, 253.0, "MFC-L2820DW/MFC-L2885DW/"), p223(261.1, 253.0, "20"), p223(401.7, 253.0, "199"),
+    p223(61.4, 264.0, "MFC-L2880DW/MFC-L2880DWXL/"), p223(61.4, 276.0, "MFC-L2920DW"),
+]
+
+
+def test_model_header_table_keeps_model_per_row():
+    pieces = rows(MODEL_HEADER_TABLE)
+    a = by_text(pieces, ": 209")
+    b = by_text(pieces, ": 199")
+    assert a["text"] == "적용 가능한 모델 MFC-L2800DW/MFC-L2805DW › 최대 그룹 수 20 › 그룹 내 최대 개수: 209"
+    assert set(a["scope"].split("/")) == {"MFC-L2800DW", "MFC-L2805DW"}
+    assert "MFC-L2885DW" in b["text"] and "MFC-L2920DW" in b["text"]
+    assert set(b["scope"].split("/")) == {"MFC-L2820DW", "MFC-L2885DW", "MFC-L2880DW", "MFC-L2880DWXL", "MFC-L2920DW"}
