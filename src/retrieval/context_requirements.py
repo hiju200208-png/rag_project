@@ -23,6 +23,9 @@ def context_requirements(analysis: QueryAnalysis) -> tuple[PackRequirement, ...]
         compact = "".join(clause.split())
         explicit = tuple(item for item, pattern in _TERMS if re.search(pattern, clause))
         conditions = tuple(dict.fromkeys((*req.conditions, *(word for word in _MODES if word in compact))))
+        operations = tuple(word for word in ("인쇄", "복사") if word in compact)
+        if "저소음" in conditions and len(operations) == 1:
+            conditions = (*conditions, *operations)
         if (req.item == "소음" and "저소음" in compact and "소비전력" in compact
                 and any(other.clause == clause and other.model == req.model and other.item == "소비 전력"
                         for other in analysis.requirements)):

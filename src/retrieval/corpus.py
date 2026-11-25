@@ -29,7 +29,8 @@ def chunks_fingerprint(chunks: Sequence[Chunk]) -> str:
     return h.hexdigest()
 
 
-def evidence_fingerprint(chunks: Sequence[Chunk], source_hashes: Mapping[str, str]) -> str:
+def evidence_fingerprint(chunks: Sequence[Chunk], source_hashes: Mapping[str, str], *,
+                         structure: Mapping | None = None) -> str:
     """Versioned digest of evidence content and provenance, independent of ranking order."""
     h = hashlib.sha256(b"evidence-v1\n")
     h.update(json.dumps(dict(source_hashes), sort_keys=True).encode())
@@ -41,6 +42,9 @@ def evidence_fingerprint(chunks: Sequence[Chunk], source_hashes: Mapping[str, st
         record["applicable_models"] = sorted(record["applicable_models"])
         h.update(b"\n")
         h.update(json.dumps(record, ensure_ascii=False, sort_keys=True).encode())
+    if structure is not None:
+        h.update(b"\nstructure-v1\n")
+        h.update(json.dumps(structure, ensure_ascii=False, sort_keys=True).encode())
     return h.hexdigest()
 
 

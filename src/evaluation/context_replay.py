@@ -8,7 +8,7 @@ import re
 import subprocess
 import time
 from collections import Counter
-from dataclasses import asdict, fields
+from dataclasses import asdict
 from pathlib import Path
 
 from src.common.config import CHUNKS_PATH, METADATA_PATH, RETRIEVAL, ROOT
@@ -25,7 +25,8 @@ from src.retrieval.corpus import ChunkStore, chunks_fingerprint, evidence_finger
 from src.retrieval.hybrid import interleave
 from src.retrieval.manual_terms import manual_expansion_terms
 from src.retrieval.query_understanding import analyze
-from src.retrieval.structure import LinkResult, StructureRecord, resolve_links
+from src.retrieval.reviewed_structure import resolve_conditional, reviewed_records
+from src.retrieval.structure import LinkResult, resolve_links
 from src.retrieval.structure_engine import find_structure_evidence
 from src.retrieval.structure_loader import load_structure_bundle
 
@@ -68,7 +69,8 @@ def audit_sources(chunks, documents: dict) -> dict:
             issues["source_url_mismatch"] += 1
         texts[chunk.text.strip()] += 1
     return {"corpus_count": len(chunks), "corpus_fingerprint": chunks_fingerprint(chunks),
-            "evidence_fingerprint": evidence_fingerprint(chunks, hashes), "issues": dict(issues),
+            "evidence_fingerprint": evidence_fingerprint(chunks, hashes), "source_hashes": hashes,
+            "issues": dict(issues),
             "identical_pdf_text_extra_copies": sum(n - 1 for n in texts.values() if n > 1)}
 
 
@@ -88,7 +90,7 @@ def resolve_requirements(analysis, requirements, ranked, records) -> LinkResult:
     """Adapt complete B03 model–item requirements to the existing B08 link resolver."""
     if (analysis.fallback_required or not requirements
             or set(analysis.relation_types) - {"comparison", "multi_item", "multi_part"}
-            or any(not r.model or not r.item or r.conditions for r in requirements)):
+            or any(not r.model or not r.item for r in requirements)):
         return LinkResult("fallback", reason="unconfirmed_query_requirements")
     seeds = [r.record_id for r in records if r.parent_chunk_id in ranked]
     selected = {}
@@ -102,7 +104,7 @@ def resolve_requirements(analysis, requirements, ranked, records) -> LinkResult:
     return LinkResult("candidate", tuple(selected.values()))
 
 
-def replay_item(question, ranked, lookup, records, label, token_budget):
+def replay_item(question, ranked, lookup, records, label, token_budget, *, reviewed_root_ids=()):
     analysis = analyze(question)
     plan = multi_query.plan(analysis, list(analysis.requested_models))
     limit = _context_limit(list(analysis.requested_models))
@@ -112,7 +114,15 @@ def replay_item(question, ranked, lookup, records, label, token_budget):
     baseline = tuple(c.chunk_id for c in picks)
     decision = adaptive.choose_context(analysis, ranked, lookup.__getitem__, limit)
     requirements = context_requirements(analysis)
-    linked = resolve_requirements(analysis, requirements, ranked, records)
+    packing_requirements = requirements
+    if (reviewed_root_ids and not analysis.fallback_required and requirements
+            and not set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"}
+            and any(r.conditions for r in requirements)):
+        linked, packing_requirements = resolve_conditional(requirements, records, ranked, reviewed_root_ids)
+    elif any(r.conditions for r in requirements):
+        linked = LinkResult("fallback", reason="unconfirmed_query_requirements")
+    else:
+        linked = resolve_requirements(analysis, requirements, ranked, records)
 
     def estimate(ids):
         # Every byte is conservatively allowed one token. No tokenizer downloads.
@@ -120,7 +130,7 @@ def replay_item(question, ranked, lookup, records, label, token_budget):
 
     pack = pack_context(
         ranked, baseline, lookup, link=linked, limit=decision.context_k,
-        requirements=requirements,
+        requirements=packing_requirements or requirements,
         token_budget=token_budget, estimate_tokens=estimate,
     )
     return {
@@ -184,6 +194,7 @@ def main() -> int:
     parser.add_argument("--questions", type=Path, required=True)
     parser.add_argument("--rankings", type=Path, required=True, help="Saved public DEV Runner JSONL")
     parser.add_argument("--token-budget", type=int, default=12000)
+    parser.add_argument("--reviewed-links", type=Path, help="Offline PDF-reviewed relation manifest")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
@@ -195,8 +206,9 @@ def main() -> int:
     records_data = json.loads(structure_records.OUT_PATH.read_text(encoding="utf-8"))
     if source["issues"] or structure_records.check():
         parser.error(f"source or Structure Records validation failed: {source['issues']}")
-    keys = {f.name for f in fields(StructureRecord)}
-    records = tuple(StructureRecord(**{k: v for k, v in row.items() if k in keys}) for row in records_data["records"])
+    review = json.loads(args.reviewed_links.read_text(encoding="utf-8")) if args.reviewed_links else None
+    records = reviewed_records(records_data, review, source["source_hashes"])
+    reviewed_root_ids = {entry["root"] for entry in review["relations"]} if review else set()
     bundle = load_structure_bundle(structure_g03.OUT_PATH, CHUNKS_PATH, documents=docs)
     if bundle.state == "invalid":
         parser.error(f"invalid G03 bundle: {bundle.reason}")
@@ -224,7 +236,8 @@ def main() -> int:
         if not ranked or len(ranked) > 20 or len(set(ranked)) != len(ranked) or not set(ranked) <= lookup.keys():
             skipped[qid] = "missing_or_incompatible_ranked_ids"
             continue
-        items[qid] = replay_item(qmap[qid]["question"], ranked, lookup, records, labels[qid], args.token_budget)
+        items[qid] = replay_item(qmap[qid]["question"], ranked, lookup, records, labels[qid], args.token_budget,
+                                 reviewed_root_ids=reviewed_root_ids)
     lexical = {qid: lexical_ablation(qmap[qid]["question"], label, bm25, store)
                for qid, label in labels.items()}
     old_manifest = args.rankings.with_suffix(".summary.json")
@@ -238,6 +251,15 @@ def main() -> int:
         "records_sha256": sha256(structure_records.OUT_PATH), "bundle_sha256": sha256(structure_g03.OUT_PATH),
         "source": source, "g03": {"validation": bundle.state, "production_enabled": bundle.production_enabled,
                                    "engine_reason": find_structure_evidence(bundle, (), ()).reason},
+        "evidence_with_structure_fingerprint": evidence_fingerprint(
+            chunks, source["source_hashes"], structure={
+                "records": records_data, "bundle_sha256": sha256(structure_g03.OUT_PATH), "review": review,
+            },
+        ),
+        "evaluation_denominator": {"questions": len(questions), "answerable": len(labels),
+                                   "eligible_replay": len(items),
+                                   "eligible_groups": sum(len(labels[qid].groups) for qid in items),
+                                   "required_groups": sum(len(label.groups) for label in labels.values())},
         "rankings_comparison_issues": manifest_issues(historical, {row["query_id"]: row for row in rows},
                                                      sha256(args.questions)),
         "missing_question_ids": sorted(qmap.keys() - seen),

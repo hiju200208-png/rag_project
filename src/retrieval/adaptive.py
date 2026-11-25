@@ -29,6 +29,7 @@ _UNIT_VALUE = re.compile(
 )
 _MODEL = re.compile(r"(?<![A-Za-z0-9])(?:DCP|MFC|HL)[ -]?[A-Z][ -]?\d{3,4}[A-Z]{0,5}(?![A-Za-z0-9])",
                     re.IGNORECASE)
+_SHARED_ROW = re.compile(r"\((?P<models>[^()]*)\)\s*:\s*(?P<value>[^:]+)$")
 _NEGATIVE = re.compile(r"미지원|지원하지|사용할 수 없|아니라|말고|대신|제외|예외|불가|않|없")
 _GENERIC = {"값", "value", "속도", "용량", "전력", "크기", "규격", "수명", "범위", "LCD"}
 _FEATURE_ANCHORS = {
@@ -114,7 +115,16 @@ def _row_scope(req: Requirement, chunk: Chunk, row: str) -> bool:
         return False
     codes = {_code(m.group()) for m in _MODEL.finditer(row)}
     if codes and codes != {_code(req.model or "")}:
-        return False
+        # A flattened spec row may enumerate several models for one value.
+        # Accept only an explicit terminal list with a single typed value.
+        shared = _SHARED_ROW.search(row) if chunk.chunk_type == "table_row" else None
+        if shared is None:
+            return False
+        listed = shared["models"]
+        residue = _MODEL.sub("", listed)
+        return (not residue.strip(" /,\t") and codes == {_code(m.group()) for m in _MODEL.finditer(listed)}
+                and _code(req.model or "") in codes and len(_UNIT_VALUE.findall(shared["value"])) == 1
+                and len(re.findall(r"\d+(?:[.,]\d+)*", shared["value"])) == 1)
     # Shared model metadata is not sufficient for model/value attribution.
     return tuple(chunk.applicable_models) == (req.model,) or bool(codes)
 
