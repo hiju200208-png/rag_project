@@ -61,6 +61,23 @@ def test_answered_request_is_logged_without_question_text(monkeypatch, log_path)
     assert QUESTION not in raw and "920 W" not in raw  # 질문·답변 원문은 남기지 않음
 
 
+def test_logged_evidence_matches_runner_page_selection(monkeypatch, log_path):
+    result = answered()
+    pages = [100, 100, 101, 102, 103, 104]
+    result.citations = [
+        Citation(id=f"c{i}", chunk_id=f"MAN-LASER-CVL2508#p{page}#{i:02d}",
+                 document_id="MAN-LASER-CVL2508", pdf_page=page)
+        for i, page in enumerate(pages, 1)
+    ]
+    patch_answer(monkeypatch, result)
+
+    response = api.invoke(Req(QUESTION))
+    [record] = rows(log_path)
+
+    assert [item.pdf_page for item in response.evidence] == [100, 101, 102, 103, 104]
+    assert record["evidence"] == [[item.document_id, item.pdf_page] for item in response.evidence]
+
+
 def test_error_request_is_logged_before_http_error(monkeypatch, log_path):
     patch_answer(monkeypatch, AgentResult(status=Status.RETRIEVAL_ERROR, answer="검색 오류",
                                           failed_stage="retrieval", error="index missing"))

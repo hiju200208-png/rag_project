@@ -895,7 +895,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks[:5], 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks, 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
