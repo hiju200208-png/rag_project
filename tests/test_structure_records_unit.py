@@ -189,3 +189,100 @@ def test_next_page_continuation_uses_table_regions(row_table, next_tables, ok):
     assert r["verified"] is ok
     if not ok:
         assert "next_page_not_continuation" in r["audit"]["problems"]
+
+
+# ---- 여러 쪽 표 → 끝 쪽 각주 목록 (잉크젯 456 → 459쪽 일반 사양 모양)
+def _span_pages(mid_pages, last_lines=(), last_tables=((214.0, 366.0),)):
+    p1 = PageData(marked=[row(600, "약 0.10W", [1])], lines=[cell_line(600, sup=True)], tables=[(262.0, 786.0)])
+    pages = {1: p1}
+    for i, mid in enumerate(mid_pages, start=2):
+        pages[i] = mid
+    last = len(pages) + 1
+    pages[last] = PageData(blocks=[[note(85, 1, "IEC 62301 기준으로 측정")]],
+                           lines=[*last_lines, cell_line(85, size=6.4)], tables=list(last_tables))
+    found = by_page(chunk("01", "소비 전력 › 전원 Off 1: 약 0.10W"),
+                    chunk("01", "1 IEC 62301 기준으로 측정", ctype="text", page=last))
+    return rows_of(link_document(DOC, pages, found)[0])[f"{DOC}#p1#01/L1"], last
+
+
+def figure_page():  # 도해만 있는 사이 쪽: 괘선 표 · 본문 크기 줄 · 각주 목록 없음
+    return PageData(marked=[row(50, "x", [9])], lines=[cell_line(300, size=7.0)])
+
+
+def table_page(top=42.0, bottom=798.0):
+    return PageData(marked=[row(50, "x", [9])], lines=[cell_line(400)], tables=[(top, bottom)])
+
+
+@pytest.mark.parametrize("mids, last_lines, ok", [
+    ([figure_page(), table_page()], [cell_line(46), cell_line(58)], True),   # 456 → 457(도해) → 458(표) → 459, 목록 위엔 넘어온 표 칸 줄만
+    ([table_page()], [], True),                                              # 사이 쪽 하나
+    ([figure_page(), table_page()], [cell_line(60, size=12.5)], False),     # 목록 위에 제목(본문 크기) → 다른 내용
+    ([PageData(lines=[cell_line(300, size=12.5)])], [], False),             # 사이 쪽에 새 제목
+    ([table_page(bottom=500.0)], [], False),                                 # 사이 쪽 표가 쪽 중간에서 끝남
+    ([table_page(top=300.0)], [], False),                                    # 사이 쪽 표가 쪽 위에서 시작하지 않음
+])
+def test_multi_page_table_links_footnotes_only_when_every_page_continues(mids, last_lines, ok):
+    r, _ = _span_pages(mids, last_lines)
+    assert r["verified"] is ok, r["audit"]["problems"]
+    if ok:
+        assert r["linked_record_ids"] == [f"{DOC}#p1#01/L1/fn1"]
+    else:
+        assert "next_page_not_continuation" in r["audit"]["problems"]
+
+
+def test_multi_page_stops_at_max_span():
+    # 각주 목록이 MAX_SPAN_PAGES쪽보다 멀리 있으면 연결 후보도 만들지 않고 건너뛴다
+    p1 = PageData(marked=[row(600, "약 0.10W", [1])], lines=[cell_line(600, sup=True)], tables=[(262.0, 786.0)])
+    pages = {1: p1, **{i: figure_page() for i in range(2, 2 + sr.MAX_SPAN_PAGES)}}
+    pages[2 + sr.MAX_SPAN_PAGES] = PageData(blocks=[[note(85, 1, "IEC 62301 기준으로 측정")]], lines=[cell_line(85, size=6.4)])
+    recs, skipped = link_document(DOC, pages, by_page(chunk("01", "전원 Off 1: 약 0.10W")))
+    assert f"{DOC}#p1#01/L1" not in rows_of(recs)
+    assert {"page": 1, "reason": "no_footnote_block"}.items() <= next(s for s in skipped if s["cell"] == "약 0.10W").items()
+
+
+def test_footnote_list_continues_when_numbers_follow_after_long_note():
+    blocks = sr._blocks([note(85, 1, "a"), note(97, 2, "b"), note(109, 3, "긴 각주"), note(142, 4, "d"),
+                         note(400, 1, "다른 목록")])
+    assert [[n["n"] for n in b] for b in blocks] == [[1, 2, 3, 4], [1]]
+    assert [[n["n"] for n in b] for b in sr._blocks([note(85, 1, "a"), note(140, 3, "b")])] == [[1], [3]]
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("소비 전력 2 (A): 복사 3: 약 16W 전원 Off 4 5: 약 0.10W", "소비 전력 2 (A): 복사: 약 16W 전원 Off: 약 0.10W"),
+    ("길이 1: 210 - 355.6mm", "길이: 210 - 355.6mm"),
+    ("25 °C에서 약 490 W", "25 °C에서 약 490 W"),
+    ("최대 20매 용지: 80gsm", "최대 20매 용지: 80gsm"),
+])
+def test_drop_markers_only_before_colon(line, expected):
+    assert sr._drop_markers(line) == expected
+
+
+def test_cell_text_without_superscript_matches_chunk_line_with_marker():
+    page = PageData(marked=[row(100, "복사: 약 16W", [3])], blocks=[[note(200, 3, "ISO/IEC 24712 패턴 사용")]],
+                    lines=[cell_line(100, sup=True)], tables=[T1])
+    recs, _ = link_document(DOC, {1: page}, by_page(chunk("01", "소비 전력 › 복사 3: 약 16W"),
+                                                    chunk("02", "3 ISO/IEC 24712 패턴 사용", ctype="text")))
+    r = rows_of(recs)[f"{DOC}#p1#01/L1"]
+    assert r["verified"] and r["audit"]["chunk_line"] == "소비 전력 › 복사 3: 약 16W"  # 저장은 원문 그대로
+
+
+def test_footnote_in_chunk_of_other_model_group_is_not_linked():
+    # 공통 각주가 다른 모델군 청크에 섞인 경우 (G02 사례 5): 행 모델 A가 각주 청크(B 전용)에 없으면 연결 안 함
+    page = PageData(marked=[row(100, "전원 Off: 약 0.15W", [4])], blocks=[[note(200, 4, "IEC 62301 기준으로 측정")]],
+                    lines=[cell_line(100, sup=True)], tables=[T1])
+    recs, _ = link_document(DOC, {1: page}, by_page(chunk("01", "전원 Off 4: 약 0.15W", models=(A,)),
+                                                    chunk("02", "4 IEC 62301 기준으로 측정", models=(B,), ctype="text")))
+    r = rows_of(recs)[f"{DOC}#p1#01/L1"]
+    assert not r["verified"] and r["linked_record_ids"] == []
+    assert "fn4_footnote_chunk_models_differ" in r["audit"]["problems"]
+
+
+def test_footnote_with_two_model_groups_split_across_chunks_is_named():
+    text = f"({A}) 단면 인쇄 기준입니다. ({B}) ADF 기준입니다."
+    page = PageData(marked=[row(100, "복사: 약 16W", [3])], blocks=[[note(200, 3, text)]],
+                    lines=[cell_line(100, sup=True)], tables=[T1])
+    recs, _ = link_document(DOC, {1: page}, by_page(chunk("01", "복사 3: 약 16W"),
+                                                    chunk("02", f"3 ({A}) 단면 인쇄 기준입니다.", ctype="text"),
+                                                    chunk("03", f"({B}) ADF 기준입니다.", ctype="text")))
+    r = rows_of(recs)[f"{DOC}#p1#01/L1"]
+    assert not r["verified"] and "fn3_model_split_across_chunks" in r["audit"]["problems"]

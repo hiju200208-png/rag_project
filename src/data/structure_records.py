@@ -42,6 +42,7 @@ PAGE_FOOTER_Y = 790      # 쪽 번호 영역
 PAGE_HEADER_Y = 30       # 쪽 머리 영역
 ONLY_RE = re.compile(r"(?:만\s*해당|전용)")
 MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+")
+MODEL_LIST_IN_NOTE = re.compile(r"\((?:DCP|MFC|HL)-[A-Z0-9]+(?:\s*/\s*(?:DCP|MFC|HL)-[A-Z0-9]+)*\)")
 
 
 def _norm(text: str) -> str:
@@ -106,10 +107,12 @@ def extract_page(page) -> PageData:
 
 
 def _blocks(notes: list[dict]) -> list[list[dict]]:
-    """각주 목록 묶음: 번호가 1부터 다시 시작하거나 30pt 넘게 떨어지면 새 목록."""
+    """각주 목록 묶음: 번호가 1부터 다시 시작하거나, 30pt 넘게 떨어지고 번호도 이어지지 않으면 새 목록.
+    (여러 줄 각주 뒤에는 다음 번호가 30pt 넘게 떨어질 수 있음: 잉크젯 459쪽 각주 3 → 4)"""
     out: list[list[dict]] = []
     for n in notes:
-        if not out or n["n"] == 1 or n["y"] - out[-1][-1]["y"] > 30:
+        if (not out or n["n"] == 1
+                or (n["y"] - out[-1][-1]["y"] > 30 and n["n"] != out[-1][-1]["n"] + 1)):
             out.append([n])
         else:
             out[-1].append(n)
@@ -121,6 +124,15 @@ def _row_lines(chunk: dict) -> list[str]:
     return [ln for ln in chunk["text"].split("\n") if ln.strip()]
 
 
+MARKER_BEFORE_COLON = re.compile(r"(?<=[^\d\s])(?:\s+\d(?=[\s:]))+(?=\s*:)")
+
+
+def _drop_markers(line: str) -> str:
+    """청크 줄에 남은 위첨자 번호 자리("복사 3: 약 16W", "전원 Off 4 5: 약 0.10W")를 뺀다 — 칸 대응에만 쓴다.
+    PDF 칸 글자는 위첨자를 떼고 뽑으므로 ("복사: 약 16W") 그대로 비교하면 못 찾는다."""
+    return MARKER_BEFORE_COLON.sub("", line)
+
+
 def _item_path(section: str, line: str) -> tuple[str, ...]:
     label = line.partition(":")[0]
     parts = [p.strip() for p in label.split("›") if p.strip()]
@@ -129,6 +141,7 @@ def _item_path(section: str, line: str) -> tuple[str, ...]:
 
 
 TABLE_TOL = 3.0          # 표 영역 경계 허용 오차 (pt)
+MAX_SPAN_PAGES = 3      # 행 쪽에서 각주 목록 쪽까지 최대 몇 쪽 뒤까지 표 연속을 확인하는지
 
 
 def _table_of(page: PageData, y: float) -> tuple[float, float] | None:
@@ -140,7 +153,10 @@ def _target_block(pages: dict[int, PageData], pno: int, m: dict) -> tuple[tuple[
 
     같은 표 소속은 원문 표 영역(PDF 괘선)으로 적극 확인한다 (#65 재리뷰: 글자 크기 · 본문 부재만으로는 부족).
     · 같은 쪽: 행이 표 T 안에 있고, 목록이 T 아래에 있으며, T와 목록 사이에서 다른 표가 시작하지 않아야 한다.
-    · 다음 쪽: 행의 표가 쪽 아래 끝까지 이어지고, 다음 쪽 목록 위에 표 · 본문이 없어야 한다.
+    · 다음 쪽: 행의 표가 쪽 아래 끝까지 이어지고, 다음 쪽 목록 위에 새 표 · 본문 크기 줄이 없어야 한다
+      (넘어온 표 칸 줄은 허용: 잉크젯 459쪽 맨 위 일반 사양 마지막 행 → 바로 아래 각주 1~6).
+    · 여러 쪽 (최대 MAX_SPAN_PAGES쪽 뒤): 사이 쪽마다 각주 목록 · 본문 크기 줄(새 제목)이 없고,
+      괘선 표가 잡히면 그 표가 쪽 위에서 시작해 쪽 끝까지 이어져야 한다 (잉크젯 456 → 459쪽 일반 사양 각주).
     확인 못 하면 연결 후보는 남기되 문제(problem)를 달아 미검증으로 둔다.
     """
     page = pages[pno]
@@ -158,17 +174,35 @@ def _target_block(pages: dict[int, PageData], pno: int, m: dict) -> tuple[tuple[
             if by < table[1] - TABLE_TOL or other:
                 return (pno, k), "footnote_list_not_right_after_row_table"
             return (pno, k), ""
-    nxt = pages.get(pno + 1)
+    target = pno + 1
+    while target in pages and not pages[target].blocks and target < pno + MAX_SPAN_PAGES:
+        target += 1
+    nxt = pages.get(target)
     if not nxt or not nxt.blocks:
         return None, "no_footnote_block"
     if table is None:
-        return (pno + 1, 0), "row_table_not_detected"
+        return (target, 0), "row_table_not_detected"
     first_y = nxt.blocks[0][0]["y"]
     if table[1] < PAGE_FOOTER_Y - 30 or any(t[0] < first_y for t in nxt.tables):
-        return (pno + 1, 0), "next_page_not_continuation"
+        return (target, 0), "next_page_not_continuation"
     below = [ln for ln in page.lines if ln["y"] > m["y"] + 1 and ln["y"] < PAGE_FOOTER_Y and ln["size"] >= BODY_SIZE_MIN]
-    above = [ln for ln in nxt.lines if PAGE_HEADER_Y < ln["y"] < nxt.blocks[0][0]["y"] - 1]
-    return (pno + 1, 0), ("next_page_not_continuation" if below or above else "")
+    # 목록 위에는 넘어온 표 칸 줄(표의 마지막 행들)만 있어야 한다. 본문 크기 줄(제목 · 설명)이 있으면 다른 내용이다
+    above = [ln for ln in nxt.lines if PAGE_HEADER_Y < ln["y"] < first_y - 1 and ln["size"] >= BODY_SIZE_MIN]
+    if below or above or not all(_continues(pages[q]) for q in range(pno + 1, target)):
+        return (target, 0), "next_page_not_continuation"
+    return (target, 0), ""
+
+
+def _continues(page: PageData) -> bool:
+    """표가 이 쪽을 지나 다음 쪽으로 계속 이어지는 사이 쪽인지: 각주 목록 · 본문 크기 줄(새 제목)이 없고,
+    괘선 표가 잡혔다면 첫 표가 쪽 위에서 시작하고 마지막 표가 쪽 끝까지 간다 (도해만 있는 쪽은 표가 안 잡힐 수 있음)."""
+    if page.blocks:
+        return False
+    if any(PAGE_HEADER_Y < ln["y"] < PAGE_FOOTER_Y and ln["size"] >= BODY_SIZE_MIN for ln in page.lines):
+        return False
+    if page.tables:
+        return page.tables[0][0] <= PAGE_HEADER_Y + 30 and page.tables[-1][1] >= PAGE_FOOTER_Y - 30
+    return True
 
 
 def link_document(doc_id: str, pages: dict[int, PageData],
@@ -182,7 +216,7 @@ def link_document(doc_id: str, pages: dict[int, PageData],
         for m in page.marked:
             key = _norm(m["cell"])
             cand = [(c, li, line) for c in by_page.get((doc_id, pno), []) if c["chunk_type"] == "table_row"
-                    for li, line in enumerate(_row_lines(c)) if key and key in _norm(line)]
+                    for li, line in enumerate(_row_lines(c)) if key and key in _norm(_drop_markers(line))]
             assign[(pno, m["y"], m["x"])] = (cand, seen[key], len(cand) == total[key])
             seen[key] += 1
 
@@ -227,7 +261,11 @@ def link_document(doc_id: str, pages: dict[int, PageData],
                     continue
                 owners = [c for c in foot_chunks if _norm(note["text"]) in _norm(c["text"])]
                 if len(owners) != 1:
-                    problems.append(f"fn{n}_chunk_{'missing' if not owners else 'ambiguous'}")
+                    if not owners and len(MODEL_LIST_IN_NOTE.findall(note["text"])) >= 2:
+                        # 모델군별 조건이 한 각주에 둘 이상 (잉크젯 459쪽 각주 3): 청크가 모델군별로 갈라져 있어 하나로 확정 못 함
+                        problems.append(f"fn{n}_model_split_across_chunks")
+                    else:
+                        problems.append(f"fn{n}_chunk_{'missing' if not owners else 'ambiguous'}")
                     continue
                 named = MODEL_CODE_RE.findall(note["text"])
                 if named and ONLY_RE.search(note["text"]):
@@ -237,6 +275,10 @@ def link_document(doc_id: str, pages: dict[int, PageData],
                         continue
                 else:
                     fmodels = list(chunk["applicable_models"])
+                if set(fmodels) - set(owners[0]["applicable_models"]):
+                    # 각주 본문이 든 청크의 적용 모델이 행 모델을 다 포함하지 않음 (공통 각주가 다른 모델군 청크에 섞임, G02 사례 5)
+                    problems.append(f"fn{n}_footnote_chunk_models_differ")
+                    continue
                 fid = f"{row_id}/fn{n}"
                 links.append(fid)
                 records.append({
