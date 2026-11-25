@@ -37,6 +37,7 @@ NEGATIVE_SUPPORT_MARKERS = (
 POSITIVE_SUPPORT_MARKERS = ("지원", "사용할 수", "사용 가능", "이용할 수", "이용 가능")
 CONDITIONAL_NETWORK_MODEL_RE = re.compile(r"(?:유선|무선)\s*네트워크\s*모델의\s*경우")
 MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+", re.IGNORECASE)
+SAFE_PROVIDER_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 MODEL_LIST_SLASH_RE = re.compile(r"(?<=[A-Z0-9])/(?=(?:DCP|MFC|HL)-)", re.IGNORECASE)
 VALUE_LABEL_PATTERN = (
     r"페이지\s*수|매수|수량|용량|수명|속도|해상도|소비\s*전력|전력|중량|무게|"
@@ -121,6 +122,19 @@ def _client():
     )
 
 
+def _provider_error_context(exc: Exception) -> str:
+    """Keep only safe status/ID fields for server diagnostics, never response text."""
+    parts = []
+    status = getattr(exc, "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        parts.append(f"status_code={status}")
+    request_id = getattr(exc, "request_id", None)
+    if (isinstance(request_id, str)
+            and SAFE_PROVIDER_REQUEST_ID_RE.fullmatch(request_id)):
+        parts.append(f"provider_request_id={request_id}")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _call_llm(prompt: str, client=None) -> LlmReply:
     """공식 생성 모델을 한 번 호출하고 SDK가 준 usage만 반환한다."""
     client = client or _client()
@@ -136,6 +150,7 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
             **kwargs,
         )
     except Exception as exc:
+        details = _provider_error_context(exc)
         if type(exc).__name__ in {
             "APITimeoutError",
             "ConnectTimeout",
@@ -143,8 +158,8 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
             "TimeoutError",
             "TimeoutException",
         }:
-            raise TimeoutError("LLM 호출 시간 초과") from exc
-        raise GenerationError(f"LLM 호출 실패: {type(exc).__name__}") from exc
+            raise TimeoutError(f"LLM 호출 시간 초과{details}") from exc
+        raise GenerationError(f"LLM 호출 실패: {type(exc).__name__}{details}") from exc
     usage = getattr(response, "usage", None)
     if usage is None:
         raise GenerationError("LLM 응답에 usage가 없습니다")
@@ -264,6 +279,21 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
         plain_claim = INLINE_CITATION_RE.sub("", claim)
         if not _numeric_pairs_are_supported(plain_claim, cited):
             return False
+        # A shared chunk can contain separate rows for several models. A number
+        # found anywhere in that chunk does not establish which model owns it.
+        for model in requested_models:
+            if model in plain_claim:
+                numeric_claim = _model_claim_segment(plain_claim, model, requested_models)
+            elif len(requested_models) == 1 or any(
+                marker in plain_claim for marker in BOTH_MODELS_MARKERS
+            ):
+                numeric_claim = plain_claim
+            else:
+                continue
+            if NUMBER_RE.search(numeric_claim) and not _numeric_pairs_are_supported(
+                numeric_claim, cited, model=model
+            ):
+                return False
         for model in requested_models:
             if model not in plain_claim:
                 continue
@@ -526,11 +556,61 @@ def _numeric_clause_token_sets(text: str) -> list[set[str]]:
     return [_word_tokens(clause) for clause in clauses if NUMBER_RE.search(clause)]
 
 
-def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
+def _numeric_source_segments(text: str) -> list[str]:
+    """Keep model lists together but split separate model/value entries."""
+    segments = []
+    for row in re.split(r"[/|;•\n\r]+", _normalize_model_list_separators(text)):
+        comma_parts = []
+        start = 0
+        for comma in re.finditer(",", row):
+            if (comma.start() > 0 and comma.end() < len(row)
+                    and row[comma.start() - 1].isdigit() and row[comma.end()].isdigit()):
+                continue
+            before, after = row[start:comma.start()], row[comma.end():]
+            if NUMBER_RE.search(before) and NUMBER_RE.search(after) and MODEL_CODE_RE.search(after):
+                comma_parts.append(before)
+                start = comma.end()
+        comma_parts.append(row[start:])
+        for part in comma_parts:
+            start = 0
+            for match in MODEL_CODE_RE.finditer(part):
+                prefix = part[start:match.start()]
+                if NUMBER_RE.search(prefix) and MODEL_CODE_RE.search(prefix):
+                    segments.append(prefix.rstrip(" ,"))
+                    start = match.start()
+            segments.append(part[start:])
+    return [segment.strip() for segment in segments if segment.strip()]
+
+
+def _numeric_text_for_model(chunk, model: str) -> str:
+    """Keep only the cited chunk's common rows and rows owned by this model."""
+    if model not in chunk.applicable_models:
+        return ""
+    selected = []
+    active_models = None
+    for segment in _numeric_source_segments(chunk.text):
+        named = {code.upper() for code in MODEL_CODE_RE.findall(segment)}
+        if named:
+            active_models = named
+        if active_models is None or model.upper() in active_models:
+            selected.append(segment)
+        if NUMBER_RE.search(segment):
+            active_models = None
+    return "\n".join(selected)
+
+
+def _numeric_pairs_are_supported(claim: str, chunks, *, model: str | None = None) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
     cited_texts = [
-        _normalize_numeric_text(_normalize_model_list_separators(chunk.text))
+        _normalize_numeric_text(
+            _numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text)
+        )
         for chunk in chunks
+    ]
+    # Differences and sums may legitimately combine values from different
+    # models. Their arithmetic check still uses all cited source values.
+    derivation_texts = [
+        _normalize_numeric_text(_normalize_model_list_separators(chunk.text)) for chunk in chunks
     ]
     normalized_claim = _normalize_numeric_text(claim)
     for match in NUMBER_RE.finditer(normalized_claim):
@@ -559,7 +639,7 @@ def _numeric_pairs_are_supported(claim: str, chunks) -> bool:
             if supported:
                 break
         clause = _clause_at(normalized_claim, match.start())
-        if not supported and not _is_derived_value(number, unit, cited_texts, clause):
+        if not supported and not _is_derived_value(number, unit, derivation_texts, clause):
             return False
     return True
 

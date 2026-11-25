@@ -1149,6 +1149,84 @@ def test_valid_dev_07_two_model_weights_are_not_blocked(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+@pytest.mark.parametrize("separator", ["\n", " / ", ", ", " "])
+def test_shared_chunk_keeps_model_and_numeric_row_together(separator):
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.chunk_type = "table_row"
+    c.text = f"인쇄 속도 ({a}): 30 ppm{separator}인쇄 속도 ({b}): 34 ppm"
+    correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+    assert module._claims_are_grounded(f"{b}: 34 ppm [{c.chunk_id}]", [b], [c])
+    assert not module._claims_are_grounded(f"34 ppm [{c.chunk_id}]", [a], [c])
+
+
+def test_shared_value_row_still_supports_both_models():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.chunk_type = "table_row"
+    c.text = f"인쇄 속도 ({a}, {b}): 34 ppm"
+    answer = f"{a}와 {b} 모두 인쇄 속도는 34 ppm입니다. [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(answer, [a, b], [c])
+
+
+@pytest.mark.parametrize("separator", ["\n", ", "])
+def test_model_code_after_value_still_owns_its_numeric_row(separator):
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도: 30 ppm ({a}){separator}인쇄 속도: 34 ppm ({b})"
+    correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_thousands_separator_does_not_split_model_value():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"월간 인쇄량: 1,000매 ({a}), 월간 인쇄량: 2,000매 ({b})"
+    correct = f"{a}: 1,000매 [{c.chunk_id}]\n{b}: 2,000매 [{c.chunk_id}]"
+    swapped = f"{a}: 2,000매 [{c.chunk_id}]\n{b}: 1,000매 [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_common_numeric_row_after_model_rows_is_not_lost():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.chunk_type = "table_row"
+    c.text = f"인쇄 속도 ({a}): 30 ppm\n인쇄 속도 ({b}): 34 ppm\n메모리 용량: 256 MB"
+
+    assert module._claims_are_grounded(f"{a}의 메모리 용량은 256 MB입니다. [{c.chunk_id}]", [a], [c])
+    assert module._claims_are_grounded(f"{b}의 메모리 용량은 256 MB입니다. [{c.chunk_id}]", [b], [c])
+
+
+def test_swapped_model_values_cannot_be_returned_as_answered(monkeypatch):
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도 ({a}): 30 ppm\n인쇄 속도 ({b}): 34 ppm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(swapped, 20, 7))
+
+    result = module.answer(f"{a}와 {b}의 인쇄 속도는 각각 얼마인가요?")
+
+    assert result.status != Status.ANSWERED
+    assert not result.citations
+
+
 def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):
     c = chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
@@ -1581,3 +1659,44 @@ def test_other_llm_failures_are_not_abstainable(monkeypatch):
 
     assert result.status == Status.GENERATION_ERROR
     assert not module.is_abstainable_failure(result)  # Runner 재시도 대상인 500으로 남는다
+
+
+def test_provider_429_status_and_request_id_reach_safe_server_record(monkeypatch):
+    from src.ops import request_log
+
+    class RateLimitError(Exception):
+        status_code = 429
+        request_id = "req-rate-limit-123"
+
+    class Completions:
+        def create(self, **kwargs):
+            raise RateLimitError("private response body and API key")
+
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    monkeypatch.setattr(module, "_client", lambda: client)
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+    record = request_log.build_record(
+        question="MFC-L2885DW LCD 크기는?", request_id="runner-1", commit="test",
+        http_status=500, result=result, grounding_failure=False, latency_ms=1,
+    )
+
+    assert result.status == Status.GENERATION_ERROR
+    assert not module.is_abstainable_failure(result)
+    assert "RateLimitError" in record["error"]
+    assert "status_code=429" in record["error"]
+    assert "provider_request_id=req-rate-limit-123" in record["error"]
+    assert "private response body" not in record["error"]
+    assert "API key" not in record["error"]
+
+
+def test_provider_request_id_with_control_character_is_not_logged():
+    class RateLimitError(Exception):
+        status_code = 429
+        request_id = "req-safe\nsecret-value"
+
+    context = module._provider_error_context(RateLimitError("private response body"))
+
+    assert context == " (status_code=429)"
