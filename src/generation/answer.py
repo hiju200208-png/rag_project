@@ -254,11 +254,17 @@ def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> b
     """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다."""
     claim_tokens = _word_tokens(claim.replace(model, ""))
     for row in re.split(r"[\r\n|;•]+", text):
-        if not any(marker in row for marker in NEGATIVE_SUPPORT_MARKERS):
+        if not _has_negative_support_marker(row):
             continue
         if model in row or claim_tokens & _word_tokens(row):
             return True
     return False
+
+
+def _has_negative_support_marker(text: str) -> bool:
+    """Do not mistake the specification label '불가능 영역' for an unsupported feature."""
+    without_spec_label = re.sub(r"불가능\s*영역", "", text)
+    return any(marker in without_spec_label for marker in NEGATIVE_SUPPORT_MARKERS)
 
 
 def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
@@ -308,9 +314,9 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             model_claim = _model_claim_segment(plain_claim, model, requested_models)
             positive_support_claim = (
                 any(marker in model_claim for marker in POSITIVE_SUPPORT_MARKERS)
-                and not any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+                and not _has_negative_support_marker(model_claim)
             )
-            negative = any(marker in model_claim for marker in NEGATIVE_SUPPORT_MARKERS)
+            negative = _has_negative_support_marker(model_claim)
             model_chunks = [chunk for chunk in cited if model in chunk.applicable_models]
             # applicable_models는 이 청크가 모델에 적용된다는 뜻이지, 답변의 부정 결론까지
             # 자동으로 뒷받침한다는 뜻은 아니다. 긍정 사양 행을 인용해 "미지원"이라고

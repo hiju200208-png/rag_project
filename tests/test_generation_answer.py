@@ -278,6 +278,44 @@ def test_comparison_rejects_unrelated_chunks_even_with_valid_ids(monkeypatch):
     assert result.status == Status.GENERATION_ERROR
 
 
+def test_scan_unscannable_area_is_a_spec_label_not_an_unsupported_feature():
+    c = chunk("MAN-INKJET-CVT830#p67#02")
+    c.document_id = "MAN-INKJET-CVT830"
+    c.pdf_page = 67
+    c.section = "페이지 프린트 방식 > 문서 공급 > 스캔 불가능 영역"
+    c.applicable_models = ["DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"]
+    c.chunk_type = "table_row"
+    c.text = (
+        "용도 › 문서 크기 › 상단 (1) 하단 (3): 왼쪽 (2) 오른쪽 (4)\n"
+        "팩스 1 › A4 › 3mm: 3mm 2\n"
+        "팩스 1 › Letter: 4mm\n"
+        "복사 › 모든 용지 크기 › 3mm: 3mm\n"
+        "스캔 › 1mm: 1mm"
+    )
+    model = "DCP-T830DW"
+    assert module._claims_are_grounded(
+        f"{model}의 스캔 불가능 영역은 1mm입니다. [{c.chunk_id}]", [model], [c],
+    )
+    assert not module._claims_are_grounded(
+        f"{model}의 스캔 불가능 영역은 9mm입니다. [{c.chunk_id}]", [model], [c],
+    )
+    assert not module._claims_are_grounded(
+        f"{model}은 스캔할 수 없습니다. [{c.chunk_id}]", [model], [c],
+    )
+    heading = chunk("MAN-INKJET-CVT830#p67#01")
+    heading.document_id = c.document_id
+    heading.pdf_page = c.pdf_page
+    heading.section = c.section
+    heading.applicable_models = c.applicable_models
+    heading.text = (
+        "페이지의 스캔 불가능 영역은 사용 중인 응용 프로그램의 설정에 따라 다릅니다. "
+        "아래 그림은 일반적인 스캔 불가능 영역을 나타냅니다."
+    )
+    assert not module._claims_are_grounded(
+        f"{model}은 스캔할 수 없습니다. [{heading.chunk_id}]", [model], [heading],
+    )
+
+
 def test_model_exclusion_list_can_support_an_explicit_negative_claim(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p627#15")
     c.applicable_models = ["MFC-L2805DW"]
