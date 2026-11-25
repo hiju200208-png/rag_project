@@ -306,3 +306,23 @@ def test_figure_labels_not_table_rows(chunks, page, model):
     steps = [c for c in rows if model in c["applicable_models"] and c["chunk_type"] == "procedure"]
     assert len(steps) == 1
     assert "1. ID 카드면이 아래로" in steps[0]["text"] and "5. 흑백 시작" in steps[0]["text"]
+
+
+# ---- 표 안 국가 · 지역 제목 (11/25 Day-3 STRUCTURE: 적용 조건 유지)
+@pytest.mark.parametrize("value,region,absent", [
+    ("약 700페이지", "호주 및 뉴질랜드의 경우", "기타 국가의 경우"),      # 호주 · 뉴질랜드 전용 인박스 토너
+    ("(인도, 한국 및 필리핀 제외)", "기타 국가의 경우", "호주 및 뉴질랜드의 경우"),
+])
+def test_laser_630_supply_rows_keep_region_caption(chunks, value, region, absent):
+    rows = [line for c in on_page(chunks, LASER, 630) if c["chunk_type"] == "table_row"
+            for line in c["text"].splitlines() if value in line]
+    assert rows and all(line.startswith(f"{region} › ") for line in rows)
+    assert not any(absent in line.split(" › ")[0] for line in rows)
+
+
+def test_laser_630_region_tables_are_separate_chunks(chunks):
+    # 두 지역 표가 한 청크에 섞이지 않는다 (청크마다 지역 제목 하나)
+    for c in on_page(chunks, LASER, 630):
+        if c["chunk_type"] == "table_row":
+            heads = {line.split(" › ")[0] for line in c["text"].splitlines()}
+            assert len(heads & {"호주 및 뉴질랜드의 경우", "기타 국가의 경우"}) == 1, c["chunk_id"]
