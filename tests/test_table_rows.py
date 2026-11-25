@@ -41,3 +41,48 @@ def test_rows_without_model_list_keep_table_scope():
     pieces = rows(FAX_TABLE)
     assert by_text(pieces, "33,600 bps")["scope"] is None
     assert by_text(pieces, "최대 208 mm")["scope"] is None
+
+
+# ---- 쪽 경계 (#72 리뷰): 값이 다음 쪽으로 넘어가 조각이 나뉘어도 머리 칸 · 모델 목록 · 적용 범위는 두 조각에 모두 남아야 한다
+def pline(x, y, text, page, kind="small"):
+    return {"x0": x, "y0": y, "text": text, "kind": kind, "pdf_page": page, "printed_page": page - 7}
+
+
+def test_value_split_across_pages_keeps_head_and_scope_on_both_pieces():
+    # ADF형: "최대 20매"는 앞쪽 맨 아래, 조건 "용지: 80gsm"은 다음 쪽 맨 위
+    table = [pline(56, 700, "스캔 너비", 458), pline(296, 700, "최대 215.9mm", 458),
+             pline(56, 760, "자동 문서 공급장치(ADF)", 458), pline(296, 760, "최대 20매", 458),
+             pline(296, 60, "용지: 80gsm", 459)]
+    adf = [p for p in rows(table) if p["text"].startswith("자동 문서 공급장치(ADF): ")]
+    assert [(p["text"], p["pdf_page"]) for p in adf] == [
+        ("자동 문서 공급장치(ADF): 최대 20매", 458), ("자동 문서 공급장치(ADF): 용지: 80gsm", 459)]
+    assert adf[0]["scope"] == adf[1]["scope"]
+
+
+def test_head_scope_on_previous_page_applies_to_value_on_next_page():
+    # 레이저 622 → 623형: 머리 칸과 모델 목록은 앞쪽 맨 아래, 값은 다음 쪽 맨 위
+    table = [pline(56, 700, "소비 전력", 622), pline(158, 700, "인쇄", 622), pline(326, 700, "약 470 W", 622),
+             pline(158, 760, "복사", 622), pline(158, 772, "(DCP-L2640DW/HL-L2480DW)", 622),
+             pline(326, 60, "25 °C에서 약 490 W", 623)]
+    copy = [p for p in rows(table) if "490 W" in p["text"]]
+    assert len(copy) == 1 and copy[0]["pdf_page"] == 623
+    assert copy[0]["text"].startswith("소비 전력 › 복사")
+    assert set(copy[0]["scope"].split("/")) == {"DCP-L2640DW", "HL-L2480DW"}
+
+
+def test_model_item_split_across_pages_keeps_model_note_and_scope():
+    # 잉크젯 456 → 457형: 모델 목록으로 시작한 항목의 값 일부가 다음 쪽으로 넘어감
+    table = [pline(56, 700, "소비 전력", 456), pline(296, 700, "•", 456, kind="bullet"),
+             pline(311, 700, "(MFC-T930DW/MFC-T935DW)", 456), pline(311, 712, "복사: 약 16W", 456),
+             pline(311, 60, "전원 Off: 약 0.10W", 457)]
+    parts = [p for p in rows(table) if "MFC-T930DW" in p["text"]]
+    assert [(p["text"], p["pdf_page"]) for p in parts] == [
+        ("소비 전력 (MFC-T930DW, MFC-T935DW): 복사: 약 16W", 456),
+        ("소비 전력 (MFC-T930DW, MFC-T935DW): 전원 Off: 약 0.10W", 457)]
+    assert {p["scope"] for p in parts} == {"MFC-T930DW/MFC-T935DW"}
+
+
+def test_value_on_one_page_is_not_split():
+    table = [pline(56, 100, "자동 문서 공급장치(ADF)", 458), pline(296, 100, "최대 20매", 458),
+             pline(296, 112, "용지: 80gsm", 458)]
+    assert [(p["text"], p["pdf_page"]) for p in rows(table)] == [("자동 문서 공급장치(ADF): 최대 20매 용지: 80gsm", 458)]
