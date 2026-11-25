@@ -1,4 +1,4 @@
-"""서버 PC 준비: 명령 하나로 패키지·키·PDF 확인 → 쪽 추출 → 청크 → 색인 → 커밋 확인.
+"""서버 PC 준비: 명령 하나로 패키지·키·PDF 확인 → 쪽 추출 → 청크 → 색인 → 근거 보충 파일 → 커밋 확인.
 
 공식 평가는 "제출한 main 커밋 == 실행 중인 코드"여야 하고, PDF·청크·색인은 저장소에 없다.
 그래서 서버 PC에서는 제출할 커밋을 받은 뒤 이 명령으로 데이터를 다시 만든다.
@@ -233,6 +233,41 @@ def index_step(build: bool, strict: bool) -> None:
         report("[실패]", "색인", "build_index --check 실패 - 색인이 없거나 청크와 다름 (위 출력 확인)")
 
 
+def supplements_step(build: bool, strict: bool) -> None:
+    """생성 근거 보충 파일(누락 각주·도해 라벨·표 모델 칸)을 청크 뒤에 만들고, 지금 청크와 맞는지 확인한다.
+
+    파일은 설명서 문장을 담아 저장소에 없으므로 서버 PC에서 매번 만든다. 없으면 서버는 보충 없이 돌지만
+    각주 조건·도해 치수 질문에서 보류·오답이 날 수 있어 제출 준비에서는 [실패].
+    청크를 다시 만들어 chunk_id가 바뀌었는데 옛 파일이 남아 있으면 해당 보충이 조용히 빠지므로 이것도 확인한다.
+    """
+    from src.common.config import GENERATION
+    from src.data.context_supplements import SUPPLEMENTS_PATH
+
+    if not GENERATION.get("context_supplements", False):
+        report("[OK]", "근거 보충", "설정에서 꺼져 있음 (GENERATION['context_supplements'])")
+        return
+    level = "[실패]" if strict else "[경고]"
+    if build and not run("src.data.context_supplements"):
+        report(level, "근거 보충", "보충 파일 생성 실패 (위 출력 확인)")
+        return
+    path = ROOT / SUPPLEMENTS_PATH.relative_to(SUPPLEMENTS_PATH.parents[2])
+    if not path.exists():
+        report(level, "근거 보충", f"{path.relative_to(ROOT)} 없음 → python -m src.data.context_supplements")
+        return
+    supplements = json.loads(path.read_text(encoding="utf-8"))
+    chunks_path = PROCESSED_DIR / "chunks.jsonl"
+    chunk_ids = ({json.loads(line)["chunk_id"] for line in chunks_path.read_text(encoding="utf-8").splitlines() if line}
+                 if chunks_path.exists() else set())
+    stale = [cid for cid in supplements if cid not in chunk_ids]
+    if stale:
+        report(level, "근거 보충", f"지금 청크에 없는 chunk_id {len(stale)}개 (예: {stale[0]}) - 청크를 다시 만든 뒤 "
+               "python -m src.data.context_supplements로 다시 만드세요")
+    elif not supplements:
+        report("[경고]", "근거 보충", "보충할 청크 0개 - PDF·청크가 바뀌었는지 확인")
+    else:
+        report("[OK]", "근거 보충", ("생성 후 " if build else "") + f"{len(supplements)}개 청크 보충")
+
+
 def git(*args: str) -> str | None:
     """git 명령의 출력. 실패하면 None."""
     try:
@@ -287,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     check_chunks()
     if sources_ok:
         index_step(build=not args.check, strict=strict)
+        supplements_step(build=not args.check, strict=strict)
     else:
         report("[실패]", "색인", "PDF 원본 확인 실패로 건너뜀")
     check_git(strict)

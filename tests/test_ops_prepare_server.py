@@ -263,3 +263,44 @@ def test_404_not_retried(monkeypatch, tmp_path, fake_clock):
     monkeypatch.setattr(ps, "fetch", fetch)
     ps.download()
     assert len(calls) == 1 and statuses("PDF 받기") == ["[실패]"]
+
+
+# --- 근거 보충 파일 (Day-3) ------------------------------------------------------
+def _write_supplements(tmp_path, monkeypatch, supplements, chunk_ids):
+    processed = tmp_path / "data" / "processed"
+    processed.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ps, "PROCESSED_DIR", processed)
+    (processed / "chunks.jsonl").write_text(
+        "\n".join(json.dumps({"chunk_id": cid}) for cid in chunk_ids), encoding="utf-8")
+    if supplements is not None:
+        (processed / "context_supplements.json").write_text(json.dumps(supplements), encoding="utf-8")
+
+
+def test_supplements_built_after_index_and_matched_to_chunks(monkeypatch, tmp_path):
+    _write_supplements(tmp_path, monkeypatch, {"A#p1#01": "[각주 1] x"}, ["A#p1#01", "A#p2#01"])
+    calls = fake_run(monkeypatch)
+    ps.supplements_step(build=True, strict=True)
+    assert calls == [("src.data.context_supplements",)]
+    assert statuses("근거 보충") == ["[OK]"]
+
+
+@pytest.mark.parametrize("strict,expect", [(True, "[실패]"), (False, "[경고]")])
+def test_missing_supplements_file(monkeypatch, tmp_path, strict, expect):
+    _write_supplements(tmp_path, monkeypatch, None, ["A#p1#01"])
+    fake_run(monkeypatch)
+    ps.supplements_step(build=False, strict=strict)
+    assert statuses("근거 보충") == [expect]
+
+
+def test_stale_supplements_after_rechunk_fail(monkeypatch, tmp_path):
+    _write_supplements(tmp_path, monkeypatch, {"OLD#p9#01": "[각주 1] x"}, ["A#p1#01"])
+    fake_run(monkeypatch)
+    ps.supplements_step(build=False, strict=True)
+    assert statuses("근거 보충") == ["[실패]"]
+
+
+def test_supplements_build_failure(monkeypatch, tmp_path):
+    _write_supplements(tmp_path, monkeypatch, None, ["A#p1#01"])
+    fake_run(monkeypatch, fail={("src.data.context_supplements",)})
+    ps.supplements_step(build=True, strict=True)
+    assert statuses("근거 보충") == ["[실패]"]
