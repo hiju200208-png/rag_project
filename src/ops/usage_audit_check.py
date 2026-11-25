@@ -1,9 +1,16 @@
-"""Read-only reconciliation of call journals and the existing API request log."""
+"""Read-only, strict reconciliation of call journals and the API request log.
+
+Every API row in scope must link (usage_audit_id) to exactly one complete journal
+invocation whose raw usage matches the reported totals. Unlinked, duplicate or
+invalid links fail. An empty scope fails. Legacy rows are excluded only by an
+explicit --since boundary; rows whose time cannot be read stay in scope.
+"""
 from __future__ import annotations
 
 import argparse
 import json
 from collections import Counter, defaultdict
+from datetime import datetime
 from pathlib import Path
 
 from src.common.usage_audit import _usage_reason
@@ -25,8 +32,23 @@ def read_rows(path: Path) -> tuple[list[dict], int]:
     return rows, invalid
 
 
-def verify(journal: list[dict], api_rows: list[dict]) -> dict:
+def _before(row: dict, since: datetime | None) -> bool:
+    """True only when the row has a readable timezone-aware ts strictly before since."""
+    if since is None:
+        return False
+    try:
+        ts = datetime.fromisoformat(row["ts"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return ts.tzinfo is not None and ts < since
+
+
+def verify(journal: list[dict], api_rows: list[dict], since: datetime | None = None) -> dict:
     """Count issues without printing request IDs, prompts or evidence text."""
+    excluded_journal = sum(_before(r, since) for r in journal)
+    excluded_api = sum(_before(r, since) for r in api_rows)
+    journal = [r for r in journal if not _before(r, since)]
+    api_rows = [r for r in api_rows if not _before(r, since)]
     groups = defaultdict(list)
     invalid = 0
     for row in journal:
@@ -36,10 +58,13 @@ def verify(journal: list[dict], api_rows: list[dict]) -> dict:
             continue
         groups[iid].append(row)
     api_groups = defaultdict(list)
+    unlinked = 0
     for row in api_rows:
         iid = row.get("usage_audit_id")
         if isinstance(iid, str) and iid:
             api_groups[iid].append(row)
+        else:
+            unlinked += 1  # missing or invalid link inside scope: never a pass
     counts = Counter()
     for iid in set(groups) | set(api_groups):
         records = groups[iid]
@@ -80,28 +105,51 @@ def verify(journal: list[dict], api_rows: list[dict]) -> dict:
             counts["aggregate_mismatch_or_incomplete"] += 1
             continue
         counts["verified"] += 1
-    return {"invocations": len(set(groups) | set(api_groups)), "invalid_journal_rows": invalid,
-            "legacy_or_unlinked_api_rows": len(api_rows) - sum(map(len, api_groups.values())),
-            "results": dict(sorted(counts.items()))}
+    invocations = len(set(groups) | set(api_groups))
+    result = {"mode": "strict", "since": since.isoformat() if since else None,
+              "excluded_before_since": {"journal_rows": excluded_journal, "api_rows": excluded_api},
+              "api_rows_in_scope": len(api_rows), "invocations": invocations,
+              "invalid_journal_rows": invalid, "unlinked_api_rows": unlinked,
+              "results": dict(sorted(counts.items()))}
+    return result
+
+
+def passed(result: dict) -> bool:
+    """Strict pass: a non-empty scope where every invocation and every API row verifies."""
+    return bool(result["invocations"] > 0 and result["api_rows_in_scope"] > 0
+                and not result.get("malformed_journal_lines") and not result.get("malformed_api_lines")
+                and not result["invalid_journal_rows"] and not result["unlinked_api_rows"]
+                and result["results"].get("verified", 0) == result["invocations"] == result["api_rows_in_scope"])
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--journal", required=True, type=Path)
     parser.add_argument("--api-log", required=True, type=Path)
+    parser.add_argument("--since", help="exclude rows strictly before this timezone-aware ISO time "
+                        "(e.g. 2026-11-25T13:00+09:00). Use an isolated log file when possible.")
     args = parser.parse_args()
+    since = None
+    if args.since:
+        try:
+            since = datetime.fromisoformat(args.since)
+        except ValueError:
+            since = None
+        if since is None or since.tzinfo is None:
+            print("INVALID: --since needs a timezone-aware ISO time")
+            return 2
     try:
         journal, jbad = read_rows(args.journal)
         api, abad = read_rows(args.api_log)
     except OSError as exc:
         print(f"UNAVAILABLE: {type(exc).__name__}")
         return 2
-    result = verify(journal, api)
+    result = verify(journal, api, since)
     result["malformed_journal_lines"] = jbad
     result["malformed_api_lines"] = abad
+    result["passed"] = passed(result)
     print(json.dumps(result, indent=2, ensure_ascii=True))
-    return 0 if (result["invocations"] > 0 and not jbad and not abad and not result["invalid_journal_rows"]
-                 and result["results"].get("verified", 0) == result["invocations"]) else 1
+    return 0 if result["passed"] else 1
 
 
 if __name__ == "__main__":

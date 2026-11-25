@@ -180,4 +180,133 @@ def test_offline_verifier_does_not_treat_legacy_as_zero():
 
     result = verify([], [{"input_tokens": 20, "output_tokens": 2}])
     assert result["invocations"] == 0
-    assert result["legacy_or_unlinked_api_rows"] == 1
+    assert result["unlinked_api_rows"] == 1
+
+
+# --- strict CLI (review P1: false success) ---
+def one_request(path, request_id="r1", n=10, m=3):
+    with audit.capture(request_id, path=path) as scope:
+        audit.call("rerank", lambda: response(usage(n, m)))
+        scope.reconcile(n, m)
+    return scope.invocation_id
+
+
+def run_cli(tmp_path, journal_path, api_rows, *extra, raw_api=None):
+    import sys
+
+    from src.ops import usage_audit_check as chk
+    api = tmp_path / "api.jsonl"
+    api.write_text(raw_api if raw_api is not None else "".join(json.dumps(r) + "\n" for r in api_rows),
+                   encoding="utf-8")
+    old = sys.argv
+    sys.argv = ["usage_audit_check", "--journal", str(journal_path), "--api-log", str(api), *extra]
+    try:
+        return chk.main()
+    finally:
+        sys.argv = old
+
+
+def test_cli_linked_request_passes(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    assert run_cli(tmp_path, j, [{"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3}]) == 0
+
+
+def test_cli_new_unlinked_api_row_fails(tmp_path, capsys):
+    # Review counterexample: one linked request + one API row without usage_audit_id → previously exit 0
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    rows_ = [{"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3},
+             {"input_tokens": 5, "output_tokens": 1}]
+    assert run_cli(tmp_path, j, rows_) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["unlinked_api_rows"] == 1 and out["passed"] is False
+
+
+@pytest.mark.parametrize("bad_id", ["", 123, None])
+def test_cli_invalid_link_fails(tmp_path, bad_id):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    rows_ = [{"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3},
+             {"usage_audit_id": bad_id, "input_tokens": 1, "output_tokens": 1}]
+    assert run_cli(tmp_path, j, rows_) == 1
+
+
+def test_cli_legacy_excluded_only_with_explicit_since(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    legacy = {"ts": "2026-11-24T10:00:00+09:00", "input_tokens": 5, "output_tokens": 1}
+    linked = {"ts": "2099-01-01T00:00:00+09:00", "usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3}
+    assert run_cli(tmp_path, j, [legacy, linked]) == 1                      # no boundary → fails
+    assert run_cli(tmp_path, j, [legacy, linked], "--since", "2026-11-25T00:00+09:00") == 0
+
+
+def test_cli_missing_link_inside_scope_fails(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    rows_ = [{"ts": "2099-01-01T00:00:00+09:00", "usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3},
+             {"ts": "2099-01-01T00:01:00+09:00", "input_tokens": 5, "output_tokens": 1}]
+    assert run_cli(tmp_path, j, rows_, "--since", "2026-11-25T00:00+09:00") == 1
+
+
+@pytest.mark.parametrize("ts", [None, "not-a-time", "2026-11-24T10:00:00"])
+def test_cli_unreadable_time_stays_in_scope(tmp_path, ts):
+    # A row cannot be hidden from the check by a missing, malformed or naive timestamp
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    unlinked = {"input_tokens": 5, "output_tokens": 1, **({"ts": ts} if ts else {})}
+    rows_ = [{"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3}, unlinked]
+    assert run_cli(tmp_path, j, rows_, "--since", "2026-11-25T00:00+09:00") == 1
+
+
+@pytest.mark.parametrize("since", ["2026-11-25T00:00", "yesterday"])
+def test_cli_rejects_naive_or_bad_since(tmp_path, since):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    assert run_cli(tmp_path, j, [{"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3}],
+                   "--since", since) == 2
+
+
+def test_cli_empty_scope_fails(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    j.write_text("", encoding="utf-8")
+    assert run_cli(tmp_path, j, []) == 1
+    iid = one_request(j)
+    old = {"ts": "2026-11-24T10:00:00+09:00", "usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3}
+    # Everything excluded by --since (API row before; journal rows are "now", so they stay and fail alone)
+    assert run_cli(tmp_path, j, [old], "--since", "2026-11-25T00:00+09:00") == 1
+
+
+def test_cli_malformed_jsonl_fails(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    good = json.dumps({"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3})
+    assert run_cli(tmp_path, j, None, raw_api=good + "\n{broken\n") == 1
+    with j.open("a", encoding="utf-8") as f:
+        f.write("[1, 2]\n")
+    assert run_cli(tmp_path, j, None, raw_api=good + "\n") == 1
+
+
+def test_cli_duplicate_api_link_and_duplicate_call_fail(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    row = {"usage_audit_id": iid, "input_tokens": 10, "output_tokens": 3}
+    assert run_cli(tmp_path, j, [row, row]) == 1
+    journal = rows(j)
+    call_end = next(r for r in journal if r["event"] == "call_finished")
+    with j.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(call_end) + "\n")                                   # same call recorded twice
+    assert run_cli(tmp_path, j, [row]) == 1
+
+
+def test_cli_aggregate_mismatch_fails(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    iid = one_request(j)
+    assert run_cli(tmp_path, j, [{"usage_audit_id": iid, "input_tokens": 9, "output_tokens": 3}]) == 1
+
+
+def test_cli_journal_without_api_row_fails(tmp_path):
+    j = tmp_path / "audit.jsonl"
+    one_request(j)
+    iid2 = one_request(j, "r2")
+    assert run_cli(tmp_path, j, [{"usage_audit_id": iid2, "input_tokens": 10, "output_tokens": 3}]) == 1
