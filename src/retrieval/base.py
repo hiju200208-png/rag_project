@@ -294,6 +294,22 @@ def _message_index(store: ChunkStore) -> list[tuple[str, frozenset[str], str]]:
     return index
 
 
+# 메시지 이름이 '화면에 뜬 메시지'로 쓰였다는 표지: 이름을 괄호·따옴표로 감쌌거나, 바로 뒤에 표시 동사가 온다.
+# 이름만 겹치는 일반 질문("수동 급지 슬롯 용지 무게")은 제외한다 (11/25 점검: 768문항 중 5건 오작동 → 0건)
+_MSG_OPEN = "[('\"‘“「"
+_MSG_CUE_RE = re.compile(r"^.{0,4}?(?:메시지|메세지|오류|에러|표시|뜨|떠|떴|나타|나와|나옵|화면|LCD)")
+
+
+def _named_as_message(q: str, key: str) -> bool:
+    start = 0
+    while (pos := q.find(key, start)) >= 0:
+        before = q[pos - 1] if pos > 0 else ""
+        if before in _MSG_OPEN or _MSG_CUE_RE.match(q[pos + len(key):]):
+            return True
+        start = pos + 1
+    return False
+
+
 def ensure_error_message(query: str, hits: Hits, store: ChunkStore, models: list[str], position: int, k: int) -> Hits:
     """질문에 LCD 메시지 이름("토너 부족", [크기 오류 DX] 등)이 그대로 있으면 그 메시지가 적힌 메시지 표 행을
     position 위치 안으로 올린다 (질문 모델에 적용되는 행만, 추가 API 호출 0).
@@ -301,7 +317,7 @@ def ensure_error_message(query: str, hits: Hits, store: ChunkStore, models: list
     q = re.sub(r"\s+", "", query)
     wanted = []
     for cid, applicable, key in _message_index(store):
-        if key in q and (not models or applicable & set(models)):
+        if key in q and (not models or applicable & set(models)) and _named_as_message(q, key):
             wanted.append((len(key), cid))  # 긴 이름 우선 (아래 정렬)
     if not wanted:
         return hits

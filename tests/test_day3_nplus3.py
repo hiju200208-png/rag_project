@@ -63,3 +63,16 @@ def test_spec_page_with_same_values_is_added_once(monkeypatch):
     out = module._augment_spec_evidence([body], [body, other, spec], "약 15,000페이지입니다. [L#p514#01]")
     assert [c.chunk_id for c in out] == ["L#p514#01", "L#p631#02"]
     assert module._augment_spec_evidence([body], [body, other], "메뉴를 누릅니다.") == [body]
+
+
+def test_message_name_used_as_plain_words_does_not_trigger():
+    store = ChunkStore([_c("L#p443#02", "[수동 급지] › 수동 급지 슬롯에 용지가 없습니다.: 용지를 넣으십시오.", page=443)])
+    hits = [("a", 1.0), ("b", 0.9)]
+    assert base.ensure_error_message("DCP-L2605DW 수동 급지 슬롯 용지 용량은?", hits, store, ["DCP-L2605DW"], 2, 20) == hits
+    assert base.ensure_error_message("DCP-L2605DW에 수동 급지 메시지가 떠요", hits, store, ["DCP-L2605DW"], 2, 20)[1][0] == "L#p443#02"
+    assert base.ensure_error_message("DCP-L2605DW에 '수동 급지'가 표시돼요", hits, store, ["DCP-L2605DW"], 2, 20)[1][0] == "L#p443#02"
+
+
+def test_unquoted_toner_low_with_display_verb_triggers():
+    out = base.ensure_error_message("DCP-L2605DW 토너 부족이 뜨면 인쇄를 멈춰야 하나요?", HITS, STORE, ["DCP-L2605DW"], 2, 20)
+    assert out[1][0] == "L#p445#01"
