@@ -99,6 +99,8 @@ def rec(b, rid):
     (lambda b: rec(b, FN3).update(scope_id=f"{DOC}#p61#fn2"), "document/scope mismatch"),
     (lambda b: b["edges"][0].update(applicable_models=["DCP-T530DW"]), "outside intersection"),
     (lambda b: b["edges"][0].update(verified=True), "verified edge with unverified end"),
+    (lambda b: rec(b, ROW).update(verified=True), "verified=true requires review_status=reviewed"),
+    (lambda b: b["edges"][0].update(verified=True, review_status="auto_checked"), "requires review_status=reviewed"),
     (lambda b: b["edges"].append({**b["edges"][0], "to_record_id": "nope"}), "missing end record"),
     (lambda b: b.update(corpus_fingerprint="0" * 64), "corpus_fingerprint"),
     (lambda b: b.update(production_enabled=True), "production_enabled"),

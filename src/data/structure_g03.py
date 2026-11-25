@@ -146,6 +146,9 @@ def validate(bundle: dict, chunks: list[dict], *, fingerprint: str | None = None
                 problems.append(f"{rid}: anchor {cid} document mismatch")
             elif models - set(c["applicable_models"]):
                 problems.append(f"{rid}: models {sorted(models - set(c['applicable_models']))} not in anchor {cid}")
+        if r.get("verified") is True and r.get("review_status") != "reviewed":
+            # #74 로더와 같은 계약: 하나라도 있으면 번들 전체 invalid (부분 사용 금지, 기존 검색으로 fallback)
+            problems.append(f"{rid}: verified=true requires review_status=reviewed")
         pages = [s["pdf_page"] for s in r.get("source_spans", [])]
         if any(not 1 <= p <= doc["pages"] for p in pages):
             problems.append(f"{rid}: page out of range {pages}")
@@ -163,6 +166,8 @@ def validate(bundle: dict, chunks: list[dict], *, fingerprint: str | None = None
             problems.append(f"{key}: edge models outside intersection")
         if not e["applicable_models"]:
             problems.append(f"{key}: empty edge models")
+        if e["verified"] is True and e.get("review_status") != "reviewed":
+            problems.append(f"{key}: verified=true requires review_status=reviewed")
         if e["verified"] and not (a["verified"] and b["verified"]):
             problems.append(f"{key}: verified edge with unverified end")
     return problems
