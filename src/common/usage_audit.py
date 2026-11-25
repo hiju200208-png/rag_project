@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from uuid import uuid4
 
@@ -74,22 +75,26 @@ class Audit:
     pending: list[dict] = field(default_factory=list)
     invocation_id: str = field(default_factory=lambda: uuid4().hex)
     calls: list[dict] = field(default_factory=list)
+    ordinals: Iterator[int] = field(default_factory=lambda: count(1))
     write_errors: int = 0
     reported: tuple[int, int] | None = None
     outcome: str = "request_interrupted"
 
     def emit(self, event: str, **payload) -> None:
+        from src.retrieval.telemetry import span
+
         row = {"version": 1, "event": event, "ts": _now(),
                "invocation_id": self.invocation_id, "request_id": self.request_id, **payload}
         try:
-            line = json.dumps(row, ensure_ascii=False, allow_nan=False)
-            if self.store is not None:
-                self.pending.append(json.loads(line))
-                return
-            with _LOCK:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                with self.path.open("a", encoding="utf-8") as f:
-                    f.write(line + "\n")
+            with span("usage_audit_io"):
+                line = json.dumps(row, ensure_ascii=False, allow_nan=False)
+                if self.store is not None:
+                    self.pending.append(json.loads(line))
+                    return
+                with _LOCK:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    with self.path.open("a", encoding="utf-8") as f:
+                        f.write(line + "\n")
         except (OSError, TypeError, ValueError) as exc:
             self.write_errors += 1
             print(f"[usage_audit] write failed: {type(exc).__name__}", file=sys.stderr)
@@ -100,7 +105,10 @@ class Audit:
             return
         rows, self.pending = self.pending, []
         try:
-            self.store(rows)
+            from src.retrieval.telemetry import span
+
+            with span("usage_audit_io"):
+                self.store(rows)
         except Exception as exc:  # noqa: BLE001 - 기록 실패가 Runner 응답을 막으면 안 된다
             self.write_errors += 1
             print(f"[usage_audit] store failed: {type(exc).__name__}", file=sys.stderr)
@@ -155,8 +163,8 @@ def capture(request_id: str | None, *, path: Path,
 
 
 @contextmanager
-def phase(name: str) -> Iterator[None]:
-    token = _PHASE.set(name)
+def phase(name: str, *, default: bool = False) -> Iterator[None]:
+    token = _PHASE.set((_PHASE.get() or name) if default else name)
     try:
         yield
     finally:
@@ -170,13 +178,17 @@ def call[**P, T](stage: str, fn: Callable[P, T], /, *args: P.args, **kwargs: P.k
         return fn(*args, **kwargs)
     call_id = uuid4().hex
     common = {"call_id": call_id, "stage": stage, "phase": _PHASE.get(),
+              "sdk_ordinal": next(audit.ordinals),
               "requested_model": _string(kwargs.get("model")), "started_at": _now()}
     audit.emit("call_started", **common)
     started = time.monotonic_ns()
     response = None
     error = None
     try:
-        response = fn(*args, **kwargs)
+        from src.retrieval.telemetry import span
+
+        with span(f"sdk:{_PHASE.get() or stage}"):
+            response = fn(*args, **kwargs)
         return response
     except BaseException as exc:
         error = exc
@@ -192,6 +204,9 @@ def call[**P, T](stage: str, fn: Callable[P, T], /, *args: P.args, **kwargs: P.k
             raw, reason = None, f"sdk_exception:{type(error).__name__}"
             provider_id = _string(getattr(error, "request_id", None))
         record = {**common, "finished_at": _now(), "latency_ms": round(latency, 3),
+                  "sdk_outcome": "success" if error is None else "failure",
+                  "sdk_internal_retries": None,
+                  "service_tier": _string(getattr(response, "service_tier", None)),
                   "provider_request_id": provider_id,
                   "request_id_source": "provider" if provider_id else "internal_call_id",
                   "response_id": _string(getattr(response, "id", None)),

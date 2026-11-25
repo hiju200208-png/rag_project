@@ -32,6 +32,7 @@ class SearchTrace:
     recovery_searches: int | None = None
     context_k: int | None = None
     candidate_count: int | None = None
+    rank_lists: list[dict] = field(default_factory=list)
 
     def snapshot(self) -> dict:
         from dataclasses import asdict
@@ -49,6 +50,8 @@ class RequestTrace:
     searches: list[SearchTrace] = field(default_factory=list)
     context: dict | None = None
     context_attempts: list[dict] = field(default_factory=list)
+    exclusive_stages: dict[str, dict] = field(default_factory=dict)
+    search_reuses: int = 0
 
     def snapshot(self) -> dict:
         result = {"version": 1, "searches": [s.snapshot() for s in self.searches]}
@@ -56,11 +59,15 @@ class RequestTrace:
             result["context"] = self.context
         if self.context_attempts:
             result["context_attempts"] = self.context_attempts.copy()
+        if self.exclusive_stages:
+            result["exclusive_stages"] = self.exclusive_stages
+        result["search_reuses"] = self.search_reuses
         return result
 
 
 _REQUEST: ContextVar[RequestTrace | None] = ContextVar("retrieval_request", default=None)
 _ACTIVE: ContextVar[SearchTrace | None] = ContextVar("retrieval_search", default=None)
+_FRAME: ContextVar[list | None] = ContextVar("request_timing_frame", default=None)
 CONTEXT_PHASES = frozenset({"initial", "correction", "reconfirm"})
 
 
@@ -114,23 +121,74 @@ def capture() -> Iterator[RequestTrace]:
     trace = RequestTrace()
     token = _REQUEST.set(trace)
     active = _ACTIVE.set(None)
+    frame = _FRAME.set(None)
     try:
         yield trace
     finally:
+        _FRAME.reset(frame)
         _ACTIVE.reset(active)
         _REQUEST.reset(token)
+
+
+@contextmanager
+def span(stage: str) -> Iterator[None]:
+    request = _REQUEST.get()
+    if request is None:
+        yield
+        return
+    parent = _FRAME.get()
+    child_time = [0.0]
+    token = _FRAME.set(child_time)
+    start = time.perf_counter()
+    stat = request.exclusive_stages.setdefault(stage, {"calls": 0, "errors": 0, "ms": 0.0})
+    stat["calls"] += 1
+    try:
+        yield
+    except BaseException:
+        stat["errors"] += 1
+        raise
+    finally:
+        elapsed = time.perf_counter() - start
+        stat["ms"] += max(0.0, elapsed - child_time[0]) * 1000
+        if parent is not None:
+            parent[0] += elapsed
+        _FRAME.reset(token)
+
+
+def search_reuse() -> None:
+    if (trace := _REQUEST.get()) is not None:
+        trace.search_reuses += 1
+
+
+def _rank_list(stage, args, kwargs, result) -> dict:
+    row = {"stage": stage, "top20": [cid for cid, _ in result[:20]], "k": kwargs.get("k")}
+    if stage in {"bm25", "bm25_spec"}:
+        row["query_sha256"] = hashlib.sha256(args[0].encode()).hexdigest()
+        allowed = kwargs.get("allowed")
+        row["scope_count"] = len(allowed) if allowed is not None else None
+        row["scope_sha256"] = hashlib.sha256("\n".join(sorted(allowed)).encode()).hexdigest() if allowed else None
+    if stage == "vector":
+        row["models"] = kwargs.get("models")
+    return row
 
 
 def observe[**P, T](stage: str, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """Measure a call without changing its result, arguments or exception."""
     trace = _ACTIVE.get()
     if trace is None:
-        return fn(*args, **kwargs)
+        with span(stage):
+            return fn(*args, **kwargs)
     stat = trace.stages.setdefault(stage, {"calls": 0, "errors": 0, "ms": 0.0})
     stat["calls"] += 1
     start = time.perf_counter()
     try:
-        return fn(*args, **kwargs)
+        with span(stage):
+            result = fn(*args, **kwargs)
+        if (stage in {"bm25", "bm25_spec", "vector", "rrf"} and isinstance(result, list)
+                and all(isinstance(hit, (list, tuple)) and len(hit) == 2 for hit in result)
+                and (stage not in {"bm25", "bm25_spec"} or args and isinstance(args[0], str))):
+            trace.rank_lists.append(_rank_list(stage, args, kwargs, result))
+        return result
     except BaseException:
         stat["errors"] += 1
         raise
