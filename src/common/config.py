@@ -123,8 +123,11 @@ RETRIEVAL = {
 MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 # 공식 API(/agent/invoke)와 answer()의 기본 검색 구성. 11/24 2차 제출부터 C (단일 모델 질문만 재정렬, 비교·모델 미지정은 B 순서).
 # 근거: #39 격리 서버 회귀 (같은 색인 07cce650c928) — Composite B → C: DEV10 93.0 → 100, 자체29 95.2 → 96.5,
-# 자체96 83.0 → 85.7, 오류·타임아웃 0, 응답 최대 12.2초. 되돌릴 때는 "B_hybrid"로 바꾼다.
-AGENT_RETRIEVAL_CONFIG = "C_rerank"
+# 자체96 83.0 → 85.7, 오류·타임아웃 0, 응답 최대 12.2초.
+# 11/25 Day-3부터 B_hybrid (재정렬 끔): 공지 #727 토큰 조정. Day-3 v2 100문항 2회 회귀(1,824 c1e096e) —
+# 토큰/문항 C 5,667 → B 2,236 (−61%), 기본(문항별 낮은 점수) 81.5 → 81.2, 재현성 94.4 → 97.1.
+# 정답형 보류가 회차마다 흔들림(16/9). 재정렬을 다시 켤 때는 "C_rerank"로 바꾼다.
+AGENT_RETRIEVAL_CONFIG = "B_hybrid"
 
 # --- 생성 (황지나) ---  API 키는 OpenAI만 사용 가능
 GENERATION = {
