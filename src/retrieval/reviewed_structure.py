@@ -70,8 +70,17 @@ def _condition_path(requirement: PackRequirement, path: tuple[str, ...]) -> str 
     return base if set(conditions) <= words else None
 
 
-def resolve_conditional(requirements, records, ranked, reviewed_root_ids) -> tuple[LinkResult, tuple[PackRequirement, ...]]:
-    """Resolve only exact, unique in-pool rows and preserve their complete edges."""
+def resolve_conditional(requirements, records, ranked, reviewed_root_ids, *,
+                        max_external_chunks: int = 0) -> tuple[LinkResult, tuple[PackRequirement, ...]]:
+    """Resolve unique in-pool roots; explicit reviewed links may opt into bounded expansion.
+
+    Default is unchanged. An external target is not a retrieval hit and must be
+    checked against the trusted corpus by the caller before packing.
+    """
+    if type(max_external_chunks) is not int or max_external_chunks < 0:
+        raise ValueError("invalid external evidence budget")
+    ranked = set(ranked)
+    external = set()
     selected = {}
     proved = []
     for req in requirements:
@@ -87,8 +96,10 @@ def resolve_conditional(requirements, records, ranked, reviewed_root_ids) -> tup
         linked = resolve_links(records, (root.record_id,), models=(req.model,), item_terms=(term,))
         if linked.state != "candidate":
             return linked, ()
-        if set(linked.chunk_ids) - set(ranked):
-            return LinkResult("fallback", reason="required_group_incomplete_in_pool"), ()
+        external.update(set(linked.chunk_ids) - ranked)
+        if len(external) > max_external_chunks:
+            return LinkResult("fallback", reason="required_group_incomplete_in_pool" if not max_external_chunks
+                              else "external_evidence_budget"), ()
         selected.update((row.record_id, row) for row in linked.records)
         if len(selected) > 20:
             return LinkResult("fallback", reason="combined_record_budget"), ()

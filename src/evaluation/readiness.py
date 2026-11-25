@@ -11,12 +11,13 @@ from pathlib import Path
 
 from src.common.config import EVIDENCE_SCORED
 from src.evaluation import efficiency, metrics, reviewed_claims
+from src.evaluation.dispatch_evidence import verify_dispatch_links
 from src.evaluation.run import file_sha256, load_questions, read_log
 from src.ops.request_log import question_fingerprint
 from src.ops.usage_audit_check import passed, verify
 from src.retrieval import evidence_eval
 from src.retrieval.corpus import chunks_fingerprint, load_chunks
-from src.retrieval.telemetry import CONTEXT_PHASES
+from src.retrieval.telemetry import CONTEXT_PHASES, structural_context_valid
 
 CONTROLS = ("corpus_fingerprint", "corpus_count", "settings", "evidence_fingerprint", "index_fingerprint")
 SETTINGS = (
@@ -208,11 +209,17 @@ def join_usage(rows: list[dict], journal: list[dict], api_rows: list[dict]) -> l
                     and isinstance(row.get("question"), str)
                     and records[0].get("question_sha") == question_fingerprint(row["question"])):
                 audit = next(event for event in scoped if event["event"] == "request_finished")
-        joined.append({**row, "usage_audit": audit, "usage_efficiency": efficiency.request_report(row, scoped, records)})
+        dispatch = (verify_dispatch_links(records[0].get("retrieval_trace") or {}, scoped,
+                                          records[0].get("usage_audit_id"))
+                    if len(records) == 1 and row.get("attempts") == 1 and audit.get("audit_complete") is True
+                    else {"state": "unmeasured", "reason": "request_audit_not_verified", "linked_calls": 0})
+        joined.append({**row, "usage_audit": audit, "usage_efficiency": efficiency.request_report(row, scoped, records),
+                       "dispatch_evidence": dispatch})
     return joined
 
 
-def join_context(rows: list[dict], api_rows: list[dict], commit: str | None) -> list[dict]:
+def join_context(rows: list[dict], api_rows: list[dict], commit: str | None, *,
+                 trusted_structure_fingerprint: str | None = None) -> list[dict]:
     """Attach observed initial Context only when server and Runner records agree."""
     by_request = defaultdict(list)
     for entry in api_rows:
@@ -236,11 +243,19 @@ def join_context(rows: list[dict], api_rows: list[dict], commit: str | None) -> 
                     and entry.get("http_status") == row.get("http_status") == 200
                     and ranked is not None and ranked == entry.get("retrieved_chunk_ids") == trace.get("top20")
                     and ranked[:5] == trace.get("top5") and selected is not None
-                    and len(set(selected)) == len(selected) and set(selected) <= set(ranked)
+                    and len(set(selected)) == len(selected)
+                    and structural_context_valid(ranked, selected, policy=trace.get("policy", "baseline"),
+                                                 additions=trace.get("structural_additions", ()),
+                                                 fingerprint=trace.get("structure_evidence_fingerprint"))
+                    and (set(selected) <= set(ranked) or (
+                        trusted_structure_fingerprint is not None
+                        and trusted_structure_fingerprint == trace.get("structure_evidence_fingerprint")))
                     and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
                 row = {**row, "context_chunk_ids": selected, "context_sha256": digest,
                        "context_fallback_reason": trace.get("fallback_reason"),
                        "context_settings": trace.get("settings"),
+                       "context_structural_additions": trace.get("structural_additions", []),
+                       "context_structure_evidence_fingerprint": trace.get("structure_evidence_fingerprint"),
                        "context_attempts": context_attempts(envelope.get("context_attempts")),
                        "evidence_chunk_ids": entry.get("evidence_chunk_ids")}
         joined.append(row)
@@ -354,6 +369,7 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
         "context_fallback_reason": row.get("context_fallback_reason"),
         "context_settings": row.get("context_settings"),
         "context_attempts": context_attempts(row.get("context_attempts")),
+        "dispatch_evidence": row.get("dispatch_evidence"),
         "usage": usage, "reported_tokens": total, "audit_match": audit_match,
         "actual_tokens": actual_tokens, "sdk_calls": sdk_calls, "validator": validation_result,
         "latency_ms": row.get("latency_ms") if number(row.get("latency_ms")) else None,
@@ -501,6 +517,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="Write per-question details as JSON")
     parser.add_argument("--usage-journal", type=Path, help="Saved Usage Audit JSONL")
     parser.add_argument("--api-log", type=Path, help="Saved agent request JSONL")
+    parser.add_argument("--trusted-structure-fingerprint", help="Independently pinned reviewed evidence SHA-256")
     parser.add_argument("logs", type=Path, nargs="+", help="baseline candidate, or baseline1 baseline2 candidate1 candidate2")
     args = parser.parse_args()
     if len(args.logs) not in (2, 4):
@@ -519,7 +536,8 @@ def main() -> int:
         meta = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
         rows = read_log(path)
         if api_rows is not None:
-            rows = join_context(rows, api_rows, meta.get("server_commit"))
+            rows = join_context(rows, api_rows, meta.get("server_commit"),
+                                trusted_structure_fingerprint=args.trusted_structure_fingerprint)
         runs.append((meta, join_usage(rows, journal, api_rows) if journal is not None else rows))
     result = evaluate(questions, file_sha256(args.questions), runs, known_ids, corpus_fingerprint=fingerprint)
     if args.output:

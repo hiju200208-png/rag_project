@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -68,11 +69,14 @@ class RequestTrace:
 _REQUEST: ContextVar[RequestTrace | None] = ContextVar("retrieval_request", default=None)
 _ACTIVE: ContextVar[SearchTrace | None] = ContextVar("retrieval_search", default=None)
 _FRAME: ContextVar[list | None] = ContextVar("request_timing_frame", default=None)
-CONTEXT_PHASES = frozenset({"initial", "correction", "reconfirm"})
+# Preserve actual SDK phases, not only their aggregate efficiency categories.
+CONTEXT_PHASES = frozenset({"initial", "empty_retry", "grounding_retry", "correction",
+                            "reconfirm", "abstain_recheck", "abstention_recheck"})
 
 
 def record_context_attempt(*, phase: str, ordinal: int, chunk_ids, rendered_context: str,
-                           rendered_prompt: str, policy: str, compressed: bool | None) -> None:
+                           rendered_prompt: str, policy: str, compressed: bool | None,
+                           binding: dict | None = None) -> dict | None:
     """Integration hook at actual SDK dispatch. No text is persisted."""
     trace = _REQUEST.get()
     if trace is None:
@@ -80,15 +84,46 @@ def record_context_attempt(*, phase: str, ordinal: int, chunk_ids, rendered_cont
     if (phase not in CONTEXT_PHASES or type(ordinal) is not int or ordinal < 1 or not policy
             or trace.context_attempts and ordinal <= trace.context_attempts[-1]["ordinal"]):
         raise ValueError("invalid or unordered Context attempt")
-    trace.context_attempts.append({
+    entry = {
         "phase": phase, "ordinal": ordinal, "chunk_ids": list(chunk_ids),
         "content_sha256": hashlib.sha256(rendered_context.encode("utf-8")).hexdigest(),
         "prompt_sha256": hashlib.sha256(rendered_prompt.encode("utf-8")).hexdigest(),
         "policy": policy, "compressed": compressed,
-    })
+    }
+    if binding is not None:
+        if (set(binding) != {"invocation_id", "call_id"}
+                or not all(isinstance(value, str) and value for value in binding.values())):
+            raise ValueError("invalid SDK Context binding")
+        entry.update(binding)
+    trace.context_attempts.append(entry)
+    return entry.copy()
 
 
-def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int) -> None:
+def structural_context_valid(ranked_ids, selected_ids, *, policy: str, additions,
+                             fingerprint: str | None) -> bool:
+    """Validate observed direct-link provenance shape; PDF truth is checked at bundle preparation."""
+    external = set(selected_ids) - set(ranked_ids)
+    if not external:
+        return not additions
+    if (policy != "verified_conditional" or not isinstance(fingerprint, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or not isinstance(additions, (tuple, list))
+            or not additions):
+        return False
+    targets = set()
+    fields = {"root_chunk_id", "target_chunk_id", "root_record_id", "target_record_id"}
+    for link in additions:
+        if (not isinstance(link, dict) or set(link) != fields
+                or not all(isinstance(v, str) and v for v in link.values())
+                or link["root_chunk_id"] not in ranked_ids or link["root_chunk_id"] not in selected_ids
+                or link["target_chunk_id"] not in external or link["root_record_id"] == link["target_record_id"]):
+            return False
+        targets.add(link["target_chunk_id"])
+    return targets == external
+
+
+def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int,
+                   policy: str = "baseline", fallback_reason: str | None = None,
+                   structural_additions=(), structure_evidence_fingerprint: str | None = None) -> None:
     """Record the initial context actually passed to the prompt formatter."""
     trace = _REQUEST.get()
     if trace is not None:
@@ -100,19 +135,28 @@ def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int
             "query_decomposition", "adaptive_retrieval", "family_comparison_scope",
             "procedure_first_step", "procedure_next_step",
         ) if key in config}
+        selected = [chunk.chunk_id for chunk in chunks]
+        if ((policy != "baseline" or structural_additions)
+                and not structural_context_valid(ranked_ids[:20], selected, policy=policy,
+                                                 additions=structural_additions,
+                                                 fingerprint=structure_evidence_fingerprint)):
+            raise ValueError("invalid structural Context provenance")
         trace.context = {
-            "policy": "baseline",
+            "policy": policy,
             "method": method,
             "chunk_limit": limit,
             "top5": list(ranked_ids[:5]),
             "top20": list(ranked_ids[:20]),
-            "chunk_ids": [chunk.chunk_id for chunk in chunks],
+            "chunk_ids": selected,
             "content_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
-            "fallback_reason": None,
+            "fallback_reason": fallback_reason,
             "settings": {"retrieval_base": base, "retrieval_options": settings,
                          "index_backend": VECTOR_STORE["backend"], "model": GENERATION["model"],
                          "embedding_model": EMBEDDING["model"], "prompt_version": GENERATION["prompt_version"]},
         }
+        if structural_additions:
+            trace.context["structural_additions"] = [dict(link) for link in structural_additions]
+            trace.context["structure_evidence_fingerprint"] = structure_evidence_fingerprint
 
 
 @contextmanager

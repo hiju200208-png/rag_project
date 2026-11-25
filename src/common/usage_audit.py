@@ -173,6 +173,41 @@ def phase(name: str, *, default: bool = False) -> Iterator[None]:
 
 def call[**P, T](stage: str, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
     """Observe an SDK create call without changing arguments, result or exception."""
+    return _call(stage, fn, args, kwargs)
+
+
+def generation_call(fn, *, rendered_context: str, rendered_prompt: str, chunk_ids,
+                    policy: str, compressed: bool | None, phase_name: str, **kwargs):
+    """Explicit integration hook; one actual prompt and one SDK dispatch share an ID.
+
+    Does not log the raw prompt, context or answer. Existing call() users are unchanged.
+    """
+    from src.retrieval.telemetry import CONTEXT_PHASES
+
+    if (not isinstance(phase_name, str) or phase_name not in CONTEXT_PHASES
+            or not isinstance(policy, str) or not policy):
+        raise ValueError("invalid generation phase or policy")
+    if compressed is not None and type(compressed) is not bool:
+        raise ValueError("invalid compression flag")
+    if isinstance(chunk_ids, (str, bytes)):
+        raise ValueError("invalid generation Context IDs")
+    ids = list(chunk_ids)
+    if not all(isinstance(cid, str) and cid for cid in ids) or len(set(ids)) != len(ids):
+        raise ValueError("invalid generation Context IDs")
+    if (not isinstance(rendered_context, str) or not isinstance(rendered_prompt, str)
+            or not rendered_prompt or (ids and not rendered_context)
+            or rendered_context not in rendered_prompt):
+        raise ValueError("observed Context is not in the actual rendered prompt")
+    if "messages" in kwargs:
+        raise ValueError("messages must come from the observed rendered prompt")
+    context = {"rendered_context": rendered_context, "rendered_prompt": rendered_prompt,
+               "chunk_ids": ids, "policy": policy, "compressed": compressed}
+    with phase(phase_name):
+        return _call("generation", fn, (), {**kwargs, "messages": [
+            {"role": "user", "content": rendered_prompt}]}, context=context)
+
+
+def _call(stage, fn, args, kwargs, *, context=None):
     audit = _ACTIVE.get()
     if audit is None:
         return fn(*args, **kwargs)
@@ -180,6 +215,14 @@ def call[**P, T](stage: str, fn: Callable[P, T], /, *args: P.args, **kwargs: P.k
     common = {"call_id": call_id, "stage": stage, "phase": _PHASE.get(),
               "sdk_ordinal": next(audit.ordinals),
               "requested_model": _string(kwargs.get("model")), "started_at": _now()}
+    if context is not None:
+        from src.retrieval.telemetry import record_context_attempt
+
+        observed = record_context_attempt(phase=_PHASE.get(), ordinal=common["sdk_ordinal"],
+                                          binding={"invocation_id": audit.invocation_id,
+                                                   "call_id": call_id}, **context)
+        if observed is not None:
+            common["context_dispatch"] = observed
     audit.emit("call_started", **common)
     started = time.monotonic_ns()
     response = None
