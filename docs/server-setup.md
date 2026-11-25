@@ -103,7 +103,7 @@ cd ~/rag_project
 
 ### 2-4. 설치 스크립트 (`deploy/setup_vm.sh`)
 
-시간대(KST), uv, ngrok 설치, `uv sync --frozen`, `.env` 권한 600, systemd 서비스 설치를 한 번에 한다. 여러 번 실행해도 된다.
+시간대(KST), uv, ngrok 설치, `uv sync --frozen --all-groups`, `.env` 권한 600, systemd 서비스 설치를 한 번에 한다. 여러 번 실행해도 된다.
 `deploy/`는 이 PR이 main에 머지된 뒤에 생긴다. 머지 전에는 `git checkout ops/server-setup` 상태에서 `setup_vm.sh`만 먼저 돌릴 수 있다. `deploy.sh`는 main을 배포하므로 머지 후에 쓴다.
 
 ```bash
@@ -149,13 +149,16 @@ ngrok config add-authtoken <토큰>       # ngrok 대시보드에서. 저장소�
 ## 3. 배포하고 제출할 때마다
 
 **순서: 노트북에서 main 머지 → VM에서 `deploy.sh` → 노트북에서 검증 → 제출.**
-`deploy.sh`가 서버 중지 → `git pull --ff-only` → `uv sync --frozen` → `prepare_server --download` → 서버 시작 → 로컬 `/health` → ngrok 시작을 차례로 한다.
+`deploy.sh`가 서버 중지 → `git pull --ff-only` → `uv sync --frozen --all-groups` → `prepare_server --download` → 서버 시작 → 로컬 `/health` → ngrok 시작을 차례로 한다.
 `prepare_server`가 실패하면 서버를 켜지 않고 멈춘다. 서버가 켜진 채로 `build_index`를 돌리지 않기 위해서다(색인을 다시 쓰는 중에 요청이 들어오면 실패).
 
 ```bash
 # VM (ssh 접속 후)
 cd ~/rag_project && bash deploy/deploy.sh
 ```
+
+> **`default-groups`에서 `local`을 뺀 PR 머지 후 첫 배포만:** `git pull --ff-only origin main`을 먼저 하고 `bash deploy/deploy.sh`를 실행한다.
+> 이미 실행 중인 이전 `deploy.sh`가 새 `pyproject.toml`에 그냥 `uv sync --frozen`을 돌리면 local 패키지(chromadb·pymupdf 등)가 지워져 `prepare_server`가 실패하고 서버가 켜지지 않는다.
 
 ```powershell
 # 노트북 (속도까지 보려면 KANT_16F에서)

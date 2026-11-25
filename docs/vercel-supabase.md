@@ -21,7 +21,7 @@
 - 임베딩은 다시 만들지 않는다. Chroma에 저장된 벡터를 그대로 올린다 (비용 0, 같은 값).
 - `<스키마>`는 환경 변수 `RAG_DB_SCHEMA` (기본 `rag`). 공용 Supabase에서 개인 스키마를 받았으면 그 이름 (예: `p3_yg920_rag`).
 - 청크·색인 스키마는 Data API의 **Exposed schemas에 넣지 않는다**. 표에서 `anon`·`authenticated` 권한을 모두 뺐다 (RLS on, 정책 없음). 서버만 `SUPABASE_DB_URL`로 접속한다.
-- 패키지: 서버 실행용만 `[project].dependencies`에 남기고 PDF·Chroma·Streamlit 등은 `local` 그룹으로 옮겼다. `uv sync`는 `default-groups`로 지금처럼 전부 설치한다. 서버용만 깔면 약 240MB (Vercel 제한 500MB).
+- 패키지: 서버 실행용만 `[project].dependencies`에 남기고 PDF·Chroma·Streamlit 등은 `local` 그룹으로 옮겼다. `local`은 기본 설치(`default-groups`)에서 뺐다 — Vercel이 기본 그룹을 설치하기 때문이다. 서버용만 깔면 약 240MB (Vercel 제한 500MB). **PC·VM은 `uv sync --all-groups`** (그냥 `uv sync`는 local 패키지를 지운다. `uv run`은 지우지 않는다).
 
 ## 2. Supabase 준비 (한 번)
 
@@ -53,7 +53,7 @@ SQL Editor·DBeaver에서 직접 하려면 `supabase/migrations/`의 SQL 파일�
 ## 3. 색인 올리기 (PC, 색인을 새로 만들 때마다)
 
 ```powershell
-uv sync                                        # psycopg 추가됨
+uv sync --all-groups                           # local(PDF·Chroma) 포함
 uv run python -m src.data.build_index --check  # PC 색인이 정상인지 (평소처럼)
 uv run python -m src.ops.upload_index          # PC 색인 → Supabase (확인 질문 후, 한 트랜잭션으로 교체)
 uv run python -m src.ops.upload_index --verify --parity data/questions.json --parity data/questions_self_spec_v1.json
@@ -65,7 +65,9 @@ uv run python -m src.ops.upload_index --verify --parity data/questions.json --pa
 
 ## 4. Vercel 프로젝트 (한 번)
 
-1. **Add New → Project → GitHub 저장소 import.** Root Directory는 저장소 루트. 프레임워크는 FastAPI로 잡힌다.
+1. **Add New → Project → GitHub 저장소 import.** Root Directory는 저장소 루트.
+   **Settings → Build and Deployment → Framework Preset이 `FastAPI`인지 확인** ("Other"로 잡히면 `functions`가 `api/` 폴더만 봐서 빌드가 실패한다).
+   **Settings → Git → Ignored Build Step: "Only build production"** — PR 브랜치 preview 빌드를 끈다 (PR마다 실패 체크가 붙지 않게).
 2. **Settings → Environment Variables** (Production·Preview 둘 다, 필수 4개 + 선택 1개)
 
 | 이름 | 값 |
@@ -108,8 +110,8 @@ uv run python -m src.ops.check_endpoint https://<프로젝트>.vercel.app
 
 | 증상 | 확인 |
 |---|---|
-| 빌드: `functions`의 `src/api.py`가 어떤 함수와도 맞지 않음 | `vercel.json`의 `functions` 블록을 지우고 다시 배포 (`excludeFiles`·`maxDuration`만 빠짐, 기본 300초) |
-| 빌드: 함수 크기 초과 | 빌드 로그에서 `torch`·`chromadb`가 설치됐는지 본다. 그렇다면 Vercel이 `local` 그룹까지 설치한 것 → 팀에 공유 |
+| 빌드: `functions`의 `src/api.py`가 어떤 함수와도 맞지 않음 | Framework Preset이 "Other" → `FastAPI`로 바꾸고 다시 배포 |
+| 빌드: 함수 크기 초과, 또는 첫 실행 로그에 `uv sync … No space left on device` | `torch`·`chromadb`가 설치됐으면 `local` 그룹이 기본 설치에 들어간 것 → `pyproject.toml`의 `default-groups`에 `local`이 없는지 확인 |
 | `/health` 500 "실행 커밋 SHA" | Git 연동이 아닌 CLI 배포. 환경 변수 `GIT_COMMIT_SHA`를 넣는다 |
 | 모든 요청 500, 로그에 `Supabase 색인 검증 실패` | PC에서 `upload_index` 다시 실행 → Redeploy |
 | 로그에 `Supabase 접속 실패` | `SUPABASE_DB_URL` (Transaction pooler·비밀번호), Supabase 프로젝트가 일시 중지됐는지 |

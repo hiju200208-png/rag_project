@@ -2,7 +2,7 @@
 # 오라클 VM 1회 설정 (docs/server-setup.md 2절). 저장소를 clone한 뒤 저장소 루트에서:
 #   bash deploy/setup_vm.sh https://<우리 고정 주소>.ngrok-free.app
 #
-# 하는 일: 시간대 KST, git·uv·ngrok 설치, uv sync --frozen, .env 권한 600, systemd 서비스 2개 설치.
+# 하는 일: 시간대 KST, git·uv·ngrok 설치, uv sync --frozen --all-groups, .env 권한 600, systemd 서비스 2개 설치.
 # 하지 않는 일: 비밀값 입력(.env의 OPENAI_API_KEY, ngrok authtoken)은 사람이 직접 한다.
 # 서비스는 켜지 않는다. rag-agent는 부팅 자동 시작만 등록하고, rag-ngrok은 전환할 때 deploy.sh가 켠다
 # (노트북이 같은 고정 주소로 서비스하는 동안 VM이 재부팅돼도 주소를 뺏지 않게).
@@ -46,7 +46,7 @@ NGROK="$(command -v ngrok)"
 "$NGROK" version
 
 echo "== 4/6 Python 패키지 (uv.lock 그대로)"
-"$UV" sync --frozen
+"$UV" sync --frozen --all-groups  # local 그룹(PDF·Chroma)은 기본 설치에서 빠져 있다
 
 echo "== 5/6 비밀값 확인 (값은 출력하지 않음)"
 if [[ ! -f .env ]]; then
