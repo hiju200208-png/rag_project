@@ -1,0 +1,356 @@
+"""B08(#60) 구조 레코드 만들기: 표 행 → 각주 연결을 PDF 원문에서 추출하고 원문 대조로 검증한다.
+
+입구: python -m src.data.structure_records          → data/structure/footnote_records.json
+      python -m src.data.structure_records --check  → 저장된 레코드가 **현재 청크**와 맞는지 확인 (파일을 쓰지 않음, 실패 시 exit 1)
+
+원문 근거 (추정하지 않는 것):
+- 표 칸 안 각주 표시는 PyMuPDF 글자 조각의 **위첨자 플래그**(flags & 1)인 숫자만 쓴다. 값 뒤 숫자를 짐작하지 않는다.
+- 각주 목록은 표 아래 왼쪽 여백(x < 60)의 작은 번호(6~7pt) + 같은 줄 본문(8pt)이다.
+- 표 행은 그 행 **뒤에 처음 나오는 각주 목록**에 연결하고, 같은 표 소속은 **원문 표 영역**(PyMuPDF find_tables, PDF 괘선)으로 확인한다.
+  · 같은 쪽: 행이 표 T 안에 있고, 목록이 T 아래에 있으며, T와 목록 사이에서 다른 표가 시작하지 않고 본문 크기(≥ 9.9pt) 줄도 없을 때만 검증.
+  · 다음 쪽: 행의 표가 쪽 아래 끝까지 이어지고, 다음 쪽 목록 위에 표 · 본문이 없을 때만 검증 (예: 레이저 p630 → p631).
+  · 행이 감지된 표 안에 없거나 위 조건을 확인 못 하면 미검증.
+- verified=True 조건: 위 관계 확인 · 각주 번호가 목록에 한 번만 있음 · 표 칸 글자가 청크 표 행 한 줄에 쪽 순서대로 유일하게 대응 ·
+  각주 본문 전체가 그 쪽 각주 청크 **하나**에만 있음. 하나라도 어긋나면 verified=False와 사유(problems)를 남긴다
+  (#60 resolve_links는 미검증 레코드를 쓰지 않고 기존 검색으로 돌아간다).
+- "~만 해당 / 전용" 각주: 원문에 적힌 모델 코드(지정 10개 밖 모델 포함)와 행 적용 모델의 교집합만 적용 모델로 둔다.
+  교집합이 비면 전체 행 모델로 되돌리지 않고 연결하지 않으며 행을 미검증으로 둔다.
+- 버전: 만든 시점 청크의 **전체 fingerprint**(src.retrieval.corpus.chunks_fingerprint, chunk_id · 적용 모델 · 검색용 본문 해시)를 저장하고,
+  --check는 현재 청크로 다시 계산해 다르면 실패한다 (ID · 모델이 같고 본문만 바뀐 경우도 잡는다).
+
+레코드 필드는 #60 src/retrieval/structure.py의 StructureRecord와 같다. audit 필드는 사람 확인용 (원문 칸 글자 · 각주 글 · 위치).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from src.common.config import CHUNKS_PATH, ROOT, metadata
+
+OUT_PATH = ROOT / "data" / "structure" / "footnote_records.json"
+FOOT_NUM_MAX_X = 60      # 각주 번호는 왼쪽 여백
+FOOT_NUM_SIZE = (5.5, 7.2)
+FOOT_TEXT_SIZE = (7.5, 8.6)
+SUP_SIZE_MAX = 8.5
+BODY_SIZE_MIN = 9.9      # 이 크기 이상 줄 = 본문 · 제목 (표 칸은 9.5pt)
+PAGE_FOOTER_Y = 790      # 쪽 번호 영역
+PAGE_HEADER_Y = 30       # 쪽 머리 영역
+ONLY_RE = re.compile(r"(?:만\s*해당|전용)")
+MODEL_CODE_RE = re.compile(r"(?:DCP|MFC|HL)-[A-Z0-9]+")
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", "", text or "")
+
+
+@dataclass
+class PageData:
+    """한 쪽에서 뽑은 것: 위첨자 표시가 붙은 표 칸, 각주 목록(묶음), 전체 줄 (y · 크기만, 관계 확인용)."""
+    marked: list[dict] = field(default_factory=list)   # {"y","x","cell","markers"}
+    blocks: list[list[dict]] = field(default_factory=list)  # [[{"y","n","text"}]]
+    lines: list[dict] = field(default_factory=list)    # {"y","size","sup"}
+    tables: list[tuple[float, float]] = field(default_factory=list)  # 원문 표 영역 (위 y, 아래 y), PDF 괘선 기준
+
+
+# ------------------------------------------------------------------ PDF 읽기 (I/O)
+def extract_page(page) -> PageData:
+    lines = []
+    for block in page.get_text("dict")["blocks"]:
+        for ln in block.get("lines", []):
+            spans = [s for s in ln["spans"] if s["text"].strip()]
+            if spans:
+                lines.append(spans)
+    data = PageData()
+    notes: list[dict] = []
+    for spans in lines:
+        sup = [s for s in spans if s["flags"] & 1 and s["size"] <= SUP_SIZE_MAX and re.fullmatch(r"[\d\s,]+", s["text"])]
+        body_spans = [s for s in spans if s not in sup]
+        data.lines.append({"y": spans[0]["bbox"][1], "size": max(s["size"] for s in body_spans or spans),
+                           "sup": bool(sup)})
+        if sup:
+            body = "".join(s["text"] for s in body_spans).strip()
+            if body:
+                data.marked.append({"y": spans[0]["bbox"][1], "x": spans[0]["bbox"][0], "cell": body,
+                                    "markers": [int(n) for s in sup for n in re.findall(r"\d+", s["text"])]})
+            continue
+        first = spans[0]
+        if (first["bbox"][0] < FOOT_NUM_MAX_X and FOOT_NUM_SIZE[0] <= first["size"] <= FOOT_NUM_SIZE[1]
+                and re.fullmatch(r"\d+", first["text"].strip())):
+            notes.append({"y": first["bbox"][1], "n": int(first["text"].strip()),
+                          "text": "".join(s["text"] for s in spans[1:]).strip()})
+    # 번호와 본문이 다른 줄로 잡힌 경우 · 여러 줄 각주: 같은 y(±3) 또는 다음 번호 전까지의 8pt 줄을 붙인다
+    notes.sort(key=lambda n: n["y"])
+    for spans in lines:
+        s0 = spans[0]
+        if not (FOOT_TEXT_SIZE[0] <= s0["size"] <= FOOT_TEXT_SIZE[1] and s0["bbox"][0] >= FOOT_NUM_MAX_X):
+            continue
+        y, text = s0["bbox"][1], "".join(s["text"] for s in spans).strip()
+        same = [n for n in notes if abs(n["y"] - y) < 3]
+        if same:
+            if not same[0]["text"]:
+                same[0]["text"] = text
+            continue
+        prev = [n for n in notes if n["y"] < y]
+        if prev and y - prev[-1]["y"] < 40:
+            prev[-1]["text"] = (prev[-1]["text"] + " " + text).strip()
+    data.marked.sort(key=lambda m: (m["y"], m["x"]))
+    data.blocks = _blocks(notes)
+    if data.marked or data.blocks:  # 표 영역 찾기는 느려서 필요한 쪽만 (쪽당 1~4초)
+        data.tables = sorted((t.bbox[1], t.bbox[3]) for t in page.find_tables().tables)
+    return data
+
+
+def _blocks(notes: list[dict]) -> list[list[dict]]:
+    """각주 목록 묶음: 번호가 1부터 다시 시작하거나 30pt 넘게 떨어지면 새 목록."""
+    out: list[list[dict]] = []
+    for n in notes:
+        if not out or n["n"] == 1 or n["y"] - out[-1][-1]["y"] > 30:
+            out.append([n])
+        else:
+            out[-1].append(n)
+    return out
+
+
+# ------------------------------------------------------------------ 연결 (순수 함수, 합성 테스트 대상)
+def _row_lines(chunk: dict) -> list[str]:
+    return [ln for ln in chunk["text"].split("\n") if ln.strip()]
+
+
+def _item_path(section: str, line: str) -> tuple[str, ...]:
+    label = line.partition(":")[0]
+    parts = [p.strip() for p in label.split("›") if p.strip()]
+    sec = section.split("›")[-1].split(">")[-1].strip()
+    return tuple(dict.fromkeys([sec, *parts]))
+
+
+TABLE_TOL = 3.0          # 표 영역 경계 허용 오차 (pt)
+
+
+def _table_of(page: PageData, y: float) -> tuple[float, float] | None:
+    return next((t for t in page.tables if t[0] - TABLE_TOL <= y <= t[1] + TABLE_TOL), None)
+
+
+def _target_block(pages: dict[int, PageData], pno: int, m: dict) -> tuple[tuple[int, int] | None, str]:
+    """행 → (쪽, 목록 번호), 문제. 같은 쪽 뒤 목록 → 없으면 이어지는 다음 쪽 첫 목록.
+
+    같은 표 소속은 원문 표 영역(PDF 괘선)으로 적극 확인한다 (#65 재리뷰: 글자 크기 · 본문 부재만으로는 부족).
+    · 같은 쪽: 행이 표 T 안에 있고, 목록이 T 아래에 있으며, T와 목록 사이에서 다른 표가 시작하지 않아야 한다.
+    · 다음 쪽: 행의 표가 쪽 아래 끝까지 이어지고, 다음 쪽 목록 위에 표 · 본문이 없어야 한다.
+    확인 못 하면 연결 후보는 남기되 문제(problem)를 달아 미검증으로 둔다.
+    """
+    page = pages[pno]
+    table = _table_of(page, m["y"])
+    for k, b in enumerate(page.blocks):
+        if b[0]["y"] > m["y"]:
+            by = b[0]["y"]
+            between = [ln for ln in page.lines
+                       if m["y"] + 1 < ln["y"] < by - 1 and ln["size"] >= BODY_SIZE_MIN and not ln["sup"]]
+            if between:
+                return (pno, k), "text_between_row_and_footnotes"
+            if table is None:
+                return (pno, k), "row_table_not_detected"
+            other = [t for t in page.tables if t != table and table[1] - TABLE_TOL < t[0] < by]
+            if by < table[1] - TABLE_TOL or other:
+                return (pno, k), "footnote_list_not_right_after_row_table"
+            return (pno, k), ""
+    nxt = pages.get(pno + 1)
+    if not nxt or not nxt.blocks:
+        return None, "no_footnote_block"
+    if table is None:
+        return (pno + 1, 0), "row_table_not_detected"
+    first_y = nxt.blocks[0][0]["y"]
+    if table[1] < PAGE_FOOTER_Y - 30 or any(t[0] < first_y for t in nxt.tables):
+        return (pno + 1, 0), "next_page_not_continuation"
+    below = [ln for ln in page.lines if ln["y"] > m["y"] + 1 and ln["y"] < PAGE_FOOTER_Y and ln["size"] >= BODY_SIZE_MIN]
+    above = [ln for ln in nxt.lines if PAGE_HEADER_Y < ln["y"] < nxt.blocks[0][0]["y"] - 1]
+    return (pno + 1, 0), ("next_page_not_continuation" if below or above else "")
+
+
+def link_document(doc_id: str, pages: dict[int, PageData],
+                  by_page: dict[tuple[str, int], list[dict]]) -> tuple[list[dict], list[dict]]:
+    """표 행 레코드 + 각주 레코드, 건너뜀 목록."""
+    # 표 칸 → 청크 표 행 줄: 쪽 전체에서 같은 글자는 (y, x) 순서대로 k번째 ↔ k번째 줄. 개수가 다르면 확정하지 않는다.
+    assign: dict[tuple[int, float, float], tuple] = {}
+    for pno, page in pages.items():
+        total = Counter(_norm(m["cell"]) for m in page.marked)
+        seen: dict[str, int] = defaultdict(int)
+        for m in page.marked:
+            key = _norm(m["cell"])
+            cand = [(c, li, line) for c in by_page.get((doc_id, pno), []) if c["chunk_type"] == "table_row"
+                    for li, line in enumerate(_row_lines(c)) if key and key in _norm(line)]
+            assign[(pno, m["y"], m["x"])] = (cand, seen[key], len(cand) == total[key])
+            seen[key] += 1
+
+    records: list[dict] = []
+    skipped: list[dict] = []
+    for pno in sorted(pages):
+        for m in pages[pno].marked:
+            target, relation_problem = _target_block(pages, pno, m)
+            if target is None:
+                skipped.append({"document_id": doc_id, "page": pno, "cell": m["cell"], "reason": relation_problem})
+                continue
+            cand, idx, unique = assign[(pno, m["y"], m["x"])]
+            if not cand or idx >= len(cand):
+                skipped.append({"document_id": doc_id, "page": pno, "cell": m["cell"],
+                                "reason": "no_table_row_line" if not cand else "occurrence_mismatch"})
+                continue
+            fpage, k = target
+            block = pages[fpage].blocks[k]
+            counts = Counter(n["n"] for n in block)
+            notes = {n["n"]: n for n in block}
+            scope_id = f"{doc_id}#p{fpage}#fn{k + 1}"
+            foot_chunks = [c for c in by_page.get((doc_id, fpage), []) if c["chunk_type"] != "table_row"]
+            chunk, li, line = cand[idx]
+            row_id = f"{chunk['chunk_id']}/L{li + 1}"
+            path = _item_path(chunk["section"], line)
+            problems = [p for p in [relation_problem] if p]
+            if not unique:
+                problems.append("cell_count_differs_between_pdf_and_chunk")
+            if len(_norm(m["cell"])) <= 2:  # "예" 같은 칸: 행렬표에서 어느 열의 표시인지 특정할 수 없음
+                problems.append("generic_cell_text")
+            links = []
+            for n in sorted(set(m["markers"])):
+                note = notes.get(n)
+                if note is None:
+                    problems.append(f"fn{n}_not_in_block")
+                    continue
+                if counts[n] > 1:
+                    problems.append(f"fn{n}_duplicate_number")
+                    continue
+                if len(_norm(note["text"])) < 4:
+                    problems.append(f"fn{n}_text_empty")
+                    continue
+                owners = [c for c in foot_chunks if _norm(note["text"]) in _norm(c["text"])]
+                if len(owners) != 1:
+                    problems.append(f"fn{n}_chunk_{'missing' if not owners else 'ambiguous'}")
+                    continue
+                named = MODEL_CODE_RE.findall(note["text"])
+                if named and ONLY_RE.search(note["text"]):
+                    fmodels = [x for x in chunk["applicable_models"] if x in named]
+                    if not fmodels:
+                        problems.append(f"fn{n}_model_only_no_overlap")
+                        continue
+                else:
+                    fmodels = list(chunk["applicable_models"])
+                fid = f"{row_id}/fn{n}"
+                links.append(fid)
+                records.append({
+                    "record_id": fid, "parent_chunk_id": owners[0]["chunk_id"], "document_id": doc_id,
+                    "content_type": "footnote", "applicable_models": fmodels,
+                    "item_path": [*path, f"각주 {n}"], "source_pages": [fpage], "scope_id": scope_id,
+                    "linked_record_ids": [], "verified": True,
+                    "audit": {"footnote_no": n, "footnote_text": note["text"], "y": round(note["y"], 1)},
+                })
+            records.append({
+                "record_id": row_id, "parent_chunk_id": chunk["chunk_id"], "document_id": doc_id,
+                "content_type": "table_row", "applicable_models": list(chunk["applicable_models"]),
+                "item_path": list(path), "source_pages": [pno], "scope_id": scope_id,
+                "linked_record_ids": links, "verified": not problems,
+                "audit": {"pdf_cell": m["cell"], "markers": m["markers"], "y": round(m["y"], 1),
+                          "chunk_line": line, "problems": problems},
+            })
+    return _merge_rows(records), skipped
+
+
+def _merge_rows(records: list[dict]) -> list[dict]:
+    """같은 청크 줄에 위첨자 칸이 둘 이상이면 (한 행에 표시 둘) 표 행 레코드를 합친다. 하나라도 미검증이면 미검증."""
+    merged: dict[str, dict] = {}
+    for r in records:
+        m = merged.get(r["record_id"])
+        if m is None:
+            merged[r["record_id"]] = r
+        elif r["content_type"] == "table_row":
+            m["linked_record_ids"] = list(dict.fromkeys(m["linked_record_ids"] + r["linked_record_ids"]))
+            m["verified"] = m["verified"] and r["verified"]
+            m["audit"]["markers"] = sorted(set(m["audit"]["markers"]) | set(r["audit"]["markers"]))
+            m["audit"]["problems"] = list(dict.fromkeys(m["audit"]["problems"] + r["audit"]["problems"]))
+            if m["scope_id"] != r["scope_id"]:
+                m["verified"] = False
+                m["audit"]["problems"].append("row_links_two_footnote_lists")
+    return list(merged.values())
+
+
+# ------------------------------------------------------------------ 버전
+def current_fingerprint(chunks_path: Path = CHUNKS_PATH) -> str:
+    from src.retrieval.corpus import chunks_fingerprint, load_chunks
+    return chunks_fingerprint(load_chunks(chunks_path))
+
+
+def build(chunks_path: Path = CHUNKS_PATH) -> dict:
+    import pymupdf
+
+    chunks = [json.loads(x) for x in chunks_path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    by_page: dict[tuple[str, int], list[dict]] = defaultdict(list)
+    for c in chunks:
+        for p in range(c["pdf_page"], (c.get("pdf_page_end") or c["pdf_page"]) + 1):
+            by_page[(c["document_id"], p)].append(c)
+    records: list[dict] = []
+    skipped: list[dict] = []
+    for doc in metadata()["documents"]:
+        if not doc["document_id"].startswith("MAN-"):
+            continue
+        pdf = pymupdf.open(ROOT / doc["local_file"])
+        pages = {i + 1: extract_page(pdf[i]) for i in range(len(pdf))}
+        pages = {p: d for p, d in pages.items() if d.marked or d.blocks}
+        r, s = link_document(doc["document_id"], pages, by_page)
+        records += r
+        skipped += s
+    return {
+        "version": 2,
+        "chunks_fingerprint": current_fingerprint(chunks_path),
+        "source": "PyMuPDF superscript spans + footnote lists in data/raw PDFs",
+        "records": records,
+        "skipped": skipped,
+    }
+
+
+def check(path: Path = OUT_PATH, chunks_path: Path = CHUNKS_PATH) -> int:
+    """저장된 레코드가 현재 청크와 맞는지. 다르면 1 (fingerprint 불일치 · 없는 청크 · 모델 범위 · 끊긴 연결)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    now = current_fingerprint(chunks_path)
+    bad: list[tuple[str, str]] = []
+    if data.get("chunks_fingerprint") != now:
+        saved = str(data.get("chunks_fingerprint"))[:12]
+        msg = f"chunks_fingerprint mismatch: saved {saved} != current {now[:12]} → structure_records로 다시 만드세요"
+        bad.append(("(file)", msg))
+    chunks = {json.loads(x)["chunk_id"]: json.loads(x)
+              for x in chunks_path.read_text(encoding="utf-8").splitlines() if x.strip()}
+    ids = {r["record_id"] for r in data["records"]}
+    for r in data["records"]:
+        c = chunks.get(r["parent_chunk_id"])
+        if c is None:
+            bad.append((r["record_id"], "missing_chunk"))
+        elif not set(r["applicable_models"]) <= set(c["applicable_models"]):
+            bad.append((r["record_id"], "models_outside_chunk"))
+        for lid in r["linked_record_ids"]:
+            if lid not in ids:
+                bad.append((r["record_id"], f"dangling_link {lid}"))
+    print(f"레코드 {len(data['records'])}개 · 문제 {len(bad)}개 · 청크 fingerprint {now[:12]}")
+    for b in bad[:20]:
+        print("  ", *b)
+    return 1 if bad else 0
+
+
+def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+    if args.check:
+        return check()
+    data = build()
+    OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    OUT_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    rows = [r for r in data["records"] if r["content_type"] == "table_row"]
+    print(f"표 행 {len(rows)}개 (검증 {sum(r['verified'] for r in rows)}) · 각주 연결 "
+          f"{sum(r['content_type'] == 'footnote' for r in data['records'])}개 · 건너뜀 {len(data['skipped'])}개 → {OUT_PATH}")
+    return check()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -138,6 +138,20 @@ def _figure_labels(groups: list[list[dict]], i: int) -> bool:
 
 
 REGION_CAPTION = re.compile(r"^\S.{0,18}의 경우$")
+TABLE_TITLE_SIZE = (11.0, 13.5)  # 표 바로 위 제목 줄 (본문 10pt보다 크고 쪽 제목 14.5pt보다 작음, 실측 12.7)
+
+
+def _table_title(prev: dict | None, first: dict) -> str | None:
+    """표 바로 위(40pt 이내, 같은 쪽)의 짧은 제목 줄. 예: 레이저 52쪽 "지원되는 문서 크기" → 길이 · 너비 · 무게 표.
+
+    제목이 앞 글 청크 끝에만 있으면 표 행에 무엇의 값인지가 남지 않아 검색에서 밀린다 (Day-2 ADF 평량 문항).
+    """
+    if not prev or prev["kind"] != "body" or not TABLE_TITLE_SIZE[0] <= prev.get("size", 0) <= TABLE_TITLE_SIZE[1]:
+        return None
+    text = prev["text"].strip()
+    if len(text) > 30 or text.endswith((".", "다", ":")) or prev["pdf_page"] != first["pdf_page"]:
+        return None
+    return text if 0 < first["y0"] - prev["y0"] < 40 else None
 
 
 def _caption_parts(seg: list[dict]) -> list[tuple[str | None, list[dict]]]:
@@ -243,21 +257,27 @@ def build(doc_meta: dict) -> list[Chunk]:
                 text=text,
             ))
 
+        prev_last: dict | None = None  # 바로 앞 본문 조각의 마지막 줄 (표 제목 후보)
         for is_table, seg in segments(buf):
             if not is_table:
                 for part in split_long(seg):
                     chunk_type = "procedure" if any(STEP.match(l["text"]) for l in part) else "text"
                     add(join_lines(part), models, part[0], part[-1], chunk_type)
+                prev_last = seg[-1] if seg else None
                 continue
+            # 표 바로 위 제목 줄("지원되는 문서 크기")을 행마다 앞에 붙인다 (제목은 앞 글 청크에도 남는다)
+            title = _table_title(prev_last, seg[0])
+            prev_last = None
             # 표: 모델 목록이 없는 행은 묶어서 하나로, 모델별 값은 행마다 따로.
             # 국가 · 지역 제목 줄("호주 및 뉴질랜드의 경우")이 있으면 그 아래 행마다 앞에 붙이고 청크도 나눈다
             for caption, part in _caption_parts(seg):
                 if not part or not table_rows.is_table(part):
                     continue
                 common: list[dict] = []
+                prefix = " › ".join(x for x in (title, caption) if x)
                 for piece in table_rows.rows(part) + [None]:
-                    if piece is not None and caption:
-                        piece = {**piece, "text": f"{caption} › {piece['text']}"}
+                    if piece is not None and prefix:
+                        piece = {**piece, "text": f"{prefix} › {piece['text']}"}
                     if (piece is not None and piece["scope"] is None
                             and sum(len(p["text"]) for p in common) < MAX_CHARS
                             and (not common or common[0]["pdf_page"] == piece["pdf_page"])):

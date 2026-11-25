@@ -1,0 +1,19 @@
+# Vercel CLI(vercel deploy)로 올릴 때 PC에서 보내지 않을 것. Git 연동 배포는 저장소 파일만 쓰므로 해당 없음.
+# 비밀값·재배포 금지 자료(PDF·청크·색인)는 절대 올리지 않는다 — 서버는 Supabase에서 읽는다.
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+data/raw/
+data/processed/
+data/faq/*.xlsx
+index/
+logs/
+results/scratch/
+results/cache/
+.cache/

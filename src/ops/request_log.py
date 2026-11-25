@@ -8,11 +8,14 @@ Day-1(11/23)에는 uvicorn 화면의 상태 코드만 있어서 500의 원인을
 남기지 않는 것: 질문 원문(Hidden 문항 보호 — sha256 앞 16자와 글자 수만), 답변 원문, API 키·요청 헤더.
 
 기록에 실패해도 응답에는 영향을 주지 않는다 (예외를 삼킨다).
+기록 위치: 파일(기본, PC·VM) | Supabase <RAG_DB_SCHEMA>.request_logs (Vercel 서버. 색인 backend가 supabase이면 자동,
+AGENT_LOG_SINK=file|supabase로 직접 고를 수도 있다). 요약은 --supabase로 DB 기록을 읽는다.
 
 사용:
   python -m src.ops.request_log                      # 오늘(KST) 요청 요약
   python -m src.ops.request_log --since 2026-11-24T09:00 --commit 1a07d09
   python -m src.ops.request_log --path logs/agent.jsonl --all
+  python -m src.ops.request_log --supabase --since 2026-11-26T09:00   # Vercel 서버 기록 (SUPABASE_DB_URL 필요)
 """
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ import threading
 from collections import Counter
 from pathlib import Path
 
-from src.common.config import ROOT
+from src.common.config import ROOT, VECTOR_STORE
 
 KST = dt.timezone(dt.timedelta(hours=9))
 LOG_PATH = Path(os.environ.get("AGENT_LOG_PATH") or ROOT / "logs" / "agent.jsonl")
@@ -67,8 +70,27 @@ def build_record(*, question: str, request_id: str | None, commit: str, http_sta
     }
 
 
+def sink() -> str:
+    """기록 위치. Vercel은 파일을 쓸 수 없으므로 색인이 Supabase이면 기록도 Supabase로."""
+    s = os.environ.get("AGENT_LOG_SINK") or ("supabase" if VECTOR_STORE["backend"] == "supabase" else "file")
+    return s if s in ("file", "supabase") else "file"
+
+
+def _write_supabase(record: dict) -> None:
+    from src.common import supabase_db as db
+
+    db.execute(f"insert into {db.schema()}.request_logs (request_id, commit, record) values (%s, %s, %s::jsonb)",
+               (record.get("request_id"), record.get("commit"), json.dumps(record, ensure_ascii=False)))
+
+
 def write_record(record: dict, path: Path | None = None) -> None:
     """한 줄 추가. 실패해도 조용히 넘어간다 (응답이 우선)."""
+    if path is None and sink() == "supabase":
+        try:
+            _write_supabase(record)
+        except Exception as e:  # noqa: BLE001 - 기록 실패가 Runner 응답을 막으면 안 된다
+            print(f"[request_log] Supabase 기록 실패: {type(e).__name__}", file=sys.stderr)
+        return
     try:
         p = Path(path or LOG_PATH)
         line = json.dumps(record, ensure_ascii=False)
@@ -90,6 +112,23 @@ def load(path: Path) -> list[dict]:
         except ValueError:
             continue  # 쓰다 끊긴 줄
     return rows
+
+
+def db_schema() -> str:
+    from src.common import supabase_db as db
+
+    return db.schema()
+
+
+def load_supabase(since: dt.datetime | None = None) -> list[dict]:
+    """Vercel 서버 기록 (<스키마>.request_logs) — 파일 기록과 같은 dict 모양."""
+    from src.common import supabase_db as db
+
+    if since is None:
+        rows = db.fetch(f"select record from {db.schema()}.request_logs order by id")
+    else:
+        rows = db.fetch(f"select record from {db.schema()}.request_logs where ts >= %s order by id", (since,))
+    return [r[0] for r in rows]
 
 
 def _p95(xs: list[float]) -> float | None:
@@ -125,9 +164,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--since", help="이 KST 시각 이후만 (예: 2026-11-24T09:00). 기본: 오늘 00:00")
     p.add_argument("--commit", help="이 커밋으로 처리한 요청만")
     p.add_argument("--all", action="store_true", help="날짜 거르지 않음")
+    p.add_argument("--supabase", action="store_true", help="파일 대신 Supabase <RAG_DB_SCHEMA>.request_logs (Vercel 서버 기록)")
     args = p.parse_args(argv)
 
-    rows = load(args.path)
+    rows = load_supabase() if args.supabase else load(args.path)
     if not args.all:
         since = (dt.datetime.fromisoformat(args.since) if args.since
                  else dt.datetime.now(KST).replace(hour=0, minute=0, second=0, microsecond=0))
@@ -135,7 +175,7 @@ def main(argv: list[str] | None = None) -> None:
         rows = [r for r in rows if dt.datetime.fromisoformat(r["ts"]) >= since]
     if args.commit:
         rows = [r for r in rows if (r.get("commit") or "").startswith(args.commit)]
-    print(f"[기록] {args.path} · {len(rows)}건")
+    print(f"[기록] {'Supabase ' + db_schema() + '.request_logs' if args.supabase else args.path} · {len(rows)}건")
     print(json.dumps(summarize(rows), ensure_ascii=False, indent=2))
 
 

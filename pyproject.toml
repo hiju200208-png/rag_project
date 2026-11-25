@@ -3,32 +3,42 @@ name = "brother-rag"
 version = "0.1.0"
 description = "Brother 프린터 10개 모델 기술지원 RAG Agent"
 requires-python = ">=3.13"
+# 서버(/health · /agent/invoke) 실행에 필요한 것만. Vercel은 이 목록을 설치한다 (함수 크기 500MB 제한).
+# PC·VM에서만 쓰는 도구(PDF 처리·Chroma 색인·S7 화면)는 아래 local 그룹 — uv sync가 기본으로 같이 설치한다.
 dependencies = [
   "pydantic>=2.6",
   "python-dotenv>=1.0",
-  "pymupdf>=1.24",
-  "pdfplumber>=0.11",
-  "openpyxl>=3.1",
   "rank-bm25>=0.2.2",
   "kiwipiepy>=0.18",
-  "sentence-transformers>=3.0",
-  "chromadb>=0.5",
-  "streamlit>=1.36",
   "fastapi>=0.110",
   "uvicorn>=0.29",
   "httpx>=0.27",
   "openai>=1.40",
-  "tiktoken",
   "numpy",
-  "pandas",
+  "psycopg[binary]>=3.2",  # Supabase Postgres (RAG_INDEX_BACKEND=supabase일 때만 import)
 ]
 
 [dependency-groups]
 dev = ["pytest", "ruff"]
+local = [
+  "pymupdf>=1.24",
+  "pdfplumber>=0.11",
+  "openpyxl>=3.1",
+  "sentence-transformers>=3.0",
+  "chromadb>=0.5",
+  "streamlit>=1.36",
+  "tiktoken",
+  "pandas",
+]
 
 # 패키지로 설치하지 않고 저장소 루트에서 python -m src.<모듈> 로 실행한다.
 [tool.uv]
 package = false
+default-groups = ["dev", "local"]  # PC·VM의 uv sync는 지금처럼 전부 설치
+
+# Vercel: 공식 서버 앱 위치 (src/app.py는 Streamlit이라 자동 탐지에 맡기지 않는다). docs/vercel-supabase.md
+[tool.vercel]
+entrypoint = "src.api:app"
 
 [tool.ruff]
 line-length = 110
