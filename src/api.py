@@ -63,11 +63,20 @@ def health() -> dict:
 
 def to_runner(r: AgentResult) -> InvokeResponse:
     abstained = r.status in ABSTAIN_STATUSES
-    evidence = [] if abstained else [
-        Evidence(document_id=c.document_id, pdf_page=c.pdf_page, title=c.document_title,
-                 section=c.section, url=c.source_url)
-        for c in r.citations[:5]
-    ]
+    evidence = []
+    if not abstained:
+        seen_pages = set()
+        for c in r.citations:
+            page = (c.document_id, c.pdf_page)
+            if page in seen_pages:
+                continue
+            seen_pages.add(page)
+            evidence.append(
+                Evidence(document_id=c.document_id, pdf_page=c.pdf_page, title=c.document_title,
+                         section=c.section, url=c.source_url)
+            )
+            if len(evidence) == 5:
+                break
     usage = Usage(
         model=GENERATION["model"],
         embedding_model=EMBEDDING["model"],
