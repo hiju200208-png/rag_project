@@ -1170,6 +1170,315 @@ def test_valid_dev_07_two_model_weights_are_not_blocked(monkeypatch):
     assert result.status == Status.ANSWERED
 
 
+@pytest.mark.parametrize("separator", ["\n", " / ", ", ", " "])
+def test_shared_chunk_keeps_model_and_numeric_row_together(separator):
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.chunk_type = "table_row"
+    c.text = f"인쇄 속도 ({a}): 30 ppm{separator}인쇄 속도 ({b}): 34 ppm"
+    correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+    assert module._claims_are_grounded(f"{b}: 34 ppm [{c.chunk_id}]", [b], [c])
+    assert not module._claims_are_grounded(f"34 ppm [{c.chunk_id}]", [a], [c])
+
+
+def test_shared_value_row_still_supports_both_models():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.chunk_type = "table_row"
+    c.text = f"인쇄 속도 ({a}, {b}): 34 ppm"
+    answer = f"{a}와 {b} 모두 인쇄 속도는 34 ppm입니다. [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(answer, [a, b], [c])
+
+
+def test_shared_value_with_trailing_model_list_supports_both_models():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도: 34 ppm ({a}/{b})"
+
+    for model in (a, b):
+        assert module._claims_are_grounded(f"{model}: 34 ppm [{c.chunk_id}]", [model], [c])
+
+
+@pytest.mark.parametrize("separator", ["\n", ", "])
+def test_model_code_after_value_still_owns_its_numeric_row(separator):
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도: 30 ppm ({a}){separator}인쇄 속도: 34 ppm ({b})"
+    correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_answer_value_before_model_name_is_checked_against_its_row():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도 ({a}): 30 ppm\n인쇄 속도 ({b}): 34 ppm"
+
+    assert module._claims_are_grounded(f"30 ppm ({a}) [{c.chunk_id}]", [a], [c])
+    assert not module._claims_are_grounded(f"34 ppm ({a}) [{c.chunk_id}]", [a], [c])
+    correct = f"30 ppm ({a}), 34 ppm ({b}) [{c.chunk_id}]"
+    swapped = f"34 ppm ({a}), 30 ppm ({b}) [{c.chunk_id}]"
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_parenthesized_comma_model_list_and_footnote_keep_correct_noise_value():
+    a, b = "HL-L2464DW", "DCP-L2605DW"
+    c = chunk("MAN-LASER-CVL2508#p624#01")
+    c.applicable_models = [a, b]
+    c.text = f"소음 레벨 › 음압 5 › 인쇄 ({a}, {b}): LpAm = 48 dB (A)"
+
+    for model in (a, b):
+        assert module._claims_are_grounded(
+            f"{model}의 인쇄 음압은 48 dB(A)입니다. [{c.chunk_id}]", [model], [c]
+        )
+        assert not module._claims_are_grounded(
+            f"{model}의 인쇄 음압은 49 dB(A)입니다. [{c.chunk_id}]", [model], [c]
+        )
+
+
+def test_spaced_slash_model_lists_keep_trailing_resolution_values():
+    a, b = "DCP-T530DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p460#07")
+    c.applicable_models = [a, b]
+    c.text = (
+        "해상도: 최대 1200 × 1800dpi 인쇄 "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "최대 1200 × 2400dpi 인쇄 "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/DCP-T835DW/ MFC-T930DW/MFC-T935DW)"
+    )
+    correct = (
+        f"{a} 복사 해상도는 1200 × 1800dpi입니다. [{c.chunk_id}]\n"
+        f"{b} 복사 해상도는 1200 × 2400dpi입니다. [{c.chunk_id}]"
+    )
+    swapped = (
+        f"{a} 복사 해상도는 1200 × 2400dpi입니다. [{c.chunk_id}]\n"
+        f"{b} 복사 해상도는 1200 × 1800dpi입니다. [{c.chunk_id}]"
+    )
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_spaced_slash_model_lists_keep_trailing_nozzle_values():
+    a, b = "DCP-T530DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p456#01")
+    c.applicable_models = [a, b]
+    c.text = (
+        "프린트 헤드 › 컬러: 피에조, 70 노즐 x 3 포함 "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "피에조, 210 노즐 x 3 포함 "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/DCP-T835DW/MFC-T930DW/ MFC-T935DW)"
+    )
+    assert module._claims_are_grounded(
+        f"{a}의 컬러 프린트 헤드는 70 노즐 x 3입니다. [{c.chunk_id}]", [a], [c],
+    )
+    assert module._claims_are_grounded(
+        f"{b}의 컬러 프린트 헤드는 210 노즐 x 3입니다. [{c.chunk_id}]", [b], [c],
+    )
+    assert not module._claims_are_grounded(
+        f"{a}의 컬러 프린트 헤드는 210 노즐 x 3입니다. [{c.chunk_id}]", [a], [c],
+    )
+
+
+def test_equal_values_with_spaced_slash_model_lists_are_not_overblocked():
+    a, b = "DCP-T530DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p461#06")
+    c.applicable_models = [a, b]
+    c.text = (
+        "Resolution(해상도): 최대 1200 × 6000dpi (Windows만 해당) "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "최대 1200 × 6000dpi "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/DCP-T835DW/ MFC-T930DW/MFC-T935DW)"
+    )
+    for model in (a, b):
+        assert module._claims_are_grounded(
+            f"{model}의 최대 해상도는 1200 × 6000dpi입니다. [{c.chunk_id}]",
+            [model], [c],
+        )
+
+
+def test_footnote_model_lists_without_spec_values_do_not_trigger_row_filter():
+    c = chunk("MAN-INKJET-CVT830#p60#02")
+    c.applicable_models = ["DCP-T830DW", "MFC-T930DW"]
+    c.text = (
+        "1 MFC-T930DW/MFC-T935DW만 해당 "
+        "2 DCP-T730DW/DCP-T830DW/MFC-T930DW만 해당 "
+        "3 MFC-T930DW/MFC-T935DW만 해당"
+    )
+    assert module._numeric_text_for_model(c, "DCP-T830DW") == module._normalize_model_list_separators(c.text)
+
+
+def test_common_measurement_condition_with_narrow_chunk_metadata_is_not_blocked():
+    # Actual p459#03 text: the chunk metadata names T530 alone even though the
+    # measurement-condition sentence has no model label in the answer.
+    c = chunk("MAN-INKJET-CVT830#p459#03")
+    c.applicable_models = ["DCP-T530DW"]
+    c.text = (
+        "(DCP-T530DW/DCP-T535DW/DCP-T536DW) 단면 인쇄, 해상도: 표준 / "
+        "문서: ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다."
+    )
+    condition = f"문서는 ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다. [{c.chunk_id}]"
+
+    common_text = module._numeric_text_for_model(c, "DCP-T830DW")
+    assert "24712" in common_text
+    assert "DCP-T530DW" not in common_text
+    assert module._claims_are_grounded(condition, ["DCP-T830DW"], [c])
+    # A model-specific conclusion is still rejected when this is the only cited
+    # chunk and its applicability does not include the claimed model.
+    assert not module._claims_are_grounded(
+        f"DCP-T830DW는 ISO/IEC 24712 인쇄 패턴을 사용합니다. [{c.chunk_id}]",
+        ["DCP-T830DW"], [c],
+    )
+
+
+def test_other_models_single_value_row_cannot_ground_unlabeled_numeric_answer():
+    wrong = chunk("MAN-INKJET-CVT830#p456#04")
+    wrong.applicable_models = ["DCP-T530DW"]
+    wrong.chunk_type = "table_row"
+    wrong.text = (
+        "소비 전력 2 (DCP-T530DW, DCP-T535DW, DCP-T536DW): "
+        "복사 3: 약 16W 대기 4: 약 2.5W 절전 4: 약 0.6W 전원 Off 4 5: 약 0.15W"
+    )
+    right = chunk("MAN-INKJET-CVT830#p456#06")
+    right.applicable_models = ["DCP-T830DW", "DCP-T835DW"]
+    right.chunk_type = "table_row"
+    right.text = (
+        "소비 전력 2 (DCP-T830DW, DCP-T835DW): "
+        "복사 3: 약 16W 대기 4: 약 3.0W 절전 4: 약 0.8W 전원 Off 4 5: 약 0.10W"
+    )
+    model = "DCP-T830DW"
+    assert module._numeric_text_for_model(wrong, model) == ""
+    assert not module._claims_are_grounded(
+        f"전원 Off: 약 0.15W입니다. [{wrong.chunk_id}]", [model], [wrong],
+    )
+    assert module._claims_are_grounded(
+        f"전원 Off: 약 0.10W입니다. [{right.chunk_id}]", [model], [right],
+    )
+
+
+def test_common_measurement_condition_keeps_answer_without_retry(monkeypatch):
+    scoped = chunk("MAN-INKJET-CVT830#p459#04")
+    scoped.applicable_models = ["DCP-T830DW"]
+    scoped.text = "(DCP-T830DW) ADF, 단면 인쇄, 해상도: 표준"
+    condition = chunk("MAN-INKJET-CVT830#p459#03")
+    condition.applicable_models = ["DCP-T530DW"]
+    condition.text = (
+        "(DCP-T530DW/DCP-T535DW/DCP-T536DW) 단면 인쇄, 해상도: 표준 / "
+        "문서: ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다."
+    )
+    patch_retrieval(monkeypatch, [scoped.chunk_id, condition.chunk_id], [scoped, condition])
+    answer_text = (
+        f"DCP-T830DW의 ADF 단면 인쇄 해상도는 표준입니다. [{scoped.chunk_id}]\n"
+        f"문서는 ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다. [{condition.chunk_id}]"
+    )
+    calls = []
+
+    def llm(prompt):
+        calls.append(prompt)
+        return module.LlmReply(answer_text, 20, 7)
+
+    monkeypatch.setattr(module, "_call_llm", llm)
+    result = module.answer("DCP-T830DW의 ADF 단면 인쇄는 어떤 조건에서 측정합니까?")
+
+    assert result.status == Status.ANSWERED
+    assert len(calls) == 1
+
+
+def test_missing_model_in_competing_value_rows_does_not_borrow_other_values():
+    c = chunk("MAN-INKJET-CVT830#p460#07")
+    c.applicable_models = ["DCP-T530DW", "DCP-T730DW"]
+    c.text = "해상도 (DCP-T530DW): 1200 × 1800 dpi\n해상도 (DCP-T730DW): 1200 × 2400 dpi"
+
+    assert module._numeric_text_for_model(c, "DCP-T830DW") == ""
+
+
+def test_country_specific_model_lists_fall_back_to_whole_chunk_check():
+    c = chunk("MAN-LASER-CVL2508#p630#04")
+    c.applicable_models = ["DCP-L2640DW", "MFC-L2805DW"]
+    c.text = (
+        "인박스 토너 › 약 1,200페이지: (한국 제외) DCP-L2640DW/MFC-L2805DW\n"
+        "인박스 토너 › 약 3,000페이지: (인도의 경우) DCP-L2640DW "
+        "(한국의 경우) MFC-L2805DW"
+    )
+    assert module._claims_are_grounded(
+        f"MFC-L2805DW 한국 인박스 토너 수명은 약 3,000페이지입니다. [{c.chunk_id}]",
+        ["MFC-L2805DW"], [c],
+    )
+
+
+def test_country_specific_competing_rows_do_not_extend_chunk_to_unlisted_model():
+    c = chunk("MAN-LASER-CVL2508#p630#04")
+    c.applicable_models = ["DCP-L2640DW", "MFC-L2805DW"]
+    c.text = (
+        "인박스 토너 (DCP-L2640DW): 약 1,200 매\n"
+        "인박스 토너 (MFC-L2805DW): (한국의 경우) 약 3,000 매"
+    )
+
+    assert module._numeric_text_for_model(c, "HL-L2464DW") == ""
+
+
+def test_trailing_model_rows_without_separator_keep_values_separate():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도: 30 ppm ({a}) 인쇄 속도: 34 ppm ({b})"
+    correct = f"{a}: 30 ppm [{c.chunk_id}]\n{b}: 34 ppm [{c.chunk_id}]"
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_thousands_separator_does_not_split_model_value():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"월간 인쇄량: 1,000매 ({a}), 월간 인쇄량: 2,000매 ({b})"
+    correct = f"{a}: 1,000매 [{c.chunk_id}]\n{b}: 2,000매 [{c.chunk_id}]"
+    swapped = f"{a}: 2,000매 [{c.chunk_id}]\n{b}: 1,000매 [{c.chunk_id}]"
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+
+
+def test_common_numeric_row_after_model_rows_is_not_lost():
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.chunk_type = "table_row"
+    c.text = f"인쇄 속도 ({a}): 30 ppm\n인쇄 속도 ({b}): 34 ppm\n메모리 용량: 256 MB"
+
+    assert module._claims_are_grounded(f"{a}의 메모리 용량은 256 MB입니다. [{c.chunk_id}]", [a], [c])
+    assert module._claims_are_grounded(f"{b}의 메모리 용량은 256 MB입니다. [{c.chunk_id}]", [b], [c])
+
+
+def test_swapped_model_values_cannot_be_returned_as_answered(monkeypatch):
+    a, b = "HL-L2464DW", "DCP-L2640DW"
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = [a, b]
+    c.text = f"인쇄 속도 ({a}): 30 ppm\n인쇄 속도 ({b}): 34 ppm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    swapped = f"{a}: 34 ppm [{c.chunk_id}]\n{b}: 30 ppm [{c.chunk_id}]"
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(swapped, 20, 7))
+
+    result = module.answer(f"{a}와 {b}의 인쇄 속도는 각각 얼마인가요?")
+
+    assert result.status != Status.ANSWERED
+    assert not result.citations
+
+
 def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):
     c = chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
@@ -1602,3 +1911,44 @@ def test_other_llm_failures_are_not_abstainable(monkeypatch):
 
     assert result.status == Status.GENERATION_ERROR
     assert not module.is_abstainable_failure(result)  # Runner 재시도 대상인 500으로 남는다
+
+
+def test_provider_429_status_and_request_id_reach_safe_server_record(monkeypatch):
+    from src.ops import request_log
+
+    class RateLimitError(Exception):
+        status_code = 429
+        request_id = "req-rate-limit-123"
+
+    class Completions:
+        def create(self, **kwargs):
+            raise RateLimitError("private response body and API key")
+
+    c = chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    monkeypatch.setattr(module, "_client", lambda: client)
+
+    result = module.answer("MFC-L2885DW LCD 크기는?")
+    record = request_log.build_record(
+        question="MFC-L2885DW LCD 크기는?", request_id="runner-1", commit="test",
+        http_status=500, result=result, grounding_failure=False, latency_ms=1,
+    )
+
+    assert result.status == Status.GENERATION_ERROR
+    assert not module.is_abstainable_failure(result)
+    assert "RateLimitError" in record["error"]
+    assert "status_code=429" in record["error"]
+    assert "provider_request_id=req-rate-limit-123" in record["error"]
+    assert "private response body" not in record["error"]
+    assert "API key" not in record["error"]
+
+
+def test_provider_request_id_with_control_character_is_not_logged():
+    class RateLimitError(Exception):
+        status_code = 429
+        request_id = "req-safe\nsecret-value"
+
+    context = module._provider_error_context(RateLimitError("private response body"))
+
+    assert context == " (status_code=429)"
