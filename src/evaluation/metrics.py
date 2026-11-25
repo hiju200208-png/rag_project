@@ -241,6 +241,8 @@ def summarize(rows: list[dict]) -> dict:
     chunk_hits = [r["scores"].get("hit5_chunk") for r in answerable
                   if r["scores"].get("hit5_chunk") is not None]
     lat = [r["latency_ms"] for r in rows if r["scores"]["completed"]]
+    all_lat = [v for r in rows if type(v := r.get("latency_ms")) in (int, float)
+               and math.isfinite(v) and v >= 0]
     usage = [reported_tokens(r) for r in rows]
     tokens = [total for total, _ in usage if total is not None]
     unanswerable = [r["scores"] for r in rows if not r.get("answerable", True)]
@@ -282,6 +284,11 @@ def summarize(rows: list[dict]) -> dict:
             "p50": percentile(lat, 50),
             "p95": percentile(lat, 95),
             "max": max(lat) if lat else None,
+        },
+        "latency_all_outcomes_ms": {
+            "measured": len(all_lat), "missing": n - len(all_lat),
+            "p50": percentile(all_lat, 50), "p95": percentile(all_lat, 95),
+            "max": max(all_lat, default=None),
         },
         "tokens_per_item": _avg(tokens) if len(tokens) == n else None,
         "reported_tokens_per_measured_item": _avg(tokens),

@@ -85,6 +85,23 @@ def server_commit(endpoint: str) -> str | None:
     return str(commit) if commit else None
 
 
+def verify_server_runtime(endpoint: str, config: str, llm: str | None) -> dict | None:
+    status, body, _ = get_health(endpoint, HEALTH_TIMEOUT_S, manifest=True)
+    manifest = body.get("runtime_manifest") if status == 200 and isinstance(body, dict) else None
+    if (not isinstance(manifest, dict) or manifest.get("version") != 1
+            or manifest.get("issues") != [] or manifest.get("tracked_dirty") is not False
+            or manifest.get("retrieval_config") != config
+            or not _same_commit(manifest.get("git_sha"), body.get("commit"))):
+        return None
+    settings = manifest.get("settings")
+    if not isinstance(settings, dict) or llm and llm != settings.get("model"):
+        return None
+    if not all(manifest.get(key) for key in ("corpus_fingerprint", "corpus_count", "evidence_fingerprint",
+                                              "index_fingerprint", "pdf_sha256")):
+        return None
+    return manifest
+
+
 def _same_commit(a: str | None, b: str | None) -> bool:
     """짧은 SHA(7자리)와 긴 SHA를 앞자리로 비교한다."""
     if not a or not b:
@@ -208,10 +225,13 @@ def save(rows: list[dict], summary: dict, meta: dict) -> Path:
 
 
 def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None,
-        questions_path: Path | None = None) -> tuple[list, dict, Path]:
+        questions_path: Path | None = None, *, verify_runtime: bool = False) -> tuple[list, dict, Path]:
     run_id = make_run_id(config, llm, note)
     print(f"[실행] {run_id}  →  {endpoint}  ({len(questions)}문항, 문항당 60초·조건부 재시도 1회)")
-    commit_start = server_commit(endpoint)
+    runtime_start = verify_server_runtime(endpoint, config, llm) if verify_runtime else None
+    if verify_runtime and runtime_start is None:
+        sys.exit("[HOLD] Server manifest unavailable, inconsistent or configuration mismatch")
+    commit_start = runtime_start["git_sha"] if runtime_start else server_commit(endpoint)
     print(f"[서버] /health commit (시작): {commit_start or '확인 실패'}")
     qmap = {q["query_id"]: q for q in questions}
     rows = []
@@ -220,7 +240,8 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
         r["scores"] = metrics.score_item(q, r)
         rows.append(r)
         print(_line(r), flush=True)
-    commit_end = server_commit(endpoint)
+    runtime_end = verify_server_runtime(endpoint, config, llm) if verify_runtime else None
+    commit_end = runtime_end["git_sha"] if runtime_end else server_commit(endpoint)
     local_commit = git_commit()
     notes = commit_condition_notes(local_commit, commit_start, commit_end)
     summary = metrics.summarize(rows)
@@ -234,6 +255,16 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
             "condition_notes": notes,
             "started_at": datetime.now(KST).isoformat(timespec="seconds"),
             "questions": sorted(qmap)}
+    if verify_runtime:
+        stable = runtime_start == runtime_end
+        meta.update(runtime_verification="verified" if stable else "inconsistent",
+                    runtime_start=runtime_start, runtime_end=runtime_end)
+        if stable:
+            meta.update({key: runtime_start[key] for key in (
+                "corpus_count", "corpus_fingerprint", "evidence_fingerprint", "index_fingerprint", "settings",
+            )})
+        else:
+            notes.append("server runtime changed or could not be rechecked")
     path = save(rows, summary, meta)
     print_summary(summary)
     print(f"  서버 commit               : 시작 {commit_start or '?'} · 끝 {commit_end or '?'} · 작업 폴더 {local_commit or '?'}")
@@ -264,6 +295,7 @@ def main() -> None:
     p.add_argument("--config", default="unknown", help="검색 구성 이름 (A_vector / B_hybrid / C_rerank)")
     p.add_argument("--llm", default=None, help="생성 모델 이름 (run_id에 기록)")
     p.add_argument("--note", default=None, help="옵션 표시 (예: cache, rewrite)")
+    p.add_argument("--verify-runtime", action="store_true", help="Require stable server runtime manifest")
     p.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
     p.add_argument("--only", default=None, help="쉼표로 구분한 query_id")
     p.add_argument("--rescore", type=Path, default=None, help="저장된 로그를 questions.json 기준으로 다시 채점")
@@ -275,7 +307,8 @@ def main() -> None:
     if not a.endpoint:
         p.error("--endpoint가 필요합니다")
     only = set(a.only.split(",")) if a.only else None
-    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note, questions_path=a.questions)
+    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note,
+        questions_path=a.questions, verify_runtime=a.verify_runtime)
 
 
 if __name__ == "__main__":

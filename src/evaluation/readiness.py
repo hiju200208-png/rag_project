@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.common.config import EVIDENCE_SCORED
-from src.evaluation import metrics, reviewed_claims
+from src.evaluation import efficiency, metrics, reviewed_claims
 from src.evaluation.run import file_sha256, load_questions, read_log
 from src.ops.request_log import question_fingerprint
 from src.ops.usage_audit_check import passed, verify
@@ -18,7 +18,7 @@ from src.retrieval import evidence_eval
 from src.retrieval.corpus import chunks_fingerprint, load_chunks
 from src.retrieval.telemetry import CONTEXT_PHASES
 
-CONTROLS = ("corpus_fingerprint", "corpus_count", "settings")
+CONTROLS = ("corpus_fingerprint", "corpus_count", "settings", "evidence_fingerprint", "index_fingerprint")
 SETTINGS = (
     "index", "model", "embedding_model", "prompt_sha256", "retrieval", "generation",
     "cache", "timeout_s", "retry_policy", "latency_scope", "currency",
@@ -154,6 +154,8 @@ def labels_for(questions: list[dict], known_ids: set[str]) -> tuple[dict, dict]:
 
 def manifest_issues(meta: dict, rows: dict, question_hash: str) -> list[str]:
     issues = []
+    if "runtime_verification" in meta and meta["runtime_verification"] != "verified":
+        issues.append("runtime_verification")
     if meta.get("questions_sha256") != question_hash:
         issues.append("questions_sha256")
     if (not meta.get("run_id") or any(r.get("run_id") != meta["run_id"] for r in rows.values())):
@@ -206,7 +208,7 @@ def join_usage(rows: list[dict], journal: list[dict], api_rows: list[dict]) -> l
                     and isinstance(row.get("question"), str)
                     and records[0].get("question_sha") == question_fingerprint(row["question"])):
                 audit = next(event for event in scoped if event["event"] == "request_finished")
-        joined.append({**row, "usage_audit": audit})
+        joined.append({**row, "usage_audit": audit, "usage_efficiency": efficiency.request_report(row, scoped, records)})
     return joined
 
 
@@ -308,6 +310,18 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
     calls = [audit.get("llm_calls"), audit.get("embedding_calls")]
     actual_tokens = sum(actual) if verified and all(type(v) is int and v >= 0 for v in actual) else None
     sdk_calls = sum(calls) if verified and all(type(v) is int and v >= 0 for v in calls) else None
+    reported_cost = row.get("actual_cost") if verified and number(row.get("actual_cost")) else None
+    breakdown = row.get("usage_efficiency")
+    if isinstance(breakdown, dict):
+        match = breakdown.get("official_matches_agent")
+        if match is False:
+            audit_match = False
+        if breakdown.get("actual_sdk_tokens") is not None and match is True:
+            actual_tokens = breakdown["actual_sdk_tokens"]["total_tokens"]
+            sdk_calls = sum(s["observed_calls"] for s in breakdown["stages"].values())
+            list_cost = breakdown.get("complete_sdk_list_cost_usd")
+            if list_cost is not None and reported_cost is None:
+                reported_cost = float(list_cost)
     validation = row.get("validator_decision")
     validation = validation if isinstance(validation, dict) else {}
     validation_result = None
@@ -343,7 +357,7 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
         "usage": usage, "reported_tokens": total, "audit_match": audit_match,
         "actual_tokens": actual_tokens, "sdk_calls": sdk_calls, "validator": validation_result,
         "latency_ms": row.get("latency_ms") if number(row.get("latency_ms")) else None,
-        "cost": row.get("actual_cost") if verified and number(row.get("actual_cost")) else None,
+        "cost": reported_cost,
     }
 
 
@@ -377,6 +391,7 @@ def repeat_item(a: dict, b: dict) -> dict:
               "context_groups")
     values = ("legacy_answer", "answer", "evidence")
     return {
+        "latency_delta_ms": b["latency_ms"] - a["latency_ms"] if None not in (a["latency_ms"], b["latency_ms"]) else None,
         "minimum": {k: min(a[k], b[k]) if None not in (a[k], b[k]) else None for k in values},
         "same": {k: a[k] == b[k] if None not in (a[k], b[k]) else None for k in fields},
         "measurements": {k: [a[k], b[k]] for k in ("actual_tokens", "sdk_calls", "cost", "latency_ms")},
