@@ -110,6 +110,15 @@ def snapshot() -> dict:
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             issues.append(f"index_check_failed:{type(exc).__name__}")
     settings = _settings(method, backend, prompt_hash)
+    from src.generation import integration
+
+    packing = integration.packing_requested()
+    if packing:
+        try:
+            bundle = integration.load_bundle()
+            settings["verified_context_loaded_fingerprint"] = bundle.fingerprint
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            issues.append(f"verified_context_invalid:{type(exc).__name__}")
     base = config.RETRIEVAL[method].get("base", method)
     if method == "C_rerank":
         from src.retrieval.rerank import load_prompt
@@ -126,7 +135,9 @@ def snapshot() -> dict:
         "structure": structure,
         "retrieval_config": method, "settings": settings,
         "prompt_file_sha256": disk_prompt_hash,
-        "active": {"packing": False, "grounding_review": False, "rerank": method == "C_rerank",
+        "active": {"packing": packing, "generation_dispatch": integration.enabled(),
+                   "grounding_review": False, "atomic_review_shadow": integration.enabled(),
+                   "rerank": method == "C_rerank",
                    "query_decomposition": config.RETRIEVAL[base].get("query_decomposition", False),
                    "adaptive_retrieval": config.RETRIEVAL[base].get("adaptive_retrieval", False)},
         "issues": issues,

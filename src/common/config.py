@@ -134,6 +134,11 @@ GENERATION = {
     "provider": "openai",
     "model": "gpt-6-luna",
     "prompt_version": "v1",
+    # Local experiment only. Defaults preserve the validated baseline.
+    "day4_integration": os.environ.get("RAG_DAY4_INTEGRATION") == "1",
+    "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
+    "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),
+    "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),
     # gpt-6-luna는 기본 temperature(1)만 허용한다. None이면 API 요청에 필드를 보내지 않는다.
     "temperature": None,
     "max_context_chunks": 5,

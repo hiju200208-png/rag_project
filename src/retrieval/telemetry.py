@@ -53,6 +53,9 @@ class RequestTrace:
     context_attempts: list[dict] = field(default_factory=list)
     exclusive_stages: dict[str, dict] = field(default_factory=dict)
     search_reuses: int = 0
+    protected_evidence: dict | None = None
+    atomic_review: dict | None = None
+    generation_drafts: list[dict] = field(default_factory=list)
 
     def snapshot(self) -> dict:
         result = {"version": 1, "searches": [s.snapshot() for s in self.searches]}
@@ -63,6 +66,12 @@ class RequestTrace:
         if self.exclusive_stages:
             result["exclusive_stages"] = self.exclusive_stages
         result["search_reuses"] = self.search_reuses
+        if self.protected_evidence is not None:
+            result["protected_evidence"] = self.protected_evidence
+        if self.generation_drafts:
+            result["generation_drafts"] = self.generation_drafts.copy()
+        if self.atomic_review is not None:
+            result["atomic_review"] = self.atomic_review
         return result
 
 
@@ -157,6 +166,31 @@ def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int
         if structural_additions:
             trace.context["structural_additions"] = [dict(link) for link in structural_additions]
             trace.context["structure_evidence_fingerprint"] = structure_evidence_fingerprint
+
+
+
+def record_protected_evidence(protected_ids, cited_ids) -> None:
+    """Selection is not citation coverage. Never add an unclaimed citation."""
+    trace = _REQUEST.get()
+    if trace is not None:
+        required = tuple(dict.fromkeys(protected_ids))
+        actual = set(cited_ids)
+        trace.protected_evidence = {"required_ids": list(required),
+                                    "missing_cited_ids": [cid for cid in required if cid not in actual]}
+
+def record_generation_draft(phase: str, raw: str, normalized: str, *, insufficient: bool) -> None:
+    trace = _REQUEST.get()
+    if trace is not None:
+        trace.generation_drafts.append({"phase": phase,
+            "raw_reply_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "normalized_reply_sha256": hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
+            "insufficient_marker": insufficient})
+
+
+def record_atomic_review(result: dict) -> None:
+    trace = _REQUEST.get()
+    if trace is not None:
+        trace.atomic_review = result
 
 
 @contextmanager

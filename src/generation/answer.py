@@ -6,6 +6,7 @@ RetrievalError / GenerationError / 시간 초과를 상태로 바꾸는 곳은 �
 from __future__ import annotations
 
 import os
+from contextvars import ContextVar
 import re
 import time
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 from src.retrieval import telemetry
+from src.generation import atomic_review, integration
+from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
@@ -137,6 +140,46 @@ def _provider_error_context(exc: Exception) -> str:
     return f" ({', '.join(parts)})" if parts else ""
 
 
+_DISPATCH: ContextVar[dict | None] = ContextVar("generation_dispatch", default=None)
+
+
+def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: str) -> LlmReply:
+    if not integration.enabled():
+        return _call_llm(prompt)
+    token = _DISPATCH.set({"phase": phase, "rendered_context": context_text,
+                           "chunk_ids": [c.chunk_id for c in chunks], "policy": policy})
+    try:
+        return _call_llm(prompt)
+    finally:
+        _DISPATCH.reset(token)
+
+
+def _is_insufficient(text: str) -> bool:
+    # Selected from #86: recognize the exact marker as a standalone line, not
+    # a substring or a marker inside a citation. Legacy path remains unchanged.
+    if integration.enabled():
+        return any(line.strip() == INSUFFICIENT_MARKER for line in text.splitlines())
+    return text.strip() == INSUFFICIENT_MARKER
+
+
+def _normalize_citation_layout(text: str, chunks, models) -> str:
+    """Selected #86 format-only repair: validate all claims again afterward."""
+    if not integration.enabled():
+        return text
+    known = {c.chunk_id for c in chunks}
+    out = []
+    for line in text.splitlines():
+        ids = INLINE_CITATION_RE.findall(line)
+        if (ids and all(cid in known for cid in ids)
+                and not INLINE_CITATION_RE.sub("", line).strip()
+                and out and out[-1].strip() and not _is_heading_line(out[-1], models)
+                and not INLINE_CITATION_RE.search(out[-1]) and not _is_insufficient(out[-1])):
+            out[-1] = out[-1].rstrip() + " " + line.strip()
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def _call_llm(prompt: str, client=None) -> LlmReply:
     """공식 생성 모델을 한 번 호출하고 SDK가 준 usage만 반환한다."""
     client = client or _client()
@@ -146,12 +189,20 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
     if GENERATION.get("max_completion_tokens"):
         kwargs["max_completion_tokens"] = int(GENERATION["max_completion_tokens"])
     try:
-        response = usage_audit.call(
-            "generation", client.chat.completions.create,
-            model=GENERATION["model"],
-            messages=[{"role": "user", "content": prompt}],
-            **kwargs,
-        )
+        observed = _DISPATCH.get()
+        if observed is not None:
+            response = dispatch_chat(client, **observed, rendered_prompt=prompt,
+                                     compressed=False, reserve_s=1.0, minimum_s=1.0,
+                                     model=GENERATION["model"], **kwargs)
+        else:
+            response = usage_audit.call(
+                "generation", client.chat.completions.create,
+                model=GENERATION["model"],
+                messages=[{"role": "user", "content": prompt}],
+                **kwargs,
+            )
+    except GenerationBudgetExhausted:
+        raise
     except Exception as exc:
         details = _provider_error_context(exc)
         if type(exc).__name__ in {
@@ -870,17 +921,47 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     try:
-        chunks = _select_context(get_chunks(ids[:max(CONTEXT_POOL, context_limit)]), context_limit)
+        ranked = get_chunks(ids[:max(CONTEXT_POOL, context_limit)])
+        chunks = _select_context(ranked, context_limit)
+        selection = integration.ContextSelection(tuple(chunks))
+        if integration.enabled():
+            try:
+                selection = telemetry.observe("verified_context", integration.select, question, ranked, chunks,
+                                              limit=context_limit, render=_context, models=requested_models)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise RetrievalError(f"verified Context configuration invalid: {type(exc).__name__}") from exc
+            chunks = list(selection.chunks)
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,
             context=context_text,
         )
-        telemetry.record_context(ids, chunks, context_text, method=config, limit=context_limit)
+        if selection.protected_ids:
+            # Only linked, source-reviewed groups may receive this guidance.
+            # A linked footnote is not an independent answer; cite it only for
+            # the condition or exception it actually proves.
+            protected = ", ".join(f"[{cid}]" for cid in selection.protected_ids)
+            prompt += ("\n\n<근거 관계>\n" + protected +
+                       "는 검토된 연결 근거입니다. 질문에 해당하는 표의 값과 연결된 측정 조건·예외를 "
+                       "함께 확인하고, 사용한 각 사실의 직접 출처를 각각 인용하세요. "
+                       "답에 관련 없는 내용이나 입증하지 못하는 조건은 추가하지 마세요.\n</근거 관계>")
+        telemetry.record_context(ids, chunks, context_text, method=config, limit=context_limit,
+                                 policy=selection.policy, fallback_reason=selection.reason,
+                                 structural_additions=selection.additions,
+                                 structure_evidence_fingerprint=selection.fingerprint)
+
+        def generate(payload: str, phase: str) -> LlmReply:
+            with usage_audit.phase(phase):
+                response = _invoke_llm(payload, phase=phase, context_text=context_text,
+                                       chunks=chunks, policy=selection.policy)
+                normalized = _normalize_citation_layout(response.text, chunks, requested_models)
+                if integration.enabled():
+                    telemetry.record_generation_draft(phase, response.text, normalized,
+                                                      insufficient=_is_insufficient(normalized))
+                return LlmReply(normalized, response.input_tokens, response.output_tokens)
         try:
-            with usage_audit.phase("initial"):
-                reply = _call_llm(prompt)
+            reply = generate(prompt, "initial")
         except IncompleteGenerationError as exc:
             empty_input_tokens += exc.input_tokens
             empty_output_tokens += exc.output_tokens
@@ -888,8 +969,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 return incomplete_result(exc, "빈 답변 후 재생성을 시작할 시간이 부족합니다")
             retry_count = 1
             try:
-                with usage_audit.phase("empty_retry"):
-                    reply = _call_llm(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}")
+                reply = generate(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}", "empty_retry")
+            except GenerationBudgetExhausted:
+                retry_count -= 1
+                return incomplete_result(exc, "빈 답변 후 재생성 호출 예산 부족")
             except IncompleteGenerationError as retry_exc:
                 empty_input_tokens += retry_exc.input_tokens
                 empty_output_tokens += retry_exc.output_tokens
@@ -957,7 +1040,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
-    if reply.text.strip() == INSUFFICIENT_MARKER:
+    if _is_insufficient(reply.text):
         return insufficient_result()
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
@@ -995,8 +1078,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             + GROUNDING_RETRY_INSTRUCTION.format(invalid_answer=reply.text)
         )
         try:
-            with usage_audit.phase("grounding_retry"):
-                corrected = _call_llm(correction_prompt)
+            corrected = generate(correction_prompt, "grounding_retry")
         except IncompleteGenerationError as exc:
             # 교정 답이 비면 첫 답에서 근거를 통과한 줄로 부분 답변, 없으면 근거 검증 실패(→ API 보류)
             input_tokens += exc.input_tokens
@@ -1005,6 +1087,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if not subset:
                 return grounding_error_result("교정 답변이 비어 있고 첫 답변도 근거 검증을 통과하지 못했습니다")
             corrected = LlmReply(text=subset, input_tokens=0, output_tokens=0)
+        except GenerationBudgetExhausted:
+            retry_count -= 1
+            subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+            if not subset:
+                return grounding_error_result("교정 호출 예산 부족")
+            corrected = LlmReply(subset, 0, 0)
         except TimeoutError as exc:
             return AgentResult(
                 status=Status.TIMEOUT,
@@ -1027,8 +1115,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             )
         input_tokens += corrected.input_tokens
         output_tokens += corrected.output_tokens
-        if corrected.text.strip() == INSUFFICIENT_MARKER:
-            return insufficient_result()
+        if _is_insufficient(corrected.text):
+            # #86 recovery idea, but retain only the independently rechecked
+            # original subset; never relax the existing grounding threshold.
+            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+                      if integration.enabled() else None)
+            if not subset:
+                return insufficient_result()
+            corrected = LlmReply(subset, corrected.input_tokens, corrected.output_tokens)
         cleaned_corrected, corrected_models = _without_missing_value_lines(
             question, corrected.text, requested_models
         )
@@ -1055,6 +1149,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = corrected
         evidence_chunks = corrected_evidence
     evidence_chunks = _cited_chunks(reply.text, chunks)
+    if integration.enabled():
+        telemetry.record_protected_evidence(selection.protected_ids,
+                                            [c.chunk_id for c in evidence_chunks[:5]])
+        telemetry.record_atomic_review(atomic_review.review(question, reply.text, chunks, requested_models))
 
     metrics = current_metrics()
     evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}

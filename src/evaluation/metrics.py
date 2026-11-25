@@ -45,15 +45,25 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", "", text or "").lower()
 
 
+_INLINE_SOURCE_ID = re.compile(r"\[(?:MAN|QSG)-[A-Z0-9-]+#p\d+#\d+\]", re.I)
+_THOUSANDS = re.compile(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,])")
+
+
+def _answer_text_for_scoring(text: str | None) -> str:
+    # Numeric page/row identifiers are not answer facts. Do not remove [메뉴] etc.
+    text = _INLINE_SOURCE_ID.sub("", text or "")
+    return _THOUSANDS.sub(lambda m: m.group().replace(",", ""), text)
+
+
 def answer_score(answer: str | None, key_facts: list) -> float | None:
     """key_facts 항목 하나는 문자열 또는 '이 중 하나' 목록. 공백 무시 포함 여부."""
     if not key_facts:
         return None
-    a = _norm(answer or "")
+    a = _norm(_answer_text_for_scoring(answer))
     hit = 0
     for fact in key_facts:
         options = fact if isinstance(fact, list) else [fact]
-        hit += any(_norm(o) in a for o in options)
+        hit += any(_norm(_answer_text_for_scoring(o)) in a for o in options)
     return hit / len(key_facts)
 
 
