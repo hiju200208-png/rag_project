@@ -132,6 +132,14 @@ def build_seeds(chunks: list[dict], mix: dict, n_by_type: dict[str, int], rng: r
     # 각주·예외·적용 조건: '~모델에서만', '~경우에만', '지원되지 않', 사양 각주(측정 조건)
     cond = [c for c in chunks if models_of([c]) and len(c["text"]) > 40
             and re.search(r"모델에서만|모델만 해당|에만 해당|경우에만|지원되지 않|사용할 수 없|측정|기준으로|제외", c["text"])]
+    # Hidden 패턴: 기능 동시 사용·상호 배제, 동작의 결과·영향 ("~하면 ~됩니다")
+    relation = [c for c in chunks if models_of([c]) and len(c["text"]) > 60
+                and re.search(r"동시에|함께 사용|하나만|둘 중|중 하나|선택한 경우", c["text"])]
+    effect = [c for c in chunks if c["document_id"].startswith("MAN") and models_of([c]) and len(c["text"]) > 60
+              and re.search(r"(?:끄면|재설정하면|분리하면|꺼지면|삭제됩니다|유지됩니다|초기화됩니다)", c["text"])]
+    # Hidden 패턴: 두 모델 각각의 메뉴 경로 — 같은 쪽에 적용 모델이 다른 메뉴·절차 청크가 있는 쪽
+    menu_pages = [k for k, cs in by_page.items() if k[0].startswith("MAN")
+                  and len({tuple(models_of([c])) for c in cs if "[" in c["text"] and models_of([c])}) >= 2]
 
     def balanced(pool: list[dict], k: int) -> list[dict]:  # 잉크젯·레이저 반반
         ink = [c for c in pool if "INKJET" in c["document_id"]]
@@ -149,24 +157,50 @@ def build_seeds(chunks: list[dict], mix: dict, n_by_type: dict[str, int], rng: r
     for c in balanced(factual, k_fact):
         seeds.append(Seed("spec", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
                           hint="사양표가 아닌 본문 쪽의 기능·수치(개수·시간·매수 등)를 묻는다"))
-    for c in balanced(spec, want.get("compound", 0)):
+    # 복합: 같은 쪽 두 항목(사양) · 결과·영향 · 기능 동시 사용을 고르게 (Hidden Day-2 복합 유형)
+    k_comp = want.get("compound", 0)
+    k_rel, k_eff = k_comp // 4, k_comp // 4
+    for c in balanced(spec, k_comp - k_rel - k_eff):
         seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
-    pairs: set[tuple] = set()  # 두 모델이 나오는 사양 쪽이 적어 같은 쪽을 다른 모델 쌍으로 다시 쓴다
-    for _ in range(want.get("model_distinction", 0) * 4):
-        if not multi_pages or len(pairs) >= want.get("model_distinction", 0):
-            break
-        key = rng.choice(multi_pages)
-        pair = tuple(sorted(rng.sample(models_of(by_page[key]), 2)))
-        if (key, pair) in pairs:
-            continue
-        pairs.add((key, pair))
-        seeds.append(Seed("model_distinction", key[0], key[1], list(pair), [c["chunk_id"] for c in by_page[key]]))
+    for c in balanced(relation, k_rel):
+        seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="두 기능을 함께(동시에) 쓸 수 있는지와 그 이유·조건을 묻는다. 원문이 '하나만'·'동시에 사용할 수 없' 등 관계를 분명히 말할 때만"))
+    for c in balanced(effect, k_eff):
+        seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="어떤 동작을 하면 무엇이 어떻게 되는지(결과·영향)와 관련 값 하나를 한 질문에서 묻는다 (예: '~하면 어떻게 되나요? 그리고 ~는 얼마인가요?')"))
+    # 비교: 사양 값 비교 + 두 모델 각각의 메뉴 경로 (Hidden Day-2에서 비교 5문항 중 3문항)
+    k_menu = want.get("model_distinction", 0) * 2 // 5
+    pairs: set[tuple] = set()  # 두 모델이 나오는 쪽이 적어 같은 쪽을 다른 모델 쌍으로 다시 쓴다
+    for pages, k, hint in ((menu_pages, k_menu, ("두 모델에서 같은 기능을 켜거나 바꾸는 메뉴 경로·버튼이 각각 무엇인지 묻는다. "
+                            "key_facts는 모델별 메뉴 이름 2개 (원문의 [ ] 안 이름)")),
+                           (multi_pages, want.get("model_distinction", 0) - k_menu, "")):
+        made = 0
+        for _ in range(k * 4):
+            if not pages or made >= k:
+                break
+            key = rng.choice(pages)
+            if hint:  # 메뉴 비교: 적용 범위가 다른 두 메뉴 청크에서 한 모델씩 (같은 메뉴를 공유하는 두 모델이면 비교가 안 됨)
+                scopes = list({tuple(models_of([c])) for c in by_page[key] if "[" in c["text"] and models_of([c])})
+                s1, s2 = rng.sample(scopes, 2)
+                only1, only2 = sorted(set(s1) - set(s2)), sorted(set(s2) - set(s1))
+                if not only1 or not only2:
+                    continue
+                pair = tuple(sorted((rng.choice(only1), rng.choice(only2))))
+            else:
+                pair = tuple(sorted(rng.sample(models_of(by_page[key]), 2)))
+            if (key, pair) in pairs:
+                continue
+            pairs.add((key, pair))
+            made += 1
+            seeds.append(Seed("model_distinction", key[0], key[1], list(pair), [c["chunk_id"] for c in by_page[key]],
+                              hint=hint))
     k_qsg = round(want.get("procedure", 0) * float(mix.get("procedure_qsg_ratio", 0.7)))
     for c in balanced(qsg, k_qsg):
         seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
                           hint="빠른 설정 가이드의 설치·초기 설정 단계"))
     for c in balanced(man_proc, want.get("procedure", 0) - k_qsg):
-        seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
+        seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="메뉴 경로의 앞 단계 일부를 질문에 주고(예: '~설정으로 들어간 다음') 그다음 고를 메뉴나 설정값을 묻는다"))
     for c in balanced(trouble, want.get("troubleshooting", 0)):
         seeds.append(Seed("troubleshooting", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))],
                           [c["chunk_id"]]))
@@ -198,9 +232,14 @@ _RULES = {
                  "(예: '~ 값은 어떤 조건에서 측정한 값입니까?', '~ 기능은 어떤 경우에 사용할 수 없습니까?'). "
                  "key_facts는 원문의 조건·예외를 나타내는 핵심 표현 1~2개.",
 }
-_ABSENT = ("대상 모델에 대해 공식 사용자 설명서·빠른 설정 가이드에 절대 나오지 않을 정보를 묻는 자연스러운 질문을 만든다 "
-           "(예: 가격, 출시일, 판매량, A/S 센터 운영 시간, 특정 매장 재고, 다른 회사 제품과의 비교, 소모품 실제 구매처). "
-           "사양표에 있을 법한 값(속도·무게·전력 등)은 실제로 있을 수 있으니 묻지 마라.")
+_ABSENT = ("대상 모델에 대해 공식 사용자 설명서·빠른 설정 가이드에 절대 나오지 않을 정보를 묻는 자연스러운 질문을 만든다. "
+           "절반은 그럴듯한 기술 주제로 만든다 (예: 특정 OS·플랫폼용 드라이버 설치 절차, 음성 비서·스마트홈 연동, "
+           "정부 인증 등급, 펌웨어 버전 이력, 클라우드 서비스 연동). 나머지는 가격·출시일·판매량·A/S 운영 시간·구매처 같은 정보. "
+           "사양표에 있을 법한 값(속도·무게·전력 등)이나 설명서에 있을 법한 일반 기능은 실제로 있을 수 있으니 묻지 마라.")
+# Hidden 출제 문체 (Day-1·2 공식 문항에서 관찰, 원문은 쓰지 않음): 설명서 용어를 그대로 쓰지 않고 풀어서 묻는다
+STYLE = ("문체: 설명서의 메뉴·기능·부품 이름을 질문에 그대로 쓰지 말고, 그 기능이 하는 일을 사용자가 아는 말로 풀어 쓴다 "
+         "(예: '수동 급지 슬롯' → '종이를 한 장씩 손으로 넣는 곳', '[Wi-Fi 네트워크 찾기]' → '주변 무선 공유기를 찾는 메뉴'). "
+         "모델명·숫자·단위는 그대로 쓴다. key_facts는 반드시 원문 표기(메뉴 이름·값) 그대로.\n")
 
 
 def _dev_examples(qtype: str) -> str:
@@ -231,7 +270,7 @@ def build_prompt(seed: Seed) -> str:
                 f"원문 ({seed.doc} PDF {seed.page}쪽):\n<<<\n{text}\n>>>\n"
                 '출력은 JSON 하나만: {"question": "..."}')
     models = " / ".join(seed.models)
-    return (head + f"유형 규칙: {_RULES[seed.qtype]}\n" + (f"추가 지시: {seed.hint}\n" if seed.hint else "")
+    return (head + f"유형 규칙: {_RULES[seed.qtype]}\n" + STYLE + (f"추가 지시: {seed.hint}\n" if seed.hint else "")
             + f"대상 모델: {models} (질문에 모델명을 그대로 넣는다. 원문에 이 모델에 해당하는 값이 없으면 skip)\n"
             f"원문 ({seed.doc} PDF {seed.page}쪽):\n<<<\n{text}\n>>>\n" + out_fmt)
 

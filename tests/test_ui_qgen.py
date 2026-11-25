@@ -112,7 +112,8 @@ def test_sample_by_mix_and_excluded(tmp_path):
 # ------------------------------------------------------------------ 100점 목표 구성 · 품질 기준
 def test_target100_preset_and_split():
     mix = G.load_mix()
-    conf = G.preset(mix)
+    assert G.preset(mix)["label"].startswith("Hidden 출제 패턴")  # 기본 = Day-1·2 Hidden 유형 비율 + 문체
+    conf = G.preset(mix, "target100")
     assert conf["counts"] == {"spec": 20, "procedure": 15, "troubleshooting": 15, "model_distinction": 15,
                               "compound": 15, "condition": 10, "insufficient_info": 10}
     assert G.plan_counts(100, conf["counts"]) == conf["counts"] and sum(G.plan_counts(30, conf["counts"]).values()) == 30
@@ -144,3 +145,19 @@ def test_generated_set_label_uses_name():
     meta = {"name": "day2-qsg-1차", "made": {"spec": 20, "procedure": 10}, "created_at": "2026-11-24T13:11:05+09:00"}
     assert W.gen_label((Path("gen_11241311_day2-qsg-1차_30.json"), meta)) == "day2-qsg-1차 · 30문항 · 11/24 13:11"
     assert W.gen_label((Path("gen_11241301_100.json"), {})) == "11241301_100"
+
+
+def test_hidden_pattern_seeds_menu_pairs_differ_and_style_in_prompt():
+    """Hidden 출제 패턴: 두 모델 각각 메뉴 비교는 적용 범위가 다른 두 메뉴 청크에서 한 모델씩, 문체 지시가 프롬프트에 들어감."""
+    mix = G.load_mix()
+    chunks = [
+        {"chunk_id": "D#p10#01", "document_id": "MAN-LASER-CVL2508", "pdf_page": 10, "section": "설정",
+         "text": "[설정] > [네트워크] > [WLAN] 선택", "applicable_models": ["MFC-L2885DW"]},
+        {"chunk_id": "D#p10#02", "document_id": "MAN-LASER-CVL2508", "pdf_page": 10, "section": "설정",
+         "text": "메뉴를 누르고 [네트워크] > [WLAN] 선택", "applicable_models": ["HL-L2464DW", "MFC-L2805DW"]},
+    ]
+    seeds = G.build_seeds(chunks, mix, {"model_distinction": 5}, random.Random("x"))
+    menu = [s for s in seeds if s.hint]
+    assert menu and all("MFC-L2885DW" in s.models and len(set(s.models)) == 2 for s in menu)
+    assert "MFC-L2805DW" not in menu[0].models or "HL-L2464DW" not in menu[0].models
+    assert "일상어" not in G.STYLE and "풀어 쓴다" in G.STYLE

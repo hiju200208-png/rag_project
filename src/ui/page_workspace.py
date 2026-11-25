@@ -839,13 +839,14 @@ def _tab_home(p: W.DateProfile) -> None:
 def _tab_generate() -> None:
     mix = W.load_mix()
     st.caption("공식 PDF 4종(설명서 2 + 빠른 설정 가이드 2)의 **쪽 원문**으로 평가 문항을 만들어요. 유형은 공개 DEV10과 같은 이름, "
-               "비율은 Day-1 공식 30문항 유형 + Day-2 가이드 추가분(data/official/question_mix.json). "
+               "비율·문체는 Day-1·2 공식(Hidden) 30문항의 유형 개수와 묻는 방식만 반영해요 (원문·정답은 쓰지 않음, data/official/question_mix.json). "
                "정답 값은 그 쪽 원문에 글자 그대로 있는지 확인하고, 없으면 버려요. 생성 모델 gpt-6-luna.")
     if mix:
         types = mix.get("types", {})
-        names = {"target100": "100점 목표", "simple100": "간단", "day1like100": "Day-1 비율"}
+        names = {"hidden100": "Hidden 패턴", "target100": "100점 목표", "simple100": "간단", "day1like100": "Day-1 비율"}
         st.dataframe(pd.DataFrame([{
             "유형": t, "설명": types.get(t, ""), "Day-1 공식(추정)": mix.get("day1_observed", {}).get(t, 0),
+            "Day-2 공식": mix.get("day2_observed", {}).get(t, 0),
             "랜덤 30": mix.get("random30", {}).get(t, 0),
             **{names.get(k, k): v["counts"].get(t, 0) for k, v in (mix.get("presets") or {}).items()},
         } for t in types]), hide_index=True, use_container_width=True)
