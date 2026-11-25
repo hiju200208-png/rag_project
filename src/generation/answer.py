@@ -643,15 +643,23 @@ def _numeric_text_for_model(chunk, model: str) -> str:
         for segment in segments
         if MODEL_CODE_RE.search(segment) and _has_spec_value(segment)
     ]
+    if model not in chunk.applicable_models:
+        # A model-specific value row cannot support an unlisted model, even
+        # when it is the only value group in this chunk.  Narrowly tagged
+        # explanatory footnotes may still supply a model-free condition.
+        if named_segments or not any(MODEL_CODE_RE.search(segment) for segment in segments):
+            return ""
+        common_conditions = [
+            segment for segment in segments
+            if not MODEL_CODE_RE.search(segment)
+            and re.search(r"경우|조건|측정", segment)
+        ]
+        return "\n".join(common_conditions)
     # A single explicit model group does not establish a competing value.
     # If parsing has not established two separate value groups, retain the
     # original whole-chunk check rather than rejecting a correct answer.
     if len({frozenset(models) for _, models in named_segments}) < 2:
         return whole_text
-    # A generic condition line can cite a narrowly tagged footnote.  Only
-    # enforce the chunk's model scope after distinct value groups are known.
-    if model not in chunk.applicable_models:
-        return ""
     # A table with country-specific exceptions can put several model lists in
     # one value row. This parser cannot assign those conditions safely.
     if re.search(r"\((?:인도|한국|필리핀|기타 국가)의 경우\)", chunk.text):

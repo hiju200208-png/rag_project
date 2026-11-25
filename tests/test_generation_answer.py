@@ -1310,13 +1310,40 @@ def test_common_measurement_condition_with_narrow_chunk_metadata_is_not_blocked(
     )
     condition = f"문서는 ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다. [{c.chunk_id}]"
 
-    assert module._numeric_text_for_model(c, "DCP-T830DW") == module._normalize_model_list_separators(c.text)
+    common_text = module._numeric_text_for_model(c, "DCP-T830DW")
+    assert "24712" in common_text
+    assert "DCP-T530DW" not in common_text
     assert module._claims_are_grounded(condition, ["DCP-T830DW"], [c])
     # A model-specific conclusion is still rejected when this is the only cited
     # chunk and its applicability does not include the claimed model.
     assert not module._claims_are_grounded(
         f"DCP-T830DW는 ISO/IEC 24712 인쇄 패턴을 사용합니다. [{c.chunk_id}]",
         ["DCP-T830DW"], [c],
+    )
+
+
+def test_other_models_single_value_row_cannot_ground_unlabeled_numeric_answer():
+    wrong = chunk("MAN-INKJET-CVT830#p456#04")
+    wrong.applicable_models = ["DCP-T530DW"]
+    wrong.chunk_type = "table_row"
+    wrong.text = (
+        "소비 전력 2 (DCP-T530DW, DCP-T535DW, DCP-T536DW): "
+        "복사 3: 약 16W 대기 4: 약 2.5W 절전 4: 약 0.6W 전원 Off 4 5: 약 0.15W"
+    )
+    right = chunk("MAN-INKJET-CVT830#p456#06")
+    right.applicable_models = ["DCP-T830DW", "DCP-T835DW"]
+    right.chunk_type = "table_row"
+    right.text = (
+        "소비 전력 2 (DCP-T830DW, DCP-T835DW): "
+        "복사 3: 약 16W 대기 4: 약 3.0W 절전 4: 약 0.8W 전원 Off 4 5: 약 0.10W"
+    )
+    model = "DCP-T830DW"
+    assert module._numeric_text_for_model(wrong, model) == ""
+    assert not module._claims_are_grounded(
+        f"전원 Off: 약 0.15W입니다. [{wrong.chunk_id}]", [model], [wrong],
+    )
+    assert module._claims_are_grounded(
+        f"전원 Off: 약 0.10W입니다. [{right.chunk_id}]", [model], [right],
     )
 
 
