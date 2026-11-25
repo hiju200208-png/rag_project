@@ -310,6 +310,20 @@ def _named_as_message(q: str, key: str) -> bool:
     return False
 
 
+MESSAGE_SECTION_TOKENS = ["오류", "유지", "보수", "메시지"]  # BM25 토크나이저 형태
+
+
+def message_expansion_tokens(query: str, store: ChunkStore, models: list[str]) -> list[str]:
+    """질문이 설명서 메시지 표에 있는 화면 메시지(괄호·따옴표로 감쌌거나 '뜨다·표시' 등과 함께 쓴 이름)를
+    가리키면, 메시지 표 절 이름 토큰을 BM25 질의에 더한다. 표 행을 끼워 넣지 않고 점수 신호만 준다.
+    해당 모델에 그 메시지가 없거나 메시지로 쓰이지 않은 이름이면 빈 목록."""
+    q = re.sub(r"\s+", "", query)
+    for _, applicable, key in _message_index(store):
+        if key in q and (not models or applicable & set(models)) and _named_as_message(q, key):
+            return list(MESSAGE_SECTION_TOKENS)
+    return []
+
+
 def ensure_error_message(query: str, hits: Hits, store: ChunkStore, models: list[str], position: int, k: int) -> Hits:
     """질문에 LCD 메시지 이름("토너 부족", [크기 오류 DX] 등)이 그대로 있으면 그 메시지가 적힌 메시지 표 행을
     position 위치 안으로 올린다 (질문 모델에 적용되는 행만, 추가 API 호출 0).
@@ -430,6 +444,9 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
     # 질의 재작성: 사용자 말투("화면"·"무거워요")에 설명서 용어("LCD"·"무게 중량") 토큰을 덧붙인다 (BM25만)
     synonyms = expansion_tokens(query) if cfg.get("query_synonyms", False) else []
+    if cfg.get("error_message_expansion", False):
+        # 화면 메시지를 묻는 질문이면 BM25 질의에만 메시지 표 절 단서를 덧붙인다 (순위는 BM25·RRF가 정함, 강제 삽입 아님)
+        synonyms = synonyms + message_expansion_tokens(query, store, models)
     extra = extra + synonyms
     lexical = telemetry.observe("bm25", bm25.search, query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
     semantic = telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["vector_k"], models=models or None)

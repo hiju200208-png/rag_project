@@ -103,8 +103,10 @@ RETRIEVAL = {
                  # 절차 다음 단계 보장: 질문이 순서("~한 다음")를 물을 때 상위 window 절차 청크의 다음 단계를 바로 뒤에.
                  # 쪽을 넘어 끊긴 절차용. 0이면 끔
                  "procedure_next_step": {"window": 0},
-                 # LCD 메시지 표 조회 (11/25): 질문에 메시지 이름이 그대로 있으면 그 메시지 표 행을 2위 안으로. 0이면 끔
-                 "error_message_lookup": {"position": 2},
+                 # LCD 메시지 표 강제 삽입(2위 안으로)은 끔 — 순위를 억지로 바꾸는 방식이라 질의 확장으로 대체 (11/25)
+                 "error_message_lookup": {"position": 0},
+                 # 화면 메시지를 묻는 질문이면 BM25 질의에 메시지 표 절 단서('오류 유지보수 메시지')를 더함. 순위는 BM25·RRF가 정함
+                 "error_message_expansion": True,
                  # B05: lexical candidate diagnosis, prefix context, bounded recovery; validate before enabling.
                  "adaptive_retrieval": False},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).

@@ -76,3 +76,17 @@ def test_message_name_used_as_plain_words_does_not_trigger():
 def test_unquoted_toner_low_with_display_verb_triggers():
     out = base.ensure_error_message("DCP-L2605DW 토너 부족이 뜨면 인쇄를 멈춰야 하나요?", HITS, STORE, ["DCP-L2605DW"], 2, 20)
     assert out[1][0] == "L#p445#01"
+
+
+def test_message_expansion_adds_section_tokens_only_for_named_messages():
+    assert base.message_expansion_tokens('DCP-L2605DW 화면에 "토너 부족"이 떴어요', STORE, ["DCP-L2605DW"]) == \
+        base.MESSAGE_SECTION_TOKENS
+    assert base.message_expansion_tokens("DCP-L2605DW 토너 교체 주기는?", STORE, ["DCP-L2605DW"]) == []
+    # 메시지가 다른 모델 표에만 있으면 확장하지 않는다
+    assert base.message_expansion_tokens('HL-L2464DW에 "토너 부족"이 떠요', STORE, ["HL-L2464DW"]) == []
+
+
+def test_forced_insertion_is_off_by_default():
+    from src.common.config import RETRIEVAL
+    assert int(RETRIEVAL["B_hybrid"]["error_message_lookup"]["position"]) == 0
+    assert RETRIEVAL["B_hybrid"]["error_message_expansion"] is True
