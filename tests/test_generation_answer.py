@@ -1299,6 +1299,63 @@ def test_footnote_model_lists_without_spec_values_do_not_trigger_row_filter():
     assert module._numeric_text_for_model(c, "DCP-T830DW") == module._normalize_model_list_separators(c.text)
 
 
+def test_common_measurement_condition_with_narrow_chunk_metadata_is_not_blocked():
+    # Actual p459#03 text: the chunk metadata names T530 alone even though the
+    # measurement-condition sentence has no model label in the answer.
+    c = chunk("MAN-INKJET-CVT830#p459#03")
+    c.applicable_models = ["DCP-T530DW"]
+    c.text = (
+        "(DCP-T530DW/DCP-T535DW/DCP-T536DW) 단면 인쇄, 해상도: 표준 / "
+        "문서: ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다."
+    )
+    condition = f"문서는 ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다. [{c.chunk_id}]"
+
+    assert module._numeric_text_for_model(c, "DCP-T830DW") == module._normalize_model_list_separators(c.text)
+    assert module._claims_are_grounded(condition, ["DCP-T830DW"], [c])
+    # A model-specific conclusion is still rejected when this is the only cited
+    # chunk and its applicability does not include the claimed model.
+    assert not module._claims_are_grounded(
+        f"DCP-T830DW는 ISO/IEC 24712 인쇄 패턴을 사용합니다. [{c.chunk_id}]",
+        ["DCP-T830DW"], [c],
+    )
+
+
+def test_common_measurement_condition_keeps_answer_without_retry(monkeypatch):
+    scoped = chunk("MAN-INKJET-CVT830#p459#04")
+    scoped.applicable_models = ["DCP-T830DW"]
+    scoped.text = "(DCP-T830DW) ADF, 단면 인쇄, 해상도: 표준"
+    condition = chunk("MAN-INKJET-CVT830#p459#03")
+    condition.applicable_models = ["DCP-T530DW"]
+    condition.text = (
+        "(DCP-T530DW/DCP-T535DW/DCP-T536DW) 단면 인쇄, 해상도: 표준 / "
+        "문서: ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다."
+    )
+    patch_retrieval(monkeypatch, [scoped.chunk_id, condition.chunk_id], [scoped, condition])
+    answer_text = (
+        f"DCP-T830DW의 ADF 단면 인쇄 해상도는 표준입니다. [{scoped.chunk_id}]\n"
+        f"문서는 ISO/IEC 24712 인쇄 패턴을 사용하는 경우입니다. [{condition.chunk_id}]"
+    )
+    calls = []
+
+    def llm(prompt):
+        calls.append(prompt)
+        return module.LlmReply(answer_text, 20, 7)
+
+    monkeypatch.setattr(module, "_call_llm", llm)
+    result = module.answer("DCP-T830DW의 ADF 단면 인쇄는 어떤 조건에서 측정합니까?")
+
+    assert result.status == Status.ANSWERED
+    assert len(calls) == 1
+
+
+def test_missing_model_in_competing_value_rows_does_not_borrow_other_values():
+    c = chunk("MAN-INKJET-CVT830#p460#07")
+    c.applicable_models = ["DCP-T530DW", "DCP-T730DW"]
+    c.text = "해상도 (DCP-T530DW): 1200 × 1800 dpi\n해상도 (DCP-T730DW): 1200 × 2400 dpi"
+
+    assert module._numeric_text_for_model(c, "DCP-T830DW") == ""
+
+
 def test_country_specific_model_lists_fall_back_to_whole_chunk_check():
     c = chunk("MAN-LASER-CVL2508#p630#04")
     c.applicable_models = ["DCP-L2640DW", "MFC-L2805DW"]
@@ -1311,6 +1368,17 @@ def test_country_specific_model_lists_fall_back_to_whole_chunk_check():
         f"MFC-L2805DW 한국 인박스 토너 수명은 약 3,000페이지입니다. [{c.chunk_id}]",
         ["MFC-L2805DW"], [c],
     )
+
+
+def test_country_specific_competing_rows_do_not_extend_chunk_to_unlisted_model():
+    c = chunk("MAN-LASER-CVL2508#p630#04")
+    c.applicable_models = ["DCP-L2640DW", "MFC-L2805DW"]
+    c.text = (
+        "인박스 토너 (DCP-L2640DW): 약 1,200 매\n"
+        "인박스 토너 (MFC-L2805DW): (한국의 경우) 약 3,000 매"
+    )
+
+    assert module._numeric_text_for_model(c, "HL-L2464DW") == ""
 
 
 def test_trailing_model_rows_without_separator_keep_values_separate():

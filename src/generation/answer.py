@@ -636,13 +636,7 @@ def _has_spec_value(segment: str) -> bool:
 
 def _numeric_text_for_model(chunk, model: str) -> str:
     """Keep only the cited chunk's common rows and rows owned by this model."""
-    if model not in chunk.applicable_models:
-        return ""
     whole_text = _normalize_model_list_separators(chunk.text)
-    # A table with country-specific exceptions can put several model lists in
-    # one value row. This parser cannot assign those conditions safely.
-    if re.search(r"\((?:인도|한국|필리핀|기타 국가)의 경우\)", chunk.text):
-        return whole_text
     segments = _numeric_source_segments(chunk.text)
     named_segments = [
         (segment, {code.upper() for code in MODEL_CODE_RE.findall(segment)})
@@ -653,6 +647,14 @@ def _numeric_text_for_model(chunk, model: str) -> str:
     # If parsing has not established two separate value groups, retain the
     # original whole-chunk check rather than rejecting a correct answer.
     if len({frozenset(models) for _, models in named_segments}) < 2:
+        return whole_text
+    # A generic condition line can cite a narrowly tagged footnote.  Only
+    # enforce the chunk's model scope after distinct value groups are known.
+    if model not in chunk.applicable_models:
+        return ""
+    # A table with country-specific exceptions can put several model lists in
+    # one value row. This parser cannot assign those conditions safely.
+    if re.search(r"\((?:인도|한국|필리핀|기타 국가)의 경우\)", chunk.text):
         return whole_text
     selected = []
     active_models = None
