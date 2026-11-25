@@ -24,6 +24,14 @@ Safety rules
 - Several records sharing one parent chunk are merged: their linked chunks are kept
   as a union. Groups and members are ordered by (rank, id), independent of record
   and seed input order.
+- A linked chunk is protected only for the (model, item) pairs it actually serves:
+  pairs of its root record restricted to the target's own models. A footnote of an
+  unrequested model or item on a shared parent chunk is never promoted to required
+  evidence (it may still enter through the baseline fill like any other chunk).
+- Every record used as evidence must agree with its real chunk: chunk_id, document_id,
+  PDF page range (pdf_page..pdf_page_end) containing all source_pages, and record
+  models within the chunk's applicable_models. Any disagreement -> baseline, reason
+  "structure_chunk_mismatch", details in PackResult.mismatches.
 - Protected chunks are never removed by deduplication. Non-protected duplicates are
   removed only when the text is identical (only line endings and leading/trailing
   whitespace normalised) and models, document and page range are all equal.
@@ -39,7 +47,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from src.retrieval.structure import LinkResult
+from src.retrieval.structure import LinkResult, StructureRecord
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,10 @@ class RequiredGroup:
     # Verified (model, item) pairs, built per record: a shared parent chunk never
     # combines model A of one record with the item of another record.
     pairs: tuple[tuple[str, str], ...] = ()
+    # Per linked chunk: the verified pairs it serves (root pairs x target models).
+    member_pairs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    # Records behind the root pairs / member_pairs, as (record_id, pairs served).
+    record_pairs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,7 @@ class PackResult:
     sources: tuple[SourcePage, ...] = ()
     context_chars: int = 0
     baseline_chars: int = 0
+    mismatches: tuple[str, ...] = ()        # e.g. "record:a|chunk:ra|applicable_models"
 
 
 def _norm(term: str) -> str:
@@ -85,29 +98,66 @@ def _norm(term: str) -> str:
 
 
 def groups_from_link(link: LinkResult | None, models: Sequence[str]) -> tuple[RequiredGroup, ...]:
-    """Root records (table_row/figure) + their linked records; merged per parent chunk."""
+    """Root records (table_row/figure) + their linked records; merged per parent chunk.
+
+    A linked chunk joins a group only if it serves at least one requested pair:
+    (model, item) of its root record whose model is requested and also in the
+    target record's applicable models.
+    """
     if link is None or link.state != "candidate":
         return ()
     wanted = set(models)
     records = {r.record_id: r for r in link.records}
     linked = {lid for r in link.records for lid in r.linked_record_ids}
-    merged: dict[str, tuple[set, set, set, set]] = {}
+    merged: dict[str, tuple[dict, set, set, set, dict]] = {}
     for r in link.records:
         if r.record_id in linked:
             continue  # a link target, not a root
-        mem, mods, items, pairs = merged.setdefault(r.parent_chunk_id, (set(), set(), set(), set()))
-        for lid in r.linked_record_ids:
-            t = records.get(lid)
-            if t is not None and t.parent_chunk_id != r.parent_chunk_id:
-                mem.add(t.parent_chunk_id)
-        mods.update(m for m in r.applicable_models if m in wanted)
+        mem, mods, items, pairs, rec = merged.setdefault(
+            r.parent_chunk_id, ({}, set(), set(), set(), {}))
         own_models = [m for m in r.applicable_models if m in wanted]
         own_items = [_norm(p) for p in r.item_path if _norm(p)]
+        own_pairs = {(m, i) for m in own_models for i in own_items}
+        mods.update(own_models)
         items.update(own_items)
-        pairs.update((m, i) for m in own_models for i in own_items)
-    return tuple(RequiredGroup(root, (root, *sorted(mem)), tuple(sorted(mods)), tuple(sorted(items)),
-                               tuple(sorted(pairs)))
-                 for root, (mem, mods, items, pairs) in sorted(merged.items()))
+        pairs.update(own_pairs)
+        if own_pairs:
+            rec.setdefault(r.record_id, set()).update(own_pairs)
+        for lid in r.linked_record_ids:
+            t = records.get(lid)
+            if t is None or t.parent_chunk_id == r.parent_chunk_id:
+                continue
+            served = {(m, i) for (m, i) in own_pairs if m in t.applicable_models}
+            if served:  # an unrequested model's link is not part of the group
+                mem.setdefault(t.parent_chunk_id, set()).update(served)
+                rec.setdefault(t.record_id, set()).update(served)
+    return tuple(
+        RequiredGroup(root, (root, *sorted(mem)), tuple(sorted(mods)), tuple(sorted(items)),
+                      tuple(sorted(pairs)),
+                      tuple((c, tuple(sorted(mem[c]))) for c in sorted(mem)),
+                      tuple((rid, tuple(sorted(rec[rid]))) for rid in sorted(rec)))
+        for root, (mem, mods, items, pairs, rec) in sorted(merged.items()))
+
+
+def _record_mismatch(rec: StructureRecord, lookup: Mapping[str, object]) -> str | None:
+    """First field in which a structure record disagrees with its real chunk, else None."""
+    chunk = lookup.get(rec.parent_chunk_id)
+    if chunk is None:
+        return "missing_chunk"
+    if getattr(chunk, "chunk_id", rec.parent_chunk_id) != rec.parent_chunk_id:
+        return "chunk_id"
+    if getattr(chunk, "document_id", None) != rec.document_id:
+        return "document_id"
+    start = getattr(chunk, "pdf_page", None)
+    end = getattr(chunk, "pdf_page_end", None) or start
+    if (type(start) is not int or type(end) is not int or not 1 <= start <= end
+            or not rec.source_pages
+            or not all(type(p) is int and start <= p <= end for p in rec.source_pages)):
+        return "pdf_page"
+    chunk_models = set(getattr(chunk, "applicable_models", None) or ())
+    if not rec.applicable_models or not set(rec.applicable_models) <= chunk_models:
+        return "applicable_models"
+    return None
 
 
 def _text_key(text: str) -> str:
@@ -155,9 +205,11 @@ def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
     base_ok = all(c in lookup for c in baseline)
     base_chars = _chars(baseline, lookup) if base_ok else 0
 
-    def fallback(reason: str, unmet: tuple[str, ...] = ()) -> PackResult:
+    def fallback(reason: str, unmet: tuple[str, ...] = (),
+                 mismatches: tuple[str, ...] = ()) -> PackResult:
         return PackResult("fallback", baseline, (), unmet, reason,
-                          _sources(baseline, lookup) if base_ok else (), base_chars, base_chars)
+                          _sources(baseline, lookup) if base_ok else (), base_chars, base_chars,
+                          mismatches)
 
     reqs = tuple(requirements)
     if not reqs:
@@ -169,18 +221,34 @@ def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
                         else "no_groups")
     if not base_ok:
         return fallback("missing_baseline_chunk")
-    if any(m not in lookup for g in groups for m in g.member_chunk_ids):
-        return fallback("missing_group_chunk")
     unmet = _unmet(reqs, groups)
     if unmet:
         return fallback("unmet_requirements", unmet)
-    # Only groups that answer a requirement are protected.
-    needed = [g for g in groups if any(_covers(g, r) for r in reqs)]
+    # Only groups that answer a requirement are protected, and within them only the
+    # linked chunks / records that serve a requested (model, item) pair.
+    req_pairs = {(r.model, _norm(r.item)) for r in reqs}
+    needed = [g for g in groups if req_pairs.intersection(g.pairs)]
     rank = {cid: i for i, cid in enumerate(dict.fromkeys(ranked_ids))}
     inf = len(rank) + 1
-    pos = lambda c: (rank.get(c, inf), c)  # deterministic (rank, id)
+
+    def pos(c: str) -> tuple[int, str]:  # deterministic (rank, id)
+        return (rank.get(c, inf), c)
+
     needed.sort(key=lambda g: pos(g.root_chunk_id))
-    protected = tuple(dict.fromkeys(m for g in needed for m in g.member_chunk_ids))
+    links_of = {g.root_chunk_id: tuple(c for c, ps in g.member_pairs if req_pairs.intersection(ps))
+                for g in needed}
+    if any(m not in lookup for root, ms in links_of.items() for m in (root, *ms)):
+        return fallback("missing_group_chunk")
+    by_id = {r.record_id: r for r in link.records}
+    evidence = sorted({rid for g in needed for rid, ps in g.record_pairs
+                       if req_pairs.intersection(ps)})
+    mismatches = tuple(f"record:{rid}|chunk:{by_id[rid].parent_chunk_id}|{field}"
+                       for rid in evidence
+                       if (field := _record_mismatch(by_id[rid], lookup)))
+    if mismatches:
+        return fallback("structure_chunk_mismatch", mismatches=mismatches)
+    protected = tuple(dict.fromkeys(m for g in needed
+                                    for m in (g.root_chunk_id, *links_of[g.root_chunk_id])))
     if len(protected) > limit:
         return fallback("required_over_budget")
 
@@ -199,7 +267,7 @@ def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
         fill.append(cid)
 
     # Order by rank; each root is followed by its linked chunks (by rank, then id).
-    members = {g.root_chunk_id: sorted(g.member_chunk_ids[1:], key=pos) for g in needed}
+    members = {root: sorted(ms, key=pos) for root, ms in links_of.items()}
     attached = {m for ms in members.values() for m in ms}
     heads = sorted((c for c in (*protected, *fill) if c not in attached or c in members), key=pos)
     order: list[str] = []

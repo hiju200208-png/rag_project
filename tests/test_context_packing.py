@@ -115,7 +115,9 @@ def test_structure_disabled_is_baseline_identity():
 
 def test_pages_preserved_per_chunk():
     look = lk(C("ra", page=10, end=11), C("fa", doc="doc", page=12))
-    link = LinkResult("candidate", (R("a", "ra", links=("fa",)), R("fa", "fa", "footnote")))
+    # Record pages must lie inside their chunk's page range (structure/chunk consistency).
+    link = LinkResult("candidate", (R("a", "ra", links=("fa",), pages=(10, 11)),
+                                    R("fa", "fa", "footnote", pages=(12,))))
     out = pack_context(["ra"], [], look, requirements=REQ("A"), link=link, limit=5)
     assert [(s.chunk_id, s.pdf_page, s.pdf_page_end) for s in out.sources] == [
         ("ra", 10, 11), ("fa", 12, None)]
@@ -286,3 +288,112 @@ def test_needed_selection_uses_pairs_not_union():
                        link=LinkResult("candidate", recs), limit=5)
     assert out.state == "packed" and out.protected_ids == ("r1",)
     assert out.chunk_ids == ("r1", "x")
+
+
+# ---- P1 (#68 re-review): unrequested model's links must not be protected ----
+
+def _shared_row_ab(link_via_resolve=False):
+    look = lk(C("row", models=("A", "B")), C("fa", models=("A",)), C("fb", models=("B",)))
+    recs = (R("ra", "row", models=("A",), links=("fa",)), R("rb", "row", models=("B",), links=("fb",)),
+            R("fa", "fa", "footnote", models=("A",)), R("fb", "fb", "footnote", models=("B",)))
+    if link_via_resolve:  # B08 resolved for A and B, but the question asks A only
+        link = resolve_links(recs, ["ra", "rb"], models=["A", "B"], item_terms=["전력"])
+        assert link.state == "candidate"
+    else:
+        link = LinkResult("candidate", recs)
+    return look, link
+
+
+@pytest.mark.parametrize("via_resolve", [False, True])
+def test_unrequested_model_footnote_not_protected_limit3(via_resolve):
+    look, link = _shared_row_ab(via_resolve)
+    out = pack_context(["row", "fa", "fb"], [], look, requirements=REQ("A"), link=link, limit=3)
+    assert out.state == "packed"
+    assert set(out.protected_ids) == {"row", "fa"} and "fb" not in out.chunk_ids
+    assert out.chunk_ids == ("row", "fa")
+
+
+@pytest.mark.parametrize("via_resolve", [False, True])
+def test_unrequested_model_footnote_does_not_force_over_budget_limit2(via_resolve):
+    look, link = _shared_row_ab(via_resolve)
+    out = pack_context(["row", "fa", "fb"], [], look, requirements=REQ("A"), link=link, limit=2)
+    assert (out.state, out.reason, out.chunk_ids) == ("packed", "required_groups_protected", ("row", "fa"))
+
+
+def test_single_ab_record_links_only_requested_model_footnote():
+    look = lk(C("row", models=("A", "B")), C("fa", models=("A",)), C("fb", models=("B",)))
+    recs = (R("r", "row", models=("A", "B"), links=("fa", "fb")),
+            R("fa", "fa", "footnote", models=("A",)), R("fb", "fb", "footnote", models=("B",)))
+    out = pack_context(["row"], [], look, requirements=REQ("A"),
+                       link=LinkResult("candidate", recs), limit=2)
+    assert out.state == "packed" and out.chunk_ids == ("row", "fa")
+
+
+def test_unrequested_item_footnote_of_requested_model_not_protected():
+    # (B, 무게) is not asked; its footnote must not ride along with (A, 전력) + (B, 전력).
+    look = lk(C("row", models=("A", "B")), C("fa"), C("fb", models=("B",)), C("fw", models=("B",)))
+    recs = (R("ra", "row", models=("A",), links=("fa",)), R("rb", "row", models=("B",), links=("fb",)),
+            R("rw", "row", models=("B",), path=("무게",), links=("fw",)),
+            R("fa", "fa", "footnote"), R("fb", "fb", "footnote", models=("B",)),
+            R("fw", "fw", "footnote", models=("B",)))
+    out = pack_context(["row"], [], look, requirements=REQ("A", "B"),
+                       link=LinkResult("candidate", recs), limit=3)
+    assert out.state == "packed" and set(out.chunk_ids) == {"row", "fa", "fb"}
+
+
+# ---- P1 (#68 re-review): structure record must agree with the actual chunk ----
+
+def _one_row(chunk, rec_kw=None, fn_chunk=None, fn_kw=None):
+    links = ("f",) if fn_chunk is not None else ()
+    recs = [R("a", "ra", links=links, **(rec_kw or {}))]
+    look = [chunk, C("x")]
+    if fn_chunk is not None:
+        recs.append(R("f", "fa", "footnote", **(fn_kw or {})))
+        look.append(fn_chunk)
+    return lk(*look), LinkResult("candidate", tuple(recs))
+
+
+@pytest.mark.parametrize("chunk,rec_kw,field", [
+    (C("ra", models=("B",)), {"models": ("A",)}, "applicable_models"),
+    (C("ra", doc="other"), {}, "document_id"),
+    (C("ra", page=3), {"pages": (5,)}, "pdf_page"),
+    (C("ra", page=3, end=4), {"pages": (4, 5)}, "pdf_page"),
+])
+def test_root_record_chunk_mismatch_falls_back(chunk, rec_kw, field):
+    look, link = _one_row(chunk, rec_kw)
+    out = pack_context(["ra", "x"], ["x"], look, requirements=REQ("A"), link=link, limit=5)
+    assert (out.state, out.reason, out.chunk_ids) == ("fallback", "structure_chunk_mismatch", ("x",))
+    assert out.mismatches == (f"record:a|chunk:ra|{field}",)
+
+
+def test_footnote_record_chunk_mismatch_falls_back():
+    look, link = _one_row(C("ra"), fn_chunk=C("fa", models=("B",)))
+    out = pack_context(["ra", "x"], ["x"], look, requirements=REQ("A"), link=link, limit=5)
+    assert out.reason == "structure_chunk_mismatch"
+    assert out.mismatches == ("record:f|chunk:fa|applicable_models",)
+
+
+def test_chunk_id_attribute_mismatch_falls_back():
+    look = {"ra": C("other"), "x": C("x")}
+    out = pack_context(["ra"], ["x"], look, requirements=REQ("A"),
+                       link=LinkResult("candidate", (R("a", "ra"),)), limit=5)
+    assert out.reason == "structure_chunk_mismatch" and out.mismatches == ("record:a|chunk:ra|chunk_id",)
+
+
+def test_consistent_records_are_not_overblocked():
+    # Shared A/B chunk, multi-page range, record on the second page, footnote on its own page.
+    look, link = _one_row(C("ra", models=("A", "B"), page=10, end=11), {"pages": (11,)},
+                          fn_chunk=C("fa", models=("A", "B"), page=12), fn_kw={"pages": (12,)})
+    out = pack_context(["ra", "x"], ["x"], look, requirements=REQ("A"), link=link, limit=5)
+    assert out.state == "packed" and out.mismatches == ()
+    assert out.chunk_ids == ("ra", "fa", "x")
+
+
+def test_unused_record_mismatch_does_not_block():
+    # B's record on the shared row is wrong, but only A is asked -> not evidence, not checked.
+    look = lk(C("row", models=("A", "B")), C("fa"), C("fb", models=("B",), doc="other"))
+    recs = (R("ra", "row", models=("A",), links=("fa",)), R("rb", "row", models=("B",), links=("fb",)),
+            R("fa", "fa", "footnote"), R("fb", "fb", "footnote", models=("B",)))
+    out = pack_context(["row"], [], look, requirements=REQ("A"),
+                       link=LinkResult("candidate", recs), limit=2)
+    assert out.state == "packed" and out.chunk_ids == ("row", "fa")

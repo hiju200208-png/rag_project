@@ -32,3 +32,9 @@
 - **보호 청크 포함 검증:** 최종 결과에 protected_ids가 전부 없으면 fallback
 - **토큰 예산:** 이 모듈은 청크 수 예산만 다룸. 토큰·글자 예산은 **D07 연동 검증 과제**(context_chars·baseline_chars는 진단값)
 - **(model, item) 쌍 검증 (P1):** 같은 부모 청크의 레코드를 묶어도 모델·항목을 따로 합치지 않고, 레코드별 `모델 × item_path` 쌍만 충족으로 인정. 예: 레코드1(A, 전력)+레코드2(B, 무게) → "A 무게" 요구는 미충족으로 fallback. 보호 묶음 선택도 같은 쌍 기준
+
+## 재리뷰 반영 (#68 P1 2건)
+- **요청하지 않은 모델·항목의 연결 근거 제외:** 공통 부모 청크를 공유해도 연결 청크(각주·그림)는 자신이 실제로 받쳐 주는 (모델, 항목) 쌍(루트 레코드 쌍 ∩ 연결 대상 적용 모델)이 질문 요구와 겹칠 때만 보호. 예: A 전력만 질문 + 공통 행 + A 각주 fa + B 각주 fb → 보호는 row·fa만, limit=2에서도 정상 packing(불필요한 required_over_budget 없음). fb는 기존 Context 채우기로만 들어올 수 있음
+- **구조 레코드 ↔ 실제 청크 정합성:** 근거로 쓰는 레코드마다 chunk_id, document_id, PDF 쪽 범위(pdf_page~pdf_page_end 안에 source_pages 전부), 적용 모델(레코드 모델 ⊆ 청크 applicable_models) 확인. 하나라도 어긋나면 fallback `structure_chunk_mismatch`, 원인은 `PackResult.mismatches`(`record:<id>|chunk:<id>|<필드>`)
+  - 질문에 쓰이지 않는 레코드(예: B만 해당하는 레코드)는 검사 대상 아님 → 과차단 없음
+  - 실제 구조 레코드 202개 × 1,824 청크(fingerprint c1e096e32a60) 점검: 불일치 0건
