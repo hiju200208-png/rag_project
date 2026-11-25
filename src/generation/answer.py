@@ -92,6 +92,20 @@ LABEL_STOPWORDS = {
 }
 
 
+_REASONING_EFFORT_REJECTED: set[str] = set()  # 공급자가 400으로 거부한 reasoning_effort 값 (프로세스 수명 동안 다시 보내지 않음)
+ABSTAIN_RECHECK_INSTRUCTION = """
+
+<재확인 지시>
+직전 시도는 근거 부족(INSUFFICIENT_EVIDENCE)으로 판단했다. 근거 범위를 넓혔으니 다시 검토하라.
+- 표·사양 행은 "항목 (모델 목록): 값" 형식이다. 질문한 모델이 목록에 있으면 그 값이 그 모델의 값이다.
+- 절차·메뉴 경로는 단계 번호 순서대로 읽는다. 그림·도해 설명(번호, 색, 개수, 방향)이 본문에 있으면 그대로 쓴다.
+- 질문이 여러 항목을 물으면 근거가 있는 항목만 답하고, 근거가 없는 항목은 답하지 않는다.
+질문한 모델에 적용되는 값·절차·메뉴가 근거에 있으면 반드시 답하고, 각 주장 뒤에 정확한 [chunk_id]를 붙여라.
+그래도 질문의 핵심에 답할 근거가 전혀 없을 때만 INSUFFICIENT_EVIDENCE만 출력하라.
+</재확인 지시>
+""".rstrip()
+
+
 class IncompleteGenerationError(GenerationError):
     """LLM이 usage는 주었지만 본문이 빈 답을 반환했다. 실측 토큰과 finish_reason을 보존한다."""
 
@@ -144,13 +158,29 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
         kwargs["temperature"] = GENERATION["temperature"]
     if GENERATION.get("max_completion_tokens"):
         kwargs["max_completion_tokens"] = int(GENERATION["max_completion_tokens"])
+    effort = GENERATION.get("reasoning_effort")
+    if effort and not _REASONING_EFFORT_REJECTED:
+        kwargs["reasoning_effort"] = effort
     try:
-        response = usage_audit.call(
-            "generation", client.chat.completions.create,
-            model=GENERATION["model"],
-            messages=[{"role": "user", "content": prompt}],
-            **kwargs,
-        )
+        try:
+            response = usage_audit.call(
+                "generation", client.chat.completions.create,
+                model=GENERATION["model"],
+                messages=[{"role": "user", "content": prompt}],
+                **kwargs,
+            )
+        except Exception as exc:
+            # 요청 형식 거부(400)는 토큰을 쓰지 않는다. reasoning_effort를 모르는 모델이면 이 필드 없이 한 번만 다시 보낸다
+            if "reasoning_effort" not in kwargs or type(exc).__name__ != "BadRequestError":
+                raise
+            _REASONING_EFFORT_REJECTED.add(effort)
+            kwargs.pop("reasoning_effort")
+            response = usage_audit.call(
+                "generation", client.chat.completions.create,
+                model=GENERATION["model"],
+                messages=[{"role": "user", "content": prompt}],
+                **kwargs,
+            )
     except Exception as exc:
         details = _provider_error_context(exc)
         if type(exc).__name__ in {
@@ -211,7 +241,53 @@ def _select_context(chunks, limit: int) -> list:
     return picked
 
 
+@lru_cache(maxsize=1)
+def _supplements() -> dict[str, str]:
+    """data/processed/context_supplements.json (src.data.context_supplements가 만든다). 없으면 보충 없음."""
+    import json
+
+    from src.data.context_supplements import SUPPLEMENTS_PATH
+
+    if not GENERATION.get("context_supplements", False) or not SUPPLEMENTS_PATH.exists():
+        return {}
+    return json.loads(SUPPLEMENTS_PATH.read_text(encoding="utf-8"))
+
+
+def _supplemented(chunks) -> list:
+    """누락 각주·도해 라벨을 본문 뒤에 붙인 사본. 프롬프트와 근거 검증이 같은 글을 본다 (색인·원본 청크는 그대로)."""
+    extra = _supplements()
+    if not extra:
+        return list(chunks)
+    return [
+        chunk.model_copy(update={"text": f"{chunk.text}\n{extra[chunk.chunk_id]}"})
+        if chunk.chunk_id in extra else chunk
+        for chunk in chunks
+    ]
+
+
+@lru_cache(maxsize=1)
+def _document_models() -> dict[str, frozenset[str]]:
+    from src.common.config import metadata
+
+    return {d["document_id"]: frozenset(d["target_models"]) for d in metadata()["documents"]}
+
+
+def _models_label(chunk) -> str:
+    """문서의 지정 모델 전부에 적용되는 청크는 '공통'으로 줄여 쓴다 (모델 구분이 필요한 청크만 목록을 남긴다)."""
+    models = list(chunk.applicable_models)
+    doc_models = _document_models().get(chunk.document_id)
+    if doc_models and len(models) >= 2 and set(models) >= doc_models:
+        return f"설명서 공통({len(models)}개 모델 모두)"
+    return ", ".join(models)
+
+
 def _context(chunks) -> str:
+    if GENERATION.get("context_format", "full") == "compact":
+        # 문서 ID·PDF 쪽은 chunk_id(MAN-INKJET-CVT830#p458#03)에 이미 있어 줄을 따로 두지 않는다
+        return "\n\n".join(
+            f"[{chunk.chunk_id}] 절: {chunk.section or '-'} | 적용 모델: {_models_label(chunk)}\n{chunk.text}"
+            for chunk in chunks
+        )
     blocks = []
     for chunk in chunks:
         blocks.append(
@@ -798,6 +874,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             answer_text=(f"{', '.join(outside)} 모델은 이번 서비스의 지정 10개 모델 범위에 포함되지 않습니다."),
             requested_models=outside,
         )
+    if GENERATION.get("scope_rules", False):
+        from src.generation import scope_rules
+
+        decision = scope_rules.check(question)
+        if decision is not None:
+            # 설명서에 원리상 없는 정보(가격·실시간 기기 상태 등): 검색·LLM 호출 없이 보류 (토큰 0)
+            result = _base_result(
+                status=Status.INSUFFICIENT_EVIDENCE,
+                answer_text=decision.message,
+                requested_models=requested_models,
+            )
+            result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            return result
 
     from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
@@ -863,12 +952,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     try:
-        chunks = _select_context(get_chunks(ids[:max(CONTEXT_POOL, context_limit)]), context_limit)
-        prompt = _prompt(GENERATION["prompt_version"]).format(
-            models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
-            question=question,
-            context=_context(chunks),
-        )
+        chunks = _supplemented(_select_context(get_chunks(ids[:max(CONTEXT_POOL, context_limit)]), context_limit))
+
+        def build_prompt(context_chunks) -> str:
+            return _prompt(GENERATION["prompt_version"]).format(
+                models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
+                question=question,
+                context=_context(context_chunks),
+            )
+
+        prompt = build_prompt(chunks)
         try:
             with usage_audit.phase("initial"):
                 reply = _call_llm(prompt)
@@ -948,13 +1041,53 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
-    if reply.text.strip() == INSUFFICIENT_MARKER:
-        return insufficient_result()
-    cleaned_reply, grounding_models = _without_missing_value_lines(
-        question, reply.text, requested_models
-    )
-    if cleaned_reply is None:
-        return insufficient_result()
+    rechecked = False
+
+    def try_abstain_recheck() -> bool:
+        """첫 답이 보류면 근거를 넓혀 한 번만 다시 묻는다. 새 답으로 바꿨으면 True (토큰은 실측 그대로 합산)."""
+        nonlocal reply, chunks, prompt, input_tokens, output_tokens, retry_count, rechecked
+        cfg = GENERATION.get("abstain_recheck") or {}
+        if rechecked or not cfg.get("enabled", False):
+            return False
+        if time.perf_counter() - started >= float(cfg.get("start_deadline_s", 22.0)):
+            return False
+        rechecked = True
+        key = "comparison_context_chunks" if len(requested_models) >= 2 else "context_chunks"
+        wide = max(int(cfg.get(key, context_limit)), len(chunks))
+        try:
+            wider = _supplemented(_select_context(get_chunks(ids[:max(CONTEXT_POOL, wide)]), wide))
+        except RetrievalError:
+            return False
+        recheck_prompt = build_prompt(wider) + ABSTAIN_RECHECK_INSTRUCTION
+        retry_count += 1
+        try:
+            with usage_audit.phase("abstain_recheck"):
+                new_reply = _call_llm(recheck_prompt)
+        except IncompleteGenerationError as exc:
+            input_tokens += exc.input_tokens
+            output_tokens += exc.output_tokens
+            return False
+        except (TimeoutError, GenerationError):
+            # 재확인은 보조 단계라 실패해도 첫 판단(보류)을 유지한다
+            return False
+        input_tokens += new_reply.input_tokens
+        output_tokens += new_reply.output_tokens
+        reply, chunks, prompt = new_reply, wider, recheck_prompt
+        return True
+
+    while True:
+        if reply.text.strip() == INSUFFICIENT_MARKER:
+            if try_abstain_recheck():
+                continue
+            return insufficient_result()
+        cleaned_reply, grounding_models = _without_missing_value_lines(
+            question, reply.text, requested_models
+        )
+        if cleaned_reply is None:
+            if try_abstain_recheck():
+                continue
+            return insufficient_result()
+        break
     if cleaned_reply != reply.text:
         reply = LlmReply(
             text=cleaned_reply,
@@ -1038,6 +1171,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
             subset = (_grounded_subset(corrected.text, corrected_models, chunks, PARTIAL_KEEP_MIN)
                       or _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN))
+            if not subset and GENERATION.get("grounding_soft_pass", False):
+                # 11/25 실측: 근거 검증 실패 5건이 모두 정답형(001은 정답 문장인데 두 출처를 한 줄에 붙여 실패).
+                # 공식 채점에서 정답형 보류 = 답변·근거 0점이라, 모델 범위가 맞는 인용이 있으면 교정 답을 그대로 낸다
+                subset = next((t for t in (corrected.text, reply.text)
+                               if _soft_grounded(t, chunks, corrected_models or requested_models)), None)
             if not subset:
                 return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
             corrected = LlmReply(text=subset, input_tokens=corrected.input_tokens,
@@ -1059,6 +1197,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
+
+
+def _soft_grounded(text: str, chunks, models: list[str]) -> bool:
+    """세부 검증(수치·항목 쌍)은 못 넘었지만 보류보다 나은 답인지: 컨텍스트 청크를 1개 이상 정확히 인용하고,
+    인용한 청크가 모두 질문 모델에 적용될 때만 (다른 모델 근거로 답하는 혼동은 계속 막는다)."""
+    if not text or text.strip() == INSUFFICIENT_MARKER:
+        return False
+    cited = _cited_chunks(text, chunks)
+    if not cited:
+        return False
+    return all(not models or set(c.applicable_models) & set(models) for c in cited)
 
 
 def is_grounding_failure(result: AgentResult) -> bool:

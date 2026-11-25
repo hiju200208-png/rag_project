@@ -124,13 +124,34 @@ MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 # 공식 API(/agent/invoke)와 answer()의 기본 검색 구성. 11/24 2차 제출부터 C (단일 모델 질문만 재정렬, 비교·모델 미지정은 B 순서).
 # 근거: #39 격리 서버 회귀 (같은 색인 07cce650c928) — Composite B → C: DEV10 93.0 → 100, 자체29 95.2 → 96.5,
 # 자체96 83.0 → 85.7, 오류·타임아웃 0, 응답 최대 12.2초. 되돌릴 때는 "B_hybrid"로 바꾼다.
-AGENT_RETRIEVAL_CONFIG = "C_rerank"
+# 11/25 Day-3: 토큰 효율 조정점수(공지 #727) 적용 → 재정렬 끔. v2 100문항 2회: 기본 81.5 → 81.2, 토큰/문항 5,667 → 2,236(−61%).
+# 재정렬이 주던 보류 안정성은 GENERATION["abstain_recheck"]로 보완한다.
+AGENT_RETRIEVAL_CONFIG = "B_hybrid"
 
 # --- 생성 (황지나) ---  API 키는 OpenAI만 사용 가능
 GENERATION = {
     "provider": "openai",
     "model": "gpt-6-luna",
-    "prompt_version": "v1",
+    # v2 (11/25): v1 규칙 유지 + 표·도해 해석 규칙, 다중 질문 부분 답변, 과잉 보류 억제. 되돌릴 때 "v1"
+    "prompt_version": "v2",
+    # 근거 블록 표기. "full" = 문서·쪽·절·적용 모델·본문 5줄(기존), "compact" = id 한 줄 + 절·모델 + 본문
+    # (문서·쪽은 chunk_id에 이미 있음, 설명서 전 모델 공통이면 모델 목록 대신 '공통'). 입력 토큰 절감용
+    "context_format": "compact",
+    # 정답형 보류 재확인 (11/25): 첫 답이 INSUFFICIENT_EVIDENCE면 근거를 넓혀(context_chunks) 한 번만 다시 묻는다.
+    # 근거: Day-2 1차 부당 보류 5건 중 4건이 정답 근거 Top5 안, v2 100문항 재정렬 끔 정답형 보류 1회 16건/2회 9건(흔들림).
+    # 공식 기본 점수가 문항별 2회 중 낮은 점수라 흔들리는 보류는 그대로 감점 → 보류일 때만 1회 추가 호출(사용량은 그대로 보고).
+    "abstain_recheck": {"enabled": True, "context_chunks": 8, "comparison_context_chunks": 12,
+                        "start_deadline_s": 22.0},
+    # 누락 각주·도해 라벨 보충 (data/processed/context_supplements.json, python -m src.data.context_supplements로 생성).
+    # 색인·임베딩 변경 없음. 파일이 없으면 보충 없이 동작
+    "context_supplements": True,
+    # 교정 후에도 근거 세부 검증 실패 시, 모델 범위가 맞는 정확한 인용이 있으면 보류 대신 답한다 (answer._soft_grounded)
+    "grounding_soft_pass": True,
+    # 설명서 밖 정보(가격·실시간 기기 상태·내부 부품·출시 등)를 LLM 없이 보류 (src/generation/scope_rules.py)
+    "scope_rules": True,
+    # 추론 노력 (reasoning_effort). None이면 보내지 않는다. 공급자가 거부(400)하면 이 필드 없이 한 번 더 보낸다.
+    # 실호출 1회로 지원 여부·출력 토큰 변화를 확인한 뒤 "low"를 검토
+    "reasoning_effort": None,
     # gpt-6-luna는 기본 temperature(1)만 허용한다. None이면 API 요청에 필드를 보내지 않는다.
     "temperature": None,
     "max_context_chunks": 5,

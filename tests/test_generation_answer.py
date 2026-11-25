@@ -37,6 +37,13 @@ def _b_path_by_default(monkeypatch, request):
     운영 기본값(config.AGENT_RETRIEVAL_CONFIG = C_rerank)은 test_default_config_* 테스트가 따로 확인한다."""
     if "default_config" not in request.node.name:
         monkeypatch.setattr(module, "AGENT_RETRIEVAL_CONFIG", "B_hybrid")
+    # 11/25 추가 기능(보류 재확인·범위 밖 규칙)은 전용 테스트(test_abstain_recheck.py · test_scope_rules.py)에서만 켠다.
+    # 기존 테스트는 "보류는 그대로 보류" · "호출 횟수" 계약을 확인하므로 끈 상태로 돌린다.
+    gen = dict(module.GENERATION)
+    gen["abstain_recheck"] = {**gen.get("abstain_recheck", {}), "enabled": False}
+    gen["scope_rules"] = False
+    gen["grounding_soft_pass"] = False
+    monkeypatch.setattr(module, "GENERATION", gen)
 
 
 def patch_retrieval(monkeypatch, ids, chunks=None):
