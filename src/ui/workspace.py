@@ -918,7 +918,9 @@ def gen_label(g: tuple[Path, dict]) -> str:
     name = meta.get("name") or path.stem.removeprefix("gen_")
     at = (meta.get("created_at") or "")[5:16].replace("-", "/").replace("T", " ")
     n = sum(meta.get("made", {}).values()) if meta.get("made") else ""
-    return " · ".join(str(x) for x in (name, f"{n}문항" if n else "", at) if x)
+    focus = meta.get("focus") or {}
+    day = f"{focus.get('label', '')} {focus.get('stage', '')} 기준".strip() if focus else ""
+    return " · ".join(str(x) for x in (name, f"{n}문항" if n else "", day if day != "기준" else "", at) if x)
 
 
 def sample_by_mix(qs: list[dict], mix: dict[str, int], n: int = 30, seed: str = "") -> list[dict]:
@@ -1023,3 +1025,73 @@ def _gap_items(key: str, rows: list[dict]) -> list[str]:
         "contract": [r for r in rows if r.get("contract_fail")],
     }.get(key, [])
     return [r.get("query_id", "?") for r in pick]
+
+
+def token_stats(rows: list[dict]) -> dict:
+    """우리 API가 usage로 돌려준 토큰: 합계 · 문항당 · 입력/출력 문항당 · 공식처럼 30문항이면 몇 토큰인지."""
+    n = len(rows) or 1
+    total = sum(((r.get("usage") or {}).get("total_tokens") or 0) for r in rows)
+    inp = sum(((r.get("usage") or {}).get("input_tokens") or 0) for r in rows)
+    out = sum(((r.get("usage") or {}).get("output_tokens") or 0) for r in rows)
+    return {"total": total, "per_q": total / n, "in_per_q": inp / n, "out_per_q": out / n, "per30": total / n * 30,
+            "n": len(rows)}
+
+
+# ------------------------------------------------------------------ 요일별 보기 (상단 요일 선택이 모든 탭에 적용)
+def date_key(date: str) -> str:
+    """'2026-11-24' → '20261124' (run_id 앞머리와 같은 형식)."""
+    return date.replace("-", "")
+
+
+def run_on_date(run: dict, date: str) -> bool:
+    """평가 실행이 그 날짜(KST, run_id 시각)에 돌았는가."""
+    return str(run.get("run_id", "")).startswith(date_key(date))
+
+
+def rehearsal_on_date(rehearsal: dict, date: str) -> bool:
+    return str(rehearsal.get("at", "")).startswith(date)
+
+
+def _run_time(run: dict) -> str:
+    """run_id '20261124-171251_…' → '2026-11-24 17:12' (공식 제출 시각과 비교용)."""
+    rid = str(run.get("run_id", ""))
+    if len(rid) < 13 or rid[8] != "-":
+        return ""
+    return f"{rid[:4]}-{rid[4:6]}-{rid[6:8]} {rid[9:11]}:{rid[11:13]}"
+
+
+def hidden_gaps(results: list[dict], runs: list[dict], local_composite, runs_dir: Path = RUNS_DIR) -> list[dict]:
+    """공식(Hidden) Composite − 제출 직전 같은 커밋 자체 실행 Composite.
+
+    공식 결과에 'local_rehearsal'(팀이 기록한 자체 점수)이 있으면 그 값을 쓰고 (pull만으로 모두에게 보임),
+    없으면 이 PC의 실행 기록 중 같은 날 · 제출 시각 이전 · 서버(또는 작업 폴더) 커밋이 같은 20문항 이상 실행에서 찾는다.
+    local_composite(run) → 지금 평가기로 다시 채점한 Composite (0~100) 또는 None.
+    """
+    out = []
+    for r in results:
+        official = r.get("composite")
+        if official is None:
+            continue
+        rec = r.get("local_rehearsal") or {}
+        if rec.get("composite") is not None:
+            out.append({"date": r.get("date"), "submission": r.get("submission"), "official": official,
+                        "local": rec["composite"], "gap": round(official - rec["composite"], 2),
+                        "source": rec.get("label") or "팀 기록"})
+            continue
+        commit = r.get("commit")
+        if not commit:
+            continue
+        cutoff = r.get("submitted_at") or "9999"
+        cands = [run for run in runs if not run.get("broken") and run_on_date(run, r.get("date", ""))
+                 and _run_time(run) <= cutoff and len(run.get("questions") or []) >= 20
+                 and any(str(x or "").startswith(commit) or (x and commit.startswith(str(x)))
+                         for x in (run_conditions(run, runs_dir).get("server_commit"), run.get("commit")))]
+        if not cands:
+            continue
+        best = max(cands, key=lambda x: x["run_id"])
+        local = local_composite(best)
+        if local is None:
+            continue
+        out.append({"date": r.get("date"), "submission": r.get("submission"), "official": official, "local": local,
+                    "gap": round(official - local, 2), "source": run_label(best, runs_dir)})
+    return out

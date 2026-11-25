@@ -71,15 +71,22 @@ def _header() -> tuple[W.DateProfile, str, str]:
     profs = W.profiles()  # data/notices/*.json — 공지 파일을 추가하면 새로고침만으로 반영
     by_date = {p.date: p for p in profs}
     dates = list(by_date)
+    default = today if today in dates else dates[-1]
+    # 요일 선택은 맨 위 한 곳에서만: 모든 탭(요약·리허설·결과·공식 결과·평가 실행)이 이 요일을 따른다
+    date = st.segmented_control(
+        "요일 선택 (모든 탭에 적용)", dates, default=S.get("ws_date_pick", default), key="ws_date",
+        format_func=lambda d: f"{by_date[d].label} {d[5:].replace('-', '/')}" + (" · 오늘" if d == today else "")
+        + ("" if by_date[d].confirmed else " (공지 전)"), width="stretch") or default
+    S["ws_date_pick"] = date
     with st.container(key="card_s7head"):
-        a, b, c = st.columns([2, 3, 2])
-        date = _select(a, "검증 날짜", dates, index=dates.index(today) if today in dates else 1,
-                           format_func=lambda d: f"{by_date[d].label} · {d[5:].replace('-', '/')}"
-                           + ("" if by_date[d].confirmed else " (공지 전)"))
+        b, c, d = st.columns([3, 2, 2])
         person = b.segmented_control("기준 담당자", list(W.PEOPLE), default="나경", key="ws_person",
                                      width="stretch") or "나경"
-        endpoint = c.text_input("로컬 API", value=S.get("api_endpoint", "http://127.0.0.1:8000"), key="ws_endpoint")
+        endpoint = c.text_input("기본 API 서버", value=S.get("api_endpoint", "http://127.0.0.1:8000"), key="ws_endpoint",
+                                help="상담 화면과 리허설·평가 실행이 기본으로 부르는 서버. 리허설·평가 실행 탭에서 다른 서버로 바꿀 수 있어요.")
         S["api_endpoint"] = endpoint  # 상담 화면(/)도 같은 주소를 쓰게 (위젯 키는 페이지 이동 시 지워짐)
+        d.toggle("선택한 요일 기록만 보기", value=True, key="ws_only_day",
+                 help="끄면 모든 날짜의 리허설·실행·공식 결과를 함께 보여 줘요.")
         p = by_date[date]
         docs = len(p.required_docs) + len(p.unknown_docs)
         warn = "" if p.confirmed else ' · <span class="warn">공지 미확인</span>'
@@ -90,6 +97,149 @@ def _header() -> tuple[W.DateProfile, str, str]:
                 f'<div class="ts-hint" style="margin:2px 0 0">규칙 출처: data/notices/{Y.e(p.notice_file)}'
                 f'{" · 제출: " + Y.e(p.submission) if p.submission else ""}</div></div>')
     return p, person, endpoint
+
+
+def _only_day() -> bool:
+    return bool(S.get("ws_only_day", True))
+
+
+def _day_runs(date: str) -> list[dict]:
+    """평가 실행 기록 (상단 요일 필터 적용). 깨진 기록은 제외."""
+    runs = [r for r in W.list_runs() if not r.get("broken")]
+    return [r for r in runs if W.run_on_date(r, date)] if _only_day() else runs
+
+
+def _day_hint(date: str, shown: int, total: int) -> None:
+    if _only_day() and shown < total:
+        st.caption(f"{date[5:].replace('-', '/')} 기록 {shown}건만 보여요 (전체 {total}건). "
+                   "다른 날짜는 맨 위 요일을 바꾸거나 '선택한 요일 기록만 보기'를 끄세요.")
+
+
+# ------------------------------------------------------------------ 실행 대상: 무엇을 시험하나 (최신 main · 희주 님 서버 · 내 로컬)
+_LOCAL_PORTS = (8000, 8010, 8011)  # 이 PC에서 API를 띄우는 포트 (최신 main 서버를 찾을 때 확인)
+TARGET_MAIN, TARGET_OPS, TARGET_LOCAL = "최신 main", "희주 님 서버", "내 로컬"
+TARGET_HELP = {TARGET_MAIN: "깃에 머지된 최신 커밋", TARGET_OPS: "운영·제출용 서버", TARGET_LOCAL: "내 작업 폴더 코드"}
+SETTINGS_PATH = W.RESULTS_DIR / "scratch" / "s7_settings.json"  # gitignore: 운영 서버 주소는 이 PC에만
+
+
+def _health(endpoint: str) -> dict | None:
+    try:
+        return requests.get(f"{endpoint.rstrip('/')}/health", timeout=1.5).json()
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _git(*args: str, timeout: float = 5) -> str | None:
+    try:
+        return subprocess.run(["git", *args], capture_output=True, text=True, cwd=ROOT, timeout=timeout,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _main_head() -> tuple[str | None, str]:
+    """깃 최신 main 커밋 (원격 조회, 1분 캐시). 원격에 못 닿으면 마지막 fetch 기준. → (커밋 7자리, 출처)"""
+    now = datetime.now(KST).timestamp()
+    cached = S.get("ws_main_head")
+    if cached and now - cached[2] < 60:
+        return cached[0], cached[1]
+    out = _git("ls-remote", "origin", "refs/heads/main", timeout=4)
+    if out:
+        head, src = out.split()[0][:7], "깃 원격"
+    else:
+        head, src = _git("rev-parse", "--short=7", "origin/main") or None, "마지막 fetch 기준"
+    S["ws_main_head"] = (head, src, now)
+    return head, src
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    return bool(a and b and (a.startswith(b) or b.startswith(a)))
+
+
+def _settings() -> dict:
+    try:
+        return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_settings(**kw) -> None:
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_PATH.write_text(json.dumps({**_settings(), **kw}, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _server_picker(key: str, endpoint: str) -> tuple[str | None, str | None, str]:
+    """무엇을 시험할지 3가지 중 고르기 → (주소 또는 None, 그 서버가 실행 중인 커밋, 고른 대상 이름).
+    주소가 None이면 지금은 시험할 수 없는 상태 (서버 없음) — 이유와 방법을 화면에 보여 준다."""
+    options = [TARGET_MAIN, TARGET_OPS, TARGET_LOCAL]
+    target = st.radio("무엇을 시험할까요?", options, horizontal=True, key=f"{key}_target",
+                      captions=[TARGET_HELP[t] for t in options])
+    main, main_src = _main_head()
+    head = _git_head()
+    if target == TARGET_MAIN:
+        local = list(dict.fromkeys([endpoint.rstrip("/"), *(f"http://127.0.0.1:{p}" for p in _LOCAL_PORTS)]))
+        for u in local:
+            h = _health(u)
+            if h and _same(h.get("commit"), main):
+                st.success(f"최신 main **{main}** ({main_src}) 코드로 떠 있는 서버를 찾았어요: {u}")
+                return u, h.get("commit"), target
+        st.warning(f"최신 main **{main or '?'}** ({main_src}) 코드로 떠 있는 서버가 이 PC에 없어요.")
+        st.markdown("main 폴더에서 최신 main을 받고 API를 다시 띄우면 돼요 (다른 창에서):")
+        st.code("cd C:\\dev\\rag_project\ngit pull\nuv run uvicorn src.api:app --host 127.0.0.1 --port 8000",
+                language="powershell")
+        st.caption("8000을 다른 코드로 쓰는 중이면 끄고 다시 띄우거나 --port 8010으로 띄우세요. 그러면 여기서 자동으로 찾아요.")
+        return None, None, target
+    if target == TARGET_OPS:
+        saved = _settings().get("ops_url", "")
+        url = st.text_input("희주 님 서버 주소 (포털에 등록한 제출 주소)", value=saved, key=f"{key}_ops_url",
+                            placeholder="https://xxxx.ngrok-free.app",
+                            help="한 번 넣으면 이 PC에만 저장돼요 (results/scratch/s7_settings.json, git에 안 올라감)."
+                            ).strip().rstrip("/")
+        if url and url != saved:
+            _save_settings(ops_url=url)
+        if not url:
+            st.info("주소를 넣으면 운영 서버가 지금 어떤 코드로 떠 있는지 확인해요.")
+            return None, None, target
+        h = _health(url)
+        if not h:
+            st.error("운영 서버가 응답하지 않아요. 희주 님께 서버·ngrok 상태를 확인해 주세요.")
+            return None, None, target
+        c = h.get("commit")
+        if _same(c, main):
+            st.success(f"운영 서버 코드 **{c}** · 최신 main **{main}** 와 같아요.")
+        else:
+            st.warning(f"운영 서버 코드 **{c}** · 최신 main **{main or '?'}** 와 달라요 — 제출 전 배포를 확인하세요.")
+        st.caption("운영 서버를 시험하면 그 서버의 API 키로 토큰이 들어요. 제출 전 마지막 확인에만 쓰세요.")
+        return url, c, target
+    h = _health(endpoint)
+    if not h:
+        st.error(f"내 로컬 서버({endpoint})가 응답하지 않아요. 작업 폴더에서 API를 띄우세요: "
+                 "`uv run uvicorn src.api:app --host 127.0.0.1 --port 8000`")
+        return None, None, target
+    c = h.get("commit")
+    dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
+    if _same(c, head):
+        st.success(f"내 로컬 서버({endpoint})가 내 작업 폴더 코드 **{head}** 로 떠 있어요."
+                   + (" 커밋 안 된 수정은 서버를 띄운 시점 기준으로만 반영돼요." if dirty else ""))
+    else:
+        st.warning(f"내 로컬 서버({endpoint})는 **{c}** 코드인데 내 작업 폴더는 **{head}** 예요. "
+                   "결과는 서버 코드 기준이에요. 작업 폴더 코드를 시험하려면 API 서버를 다시 띄우세요.")
+    return endpoint, c, target
+
+
+def _run_plan(qname: str, qfile, server: str | None, server_commit: str | None, target: str,
+              p: W.DateProfile) -> None:
+    """지금 누르면 무엇이 실행되는지 (문항 · 시험 대상 · 서버 코드 · 규칙)."""
+    try:
+        n = len(json.loads(Path(qfile).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        n = "?"
+    where = f" · {Y.e(server)}" if server else " · <b>시험할 서버 없음</b>"
+    st.html(f'<div class="ts-plan"><b>이렇게 실행해요</b>'
+            f'<div>📝 문항: <b>{Y.e(qname)}</b> · {n}문항</div>'
+            f'<div>🖥️ 시험 대상: <b>{Y.e(target)}</b> ({Y.e(TARGET_HELP[target])}) · 코드 '
+            f'<b>{Y.e(server_commit or "-")}</b>{where}</div>'
+            f'<div>📅 규칙: {Y.e(p.label)} {Y.e(p.date[5:].replace("-", "/"))} 공지 기준</div></div>')
 
 
 # ------------------------------------------------------------------ 탭 1: 업무 연결
@@ -314,27 +464,32 @@ def _question_picker(key: str, date: str):
 
 
 # ------------------------------------------------------------------ 탭 3: 평가 실행
-def _tab_run(endpoint: str) -> None:
-    runs = W.list_runs()
+def _tab_run(endpoint: str, p: W.DateProfile) -> None:
     mode = st.radio("평가 모드", ["문항 세트 고르기", "같은 문항으로 재시험"], horizontal=True)
-    only, qfile = None, None
+    only, qfile, qname = None, None, ""
+    st.html('<div class="ts-step">① 어떤 문항으로 시험할까요?</div>')
     if mode == "문항 세트 고르기":
-        _, qfile = _question_picker("run", datetime.now(KST).strftime("%Y-%m-%d"))
+        qname, qfile = _question_picker("run", p.date)
     else:
-        ok_runs = [r for r in runs if not r.get("broken")]
+        ok_runs = _day_runs(p.date)
         if not ok_runs:
-            st.caption("이전 실행이 없어요.")
+            st.caption("이 요일에 돌린 실행이 없어요. 다른 날짜 실행은 '선택한 요일 기록만 보기'를 끄세요.")
             return
-        base = _select(st, "기준 실행", ok_runs, format_func=W.run_label)
+        base = _select(st, "기준 실행 (이 실행과 같은 문항으로 다시 시험)", ok_runs, format_func=W.run_label)
         qs = base.get("questions") or []
         only = ",".join(qs)
         side = W.sidecar(base["run_id"]).get("questions_file")
         qfile = ROOT / side if side and (ROOT / side).exists() else (
             QUESTIONS_PATH if qs and qs[0].startswith("DEV-") else SELF_SPEC)
+        qname = f"재시험 · {W.run_label(base)}"
+    st.html('<div class="ts-step">② 무엇을 시험할까요?</div>')
+    endpoint, server_commit, target = _server_picker("run", endpoint)
+    st.html('<div class="ts-step">③ 확인하고 실행</div>')
+    _run_plan(qname, qfile, endpoint, server_commit, target, p)
     note = st.text_input("실행 메모 (run_id에 붙음)", value="s7")
     st.caption("`--config B_hybrid`는 결과에 붙이는 **구성 이름**입니다. 운영 API의 검색 구성을 바꾸지 않아요. "
                "A/B/C 실제 비교는 src.retrieval.run_search로 합니다. 실행하면 문항 수만큼 LLM 토큰이 듭니다.")
-    if st.button("평가 실행", type="primary"):
+    if st.button("평가 실행", type="primary", disabled=endpoint is None):
         cmd = [sys.executable, "-m", "src.evaluation.run", "--endpoint", endpoint, "--config", "B_hybrid",
                "--llm", "gpt-6-luna", "--note", note or "s7", "--questions", str(qfile)]
         if only:
@@ -360,10 +515,13 @@ def _scored(run_id: str, qmap: dict[str, dict]) -> tuple[list[dict], dict, int]:
     return W.rescore(W.load_rows(run_id), qmap)
 
 
-def _tab_results(person: str) -> None:
-    runs = [r for r in W.list_runs() if not r.get("broken")]
+def _tab_results(person: str, p: W.DateProfile) -> None:
+    every = [r for r in W.list_runs() if not r.get("broken")]
+    runs = _day_runs(p.date)
+    _day_hint(p.date, len(runs), len(every))
     if not runs:
-        st.caption("평가 실행 기록이 없어요 (results/eval_runs/).")
+        st.caption(f"{p.label} {p.date[5:].replace('-', '/')}의 평가 실행 기록이 없어요 (results/eval_runs/)."
+                   + (" 다른 날짜는 '선택한 요일 기록만 보기'를 끄세요." if every else ""))
         return
     qmap = _qmap()
     scored = {r["run_id"]: _scored(r["run_id"], qmap) for r in runs}
@@ -398,6 +556,8 @@ def _tab_results(person: str) -> None:
         m[5].metric("False Answer", _pct(off["false_answer"]),
                     help=f"정보 부족형 {off['unanswerable_n']}문항 중 보류하지 않고 답한 비율")
         m[6].metric("P95", f"{((s.get('latency_ms') or {}).get('p95') or 0) / 1000:.1f}s")
+        _token_line(rows)
+        _hidden_gap(comp)
         _quality_panel(rows, s, key="res")
         st.caption(f"응답 상태 · 정상 {s.get('n', 0) - (s.get('errors') or 0)} · 부당 거부 {s.get('unjust_refusals')} · "
                    f"오류 {s.get('errors')} · 타임아웃 {s.get('timeouts')} · 계약 위반 {s.get('contract_fails')}"
@@ -459,19 +619,28 @@ _LEVEL_ICON = {"OK": "🟢", "WARN": "🟡", "FAIL": "🔴"}
 def _tab_rehearsal(p: W.DateProfile, endpoint: str) -> None:
     from urllib.parse import urlsplit
 
-    st.caption("제출 전에 포털 **사전 테스트**와 공식 **채점 방식**을 내 PC에서 그대로 흉내 내요. 문항 세트를 고르고 시작을 누르세요.")
+    st.caption("제출 전에 포털 **사전 테스트**와 공식 **채점 방식**을 내 PC에서 그대로 흉내 내요. "
+               "아래 ①②를 고르고 ③에서 무엇이 실행되는지 확인한 뒤 시작하세요.")
     with st.expander("어떻게 동작하나요?"):
         st.markdown("판정은 팀 도구를 고치지 않고 실행만 해요.\n"
                     "1. 노희주 `src.ops.check_endpoint` — 사전 테스트 규칙: 주소 · /health · 응답 계약 · usage\n"
                     "2. 윤강 `src.evaluation.go_no_go` — 제출 커밋 · 서버 커밋 · 전 문항을 Runner와 같은 조건으로 "
                     "(문항당 60초, 5xx·연결 실패만 1회 재시도, 64KB · Redirect 금지)\n"
-                    "3. 점수는 공식 순위표 형식 + **100점 기준표**로 보여 줘요.")
-    local = (urlsplit(endpoint).hostname or "") in _LOCAL_HOSTS
+                    "3. 점수는 공식 순위표 형식 + **100점 기준표**로 보여 줘요.\n\n"
+                    "**서버 코드가 중요해요.** 리허설은 '서버가 지금 실행 중인 코드'를 시험해요. main을 받아도 서버를 다시 띄우지 "
+                    "않으면 예전 코드가 채점돼요. ②에서 서버 코드가 내 작업 폴더와 같은지 확인하세요.")
+    st.html('<div class="ts-step">① 어떤 문항으로 시험할까요?</div>')
     qname, qfile = _question_picker("reh", p.date)
+    st.html('<div class="ts-step">② 무엇을 시험할까요?</div>')
+    server, server_commit, target = _server_picker("reh", endpoint)
+    local = (urlsplit(server or "").hostname or "") in _LOCAL_HOSTS
+    st.html('<div class="ts-step">③ 확인하고 시작</div>')
+    _run_plan(qname, qfile, server, server_commit, target, p)
     st.html(f'<div class="ts-hint" style="margin-top:6px">usage 판정 기준: <b>{Y.e(p.label)} {Y.e(p.date[5:])} 09:00 KST</b> · '
             + ("<b>로컬 리허설</b> (127.0.0.1 허용, 포털 등록 주소 검사는 경고로)" if local else "<b>제출 주소</b>로 검사")
             + "<br>문항 수만큼 LLM 토큰이 들어요. 결과는 평가 실행 기록에도 남아요 (run_id에 gate).</div>")
-    if st.button("리허설 시작 (사전 테스트 → 전 문항 → GO/NO-GO)", type="primary"):
+    endpoint = server
+    if st.button("리허설 시작 (사전 테스트 → 전 문항 → GO/NO-GO)", type="primary", disabled=server is None):
         flag = ["--local"] if local else []
         ce_lines, ce_code = _stream([sys.executable, "-m", "src.ops.check_endpoint", endpoint,
                                      "--as-of", f"{p.date}T09:00", *flag], "① 사전 테스트 점검 중…")
@@ -487,15 +656,22 @@ def _tab_rehearsal(p: W.DateProfile, endpoint: str) -> None:
         S.ws_rehearsal = result
         st.rerun()
 
-    history = W.load_rehearsals()
-    result = S.get("ws_rehearsal") or (history[0] if history else None)
+    st.divider()
+    st.html('<div class="ts-step">지난 리허설 결과 보기 <small>문항을 고르는 곳이 아니라, 이미 돌린 리허설의 점수를 다시 보는 곳이에요</small></div>')
+    every = W.load_rehearsals()
+    history = [h for h in every if W.rehearsal_on_date(h, p.date)] if _only_day() else every
+    _day_hint(p.date, len(history), len(every))
+    fresh = S.get("ws_rehearsal")
+    result = fresh if fresh and fresh in history else (history[0] if history else None)
     if not result:
-        st.info("아직 리허설 기록이 없어요. 제출 전에 한 번 돌려 보세요.")
+        st.info(f"{p.label} {p.date[5:].replace('-', '/')}에 돌린 리허설이 없어요."
+                + (" 다른 날짜 기록은 '선택한 요일 기록만 보기'를 끄면 보여요." if every else ""))
         return
     if len(history) > 1:
         idx = next((i for i, h in enumerate(history) if h.get("run_id") == result.get("run_id")), 0)
-        result = _select(st, "리허설 기록", history, index=idx,
-                              format_func=lambda h: f"{h.get('at')} · {h.get('label')} · {h.get('questions')}")
+        result = _select(st, "결과를 볼 리허설", history, index=idx,
+                              format_func=lambda h: f"{h.get('at')} · {h.get('label')} · {h.get('questions')}"
+                              + f" · 서버 {(W.sidecar(h['run_id']).get('server_commit') or '?') if h.get('run_id') else '?'}")
     _rehearsal_report(result)
 
 
@@ -536,6 +712,8 @@ def _rehearsal_report(result: dict) -> None:
             "토큰": f"{sb['tokens']:,}",
             "이전 최고점 대비 Δ": W.delta_text(sb, best[1], W.run_label(best[0])) if best else "첫 실행 (비교 기준 없음)",
         }]), hide_index=True, use_container_width=True)
+        _token_line(rows)
+        _hidden_gap(sb["composite"])
         _quality_panel(rows, s, key="reh")
     elif run_id:
         st.caption(f"실행 기록 {run_id}을 찾지 못해 점수를 표시할 수 없어요.")
@@ -553,6 +731,32 @@ def _rehearsal_report(result: dict) -> None:
         st.code("\n".join(result["gate"]["lines"][-80:]), language=None)
     st.caption("포털 결과가 최종이에요. 여기서 PASS·GO여도 포털 [사전 테스트]를 한 번 더 확인하고, "
                "결과 확정까지 서버·ngrok·PC를 켜 두세요.")
+
+
+def _local_composite(run: dict) -> float | None:
+    return _scored(run["run_id"], _qmap())[1].get("composite_estimate")
+
+
+def _hidden_gap(local: float | None) -> None:
+    """공식 Hidden 점수는 자체 리허설보다 낮게 나오는 경향 → 지난 제출의 차이와 환산값을 같이 보여 준다."""
+    runs = [r for r in W.list_runs() if not r.get("broken")]
+    gaps = W.hidden_gaps(W.load_official_results(), runs, _local_composite)
+    if not gaps:
+        return
+    avg = sum(g["gap"] for g in gaps) / len(gaps)
+    est = f" → 이 자체 점수를 공식(Hidden) 기준으로 보면 약 <b>{local + avg:.1f}점</b>" if local is not None else ""
+    detail = " · ".join(f"{g['date'][5:].replace('-', '/')} {g['submission']}차 공식 {g['official']:.2f} / 자체 "
+                        f"{g['local']:.2f} ({g['gap']:+.2f}, {Y.e(g['source'])})" for g in gaps)
+    st.html(f'<div class="ts-hidden"><b>Hidden 보정</b> 지난 공식 제출(Hidden 문항)은 제출 직전 자체 리허설보다 평균 '
+            f'<b>{avg:+.1f}점</b>이었어요{est}. 자체 점수만 보고 안심하지 마세요.<br><span>{detail}</span></div>')
+
+
+def _token_line(rows: list[dict]) -> None:
+    """우리 토큰 사용량 (API usage 합계). 공식 순위표의 '토큰'은 Hidden 30문항 합계라 30문항 환산을 같이 보여 준다."""
+    t = W.token_stats(rows)
+    st.html(f'<div class="ts-tokens"><b>토큰</b> 합계 {t["total"]:,} · 문항당 {t["per_q"]:,.0f} '
+            f'(입력 {t["in_per_q"]:,.0f} / 출력 {t["out_per_q"]:,.0f}) · '
+            f'<b>30문항 환산 {t["per30"]:,.0f}</b> <span>({t["n"]}문항 기준)</span></div>')
 
 
 def _quality_panel(rows: list[dict], s: dict, key: str) -> None:
@@ -584,15 +788,15 @@ def _tab_home(p: W.DateProfile) -> None:
     left = close - now
     stage = W.stage_for(p.date, scoring)
     m = st.columns(4)
-    m[0].metric("오늘 평가", f"{p.label} {stage}".strip(), help=p.dataset)
+    m[0].metric("평가", f"{p.label} {stage}".strip(), help=p.dataset)
     m[1].metric("제출 마감까지", f"{max(0, left.seconds // 3600)}시간 {max(0, left.seconds % 3600 // 60)}분"
                 if p.date == now.strftime("%Y-%m-%d") and left.days >= 0 else "-", help="KST 22:00 직전까지, 팀당 2회")
     m[2].metric("확보한 최종 성적", f"{stand['secured']:.3f}점", help=f"달성 가능 최고 {stand['max_possible']:.3f}점")
     last = today_reh[0] if today_reh else None
     verdict = W.gate_verdict(last["gate"]["lines"], last["gate"]["exit"]) if last else "-"
-    m[3].metric("오늘 리허설", verdict, help=f"{last['at']} · {last['questions']}" if last else "오늘 리허설 기록 없음")
+    m[3].metric(f"{p.label} 리허설", verdict, help=f"{last['at']} · {last['questions']}" if last else "이 요일 리허설 기록 없음")
 
-    st.markdown("**오늘 순서**")
+    st.markdown(f"**{p.label} 순서**")
     steps = [
         ("날짜별 검증", "문서 4종 · SHA · 응답 계약 · cache_hit를 확인해요", None),
         ("문항 생성", "오늘 공지 PDF 기준으로 문항 세트를 만들거나 고르세요",
@@ -607,7 +811,7 @@ def _tab_home(p: W.DateProfile) -> None:
         f'<div class="ts-todo"><span class="ts-badge {badge[done][0]}">{badge[done][1]}</span>'
         f'<b>{i}. {Y.e(tab)}</b><span class="ts-todo-what">{Y.e(what)}</span></div>'
         for i, (tab, what, done) in enumerate(steps, 1)) + "</div>")
-    st.caption("완료 = 오늘 기록 있음 · 할 일 = 아직 · 확인 = 그 탭에서 직접 확인. 위 탭 이름을 눌러 이동하세요.")
+    st.caption(f"완료 = {p.label} 기록 있음 · 할 일 = 아직 · 확인 = 그 탭에서 직접 확인. 위 탭 이름을 눌러 이동하세요.")
 
     if last and last.get("run_id"):
         rows, s, _ = _scored(last["run_id"], _qmap())
@@ -620,7 +824,11 @@ def _tab_home(p: W.DateProfile) -> None:
             c[2].metric("Evidence", _pct(sb["evidence"]))
             c[3].metric("Abstention", _pct(sb["abstention"]))
             c[4].metric("P95", f"{(sb['p95_ms'] or 0) / 1000:.1f}s")
+            _token_line(rows)
+            _hidden_gap(sb["composite"])
             _quality_panel(rows, s, key="home")
+    else:
+        _hidden_gap(None)
     ref = [r for r in W.load_reference() if r.get("date") == p.date]
     if ref:
         st.info(f"난이도 참고: 운영진 검증팀 {ref[0]['team']} 오늘 Composite {ref[0]['composite']} "
@@ -628,36 +836,51 @@ def _tab_home(p: W.DateProfile) -> None:
 
 
 # ------------------------------------------------------------------ 탭: 문항 생성
-def _tab_generate() -> None:
+def _tab_generate(p: W.DateProfile) -> None:
+    from src.ui.qgen import load_focus
+
     mix = W.load_mix()
+    focus = load_focus(p.date)
+    if focus:
+        st.html(f'<div class="ts-plan"><b>{Y.e(p.label)} {Y.e(focus.get("stage", ""))} 공지 기준으로 출제해요</b>'
+                + "".join(f"<div>• {Y.e(x)}</div>" for x in focus.get("instructions") or [])
+                + f'<div class="ts-hint" style="margin:4px 0 0">출처: data/notices/{Y.e(focus.get("notice", ""))} · '
+                f'맨 위 요일을 바꾸면 그날 공지 기준으로 바뀌어요.</div></div>')
+    else:
+        st.info(f"{p.label} 공지에 출제 포인트(question_focus)가 없어요. 공통 구성으로 만들어요.")
     st.caption("공식 PDF 4종(설명서 2 + 빠른 설정 가이드 2)의 **쪽 원문**으로 평가 문항을 만들어요. 유형은 공개 DEV10과 같은 이름, "
-               "비율은 Day-1 공식 30문항 유형 + Day-2 가이드 추가분(data/official/question_mix.json). "
+               "비율·문체는 Day-1·2 공식(Hidden) 30문항의 유형 개수와 묻는 방식만 반영해요 (원문·정답은 쓰지 않음, data/official/question_mix.json). "
                "정답 값은 그 쪽 원문에 글자 그대로 있는지 확인하고, 없으면 버려요. 생성 모델 gpt-6-luna.")
     if mix:
         types = mix.get("types", {})
-        names = {"target100": "100점 목표", "simple100": "간단", "day1like100": "Day-1 비율"}
+        names = {"structure100": "STRUCTURE", "hidden100": "Hidden 패턴", "target100": "100점 목표", "simple100": "간단",
+                 "day1like100": "Day-1 비율"}
         st.dataframe(pd.DataFrame([{
             "유형": t, "설명": types.get(t, ""), "Day-1 공식(추정)": mix.get("day1_observed", {}).get(t, 0),
+            "Day-2 공식": mix.get("day2_observed", {}).get(t, 0),
             "랜덤 30": mix.get("random30", {}).get(t, 0),
             **{names.get(k, k): v["counts"].get(t, 0) for k, v in (mix.get("presets") or {}).items()},
         } for t in types]), hide_index=True, use_container_width=True)
     presets = mix.get("presets") or {}
-    pname = _select(st, "문항 구성", list(presets), index=list(presets).index(mix.get("default_preset"))
-                         if mix.get("default_preset") in presets else 0,
-                         format_func=lambda k: presets[k].get("label", k)) if presets else None
+    default = focus.get("preset") if focus.get("preset") in presets else mix.get("default_preset")
+    pname = _select(st, "문항 구성", list(presets), index=list(presets).index(default) if default in presets else 0,
+                         key=f"gen_preset_{p.date}",
+                         format_func=lambda k: presets[k].get("label", k)
+                         + (f" ← {p.label} 공지 기본" if k == focus.get("preset") else "")) if presets else None
     if pname:
         conf = presets[pname]
         st.caption("유형별 개수: " + " · ".join(f"{t} {k}" for t, k in conf["counts"].items())
                    + " · 구분: " + " / ".join(f"{(mix.get('split_labels') or {}).get(k, k)} {v}"
                                               for k, v in (conf.get("split") or {}).items()))
     c0, c1, c2 = st.columns([2, 1, 2])
-    set_name = c0.text_input("세트 이름", placeholder="예: day2-qsg-1차 (비우면 만든 시각)", max_chars=40,
+    set_name = c0.text_input("세트 이름", placeholder=f"예: {p.label.lower()}-structure-30 (비우면 만든 시각)", max_chars=40,
                              help="목록에 보이는 이름이에요. 한글·영문·숫자·-·_ 를 쓸 수 있어요.")
     n = c1.number_input("만들 문항 수", min_value=10, max_value=200, value=100, step=10)
     c2.html('<div class="ts-hint" style="margin-top:28px">100문항에 약 2~3분 · 토큰 약 15~20만 (6개씩 병렬). '
             "만든 세트는 이 PC의 results/scratch/sets/에만 저장돼요 (PDF 파생 데이터라 git에 올리지 않음).</div>")
     if st.button(f"새로 {n}문항 만들기", type="primary"):
-        _, code = _stream([sys.executable, "-m", "src.ui.qgen", "--n", str(int(n)), *(["--preset", pname] if pname else []),
+        _, code = _stream([sys.executable, "-m", "src.ui.qgen", "--n", str(int(n)), "--date", p.date,
+                           *(["--preset", pname] if pname else []),
                            *(["--name", set_name.strip()] if set_name.strip() else [])], "문항 만드는 중…")
         if code == 0:
             st.rerun()
@@ -699,16 +922,21 @@ _OFFICIAL_COLS = (("Composite", "composite", None), ("Answer", "answer", "answer
                   ("Abstention", "abstention", None), ("False Answer", "false_answer", None))
 
 
-def _tab_official() -> None:
+def _tab_official(p: W.DateProfile) -> None:
     scoring = W.load_scoring()
     st.caption(f"공식 Composite = 100 × (0.7 × Answer + 0.3 × Evidence) · 순위 = {scoring.get('rank_order') or W.RANK_ORDER}. "
                f"규칙 출처: data/official/scoring.json ({scoring.get('source', '-')})")
-    results = W.load_official_results()
-    if not results:
+    all_results = W.load_official_results()
+    results = [r for r in all_results if r.get("date") == p.date] if _only_day() else all_results
+    if _only_day() and all_results and not results:
+        st.info(f"{p.label} {p.date[5:].replace('-', '/')} 공식 결과는 아직 없어요. 지난 날짜는 '선택한 요일 기록만 보기'를 끄세요. "
+                "아래 누적 성적은 모든 날짜 기준이에요.")
+        results = []
+    if not all_results:
         st.info("아직 공식 결과가 없어요. 순위표를 받으면 data/official/results.json에 우리 팀 행을 추가하세요 "
                 "(형식은 data/official/README.md).")
         return
-    stand = W.standing(results, scoring)
+    stand = W.standing(all_results, scoring)  # 누적 성적은 언제나 모든 날짜 기준
     reps = stand["representatives"]
     with st.container(key="card_standing"):
         m = st.columns(4)
@@ -725,8 +953,9 @@ def _tab_official() -> None:
         "False Answer": _pct(r.get("false_answer")), "P95 ms": r.get("p95_ms"), "토큰": r.get("tokens"),
         "순위": f"{r.get('rank')}/{r.get('teams')}" if r.get("rank") else "-", "커밋": r.get("commit") or "-",
         "메모": r.get("note", ""),
-    } for r in results]), hide_index=True, use_container_width=True)
+    } for r in results]), hide_index=True, use_container_width=True) if results else None
     st.caption("항목별 상세가 '-'인 제출은 운영 리더보드에 Composite만 공개된 경우예요.")
+    _hidden_gap(None)
 
     ref = W.load_reference()
     if ref:
@@ -746,8 +975,8 @@ def _tab_official() -> None:
             for r, path in caps:
                 st.image(str(path), caption=f"{r.get('date')} · {r.get('team') or str(r.get('submission')) + '차'} · {path.name}")
 
-    runs = [r for r in W.list_runs() if not r.get("broken")]
-    if not runs:
+    runs = _day_runs(p.date)
+    if not runs or not results:
         return
     st.markdown("**공식 결과 ↔ 자체 실행 나란히 보기**")
     c1, c2 = st.columns(2)
@@ -801,7 +1030,7 @@ def _tab_logs() -> None:
 def render() -> None:
     st.html(Y.S7_CSS)
     p, person, endpoint = _header()
-    t0, t2, t8, t7, t4, t6, t3, t5, t1 = st.tabs(["오늘", "날짜별 검증", "문항 생성", "제출 리허설", "결과·오류 분석",
+    t0, t2, t8, t7, t4, t6, t3, t5, t1 = st.tabs([f"{p.label} 요약", "날짜별 검증", "문항 생성", "제출 리허설", "결과·오류 분석",
                                                   "공식 결과", "평가 실행 (고급)", "서버 요청 로그", "업무 연결"])
     with t0:
         _tab_home(p)
@@ -812,12 +1041,12 @@ def render() -> None:
     with t7:
         _tab_rehearsal(p, endpoint)
     with t8:
-        _tab_generate()
+        _tab_generate(p)
     with t6:
-        _tab_official()
+        _tab_official(p)
     with t3:
-        _tab_run(endpoint)
+        _tab_run(endpoint, p)
     with t4:
-        _tab_results(person)
+        _tab_results(person, p)
     with t5:
         _tab_logs()

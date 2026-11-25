@@ -304,8 +304,11 @@ def test_daily_representative_and_standing_match_official_guide():
     res = W.load_official_results()
     reps = W.daily_representatives(res)
     assert reps["2026-11-23"]["submission"] == 2 and reps["2026-11-23"]["composite"] == 91.70
+    day1 = W.standing([r for r in res if r["date"] == "2026-11-23"], W.load_scoring())
+    assert day1["secured"] == 7.336 and day1["max_possible"] == 99.336  # 가이드 9절 값 (Day-1만 반영했을 때)
+    assert reps["2026-11-24"]["submission"] == 2 and reps["2026-11-24"]["composite"] == 89.98  # Day-2 대표 = 2차
     st = W.standing(res, W.load_scoring())
-    assert st["secured"] == 7.336 and st["max_possible"] == 99.336  # 가이드 9절 값
+    assert st["secured"] == round(91.70 * 0.08 + 89.98 * 0.08, 4)
     tie = [{"date": "d", "submission": 1, "composite": 90}, {"date": "d", "submission": 2, "composite": 90},
            {"date": "d", "submission": 3, "composite": 99, "status": "평가 중"}]
     assert W.daily_representatives(tie)["d"]["submission"] == 1  # 같으면 먼저 제출, 미확정은 제외
@@ -342,3 +345,24 @@ def test_sample_like_official_keeps_ratio_and_is_stable():
     assert len(a) == 30 and a == W.sample_like_official(qs, 30, seed="2026-11-24")
     assert sum(q["query_id"].startswith("U") for q in a) == 3 and sum(q["query_id"].startswith("S") for q in a) == 18
     assert W.sample_like_official(qs[:5], 30) == qs[:5]
+
+
+# --- 요일별 보기 · Hidden 보정 ---
+def test_run_and_rehearsal_on_date():
+    assert W.run_on_date({"run_id": "20261124-171251_B_hybrid_gpt-6-luna_gate"}, "2026-11-24")
+    assert not W.run_on_date({"run_id": "20261124-171251_B_hybrid_gpt-6-luna_gate"}, "2026-11-25")
+    assert W.rehearsal_on_date({"at": "2026-11-25 10:03"}, "2026-11-25")
+
+
+def test_hidden_gap_uses_team_record_or_same_commit_run_before_submission(tmp_path):
+    results = [{"date": "2026-11-24", "submission": 1, "composite": 82.24,
+                "local_rehearsal": {"composite": 89.53, "label": "리허설"}},
+               {"date": "2026-11-24", "submission": 2, "composite": 89.98, "commit": "e7d08f7",
+                "submitted_at": "2026-11-24 20:10"}]
+    qs = [f"GEN-{i}" for i in range(30)]
+    runs = [{"run_id": "20261124-200704_C_rerank_x_main", "commit": "e7d08f7", "questions": qs},   # 제출 전 같은 커밋
+            {"run_id": "20261124-203000_C_rerank_x_late", "commit": "e7d08f7", "questions": qs},   # 제출 후 → 제외
+            {"run_id": "20261124-195000_C_rerank_x_old", "commit": "8a5fac6", "questions": qs}]    # 다른 커밋 → 제외
+    gaps = W.hidden_gaps(results, runs, lambda run: {"20261124-200704_C_rerank_x_main": 92.0}.get(run["run_id"]),
+                         runs_dir=tmp_path)
+    assert [(g["submission"], g["gap"]) for g in gaps] == [(1, -7.29), (2, -2.02)]

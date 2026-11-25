@@ -41,6 +41,29 @@ VERSION = "qgen-1"
 
 
 # ------------------------------------------------------------------ 자료
+NOTICES_DIR = ROOT / "data" / "notices"
+# 이번 생성의 요일 출제 포인트 (generate(date=…)가 정한다). 프롬프트·후보 고르기가 함께 읽는다
+FOCUS: dict = {}
+
+
+def load_focus(date: str | None, notices_dir: Path = NOTICES_DIR) -> dict:
+    """그 날짜(없으면 그 이전 가장 최근) 공지의 question_focus. 요일마다 공지에 맞게 출제하기 위해."""
+    if not date:
+        return {}
+    files = sorted(p for p in notices_dir.glob("????-??-??.json") if p.stem <= date)
+    for f in reversed(files):
+        try:
+            n = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        focus = dict(n.get("question_focus") or {})
+        if focus:
+            focus.setdefault("label", n.get("label", ""))
+            focus["notice"] = f.name
+            return focus
+    return {}
+
+
 def load_mix(path: Path = MIX_PATH) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -132,6 +155,19 @@ def build_seeds(chunks: list[dict], mix: dict, n_by_type: dict[str, int], rng: r
     # 각주·예외·적용 조건: '~모델에서만', '~경우에만', '지원되지 않', 사양 각주(측정 조건)
     cond = [c for c in chunks if models_of([c]) and len(c["text"]) > 40
             and re.search(r"모델에서만|모델만 해당|에만 해당|경우에만|지원되지 않|사용할 수 없|측정|기준으로|제외", c["text"])]
+    # Hidden 패턴: 기능 동시 사용·상호 배제, 동작의 결과·영향 ("~하면 ~됩니다")
+    relation = [c for c in chunks if models_of([c]) and len(c["text"]) > 60
+                and re.search(r"동시에|함께 사용|하나만|둘 중|중 하나|선택한 경우", c["text"])]
+    effect = [c for c in chunks if c["document_id"].startswith("MAN") and models_of([c]) and len(c["text"]) > 60
+              and re.search(r"(?:끄면|재설정하면|분리하면|꺼지면|삭제됩니다|유지됩니다|초기화됩니다)", c["text"])]
+    # Hidden 패턴: 두 모델 각각의 메뉴 경로 — 같은 쪽에 적용 모델이 다른 메뉴·절차 청크가 있는 쪽
+    menu_pages = [k for k, cs in by_page.items() if k[0].startswith("MAN")
+                  and len({tuple(models_of([c])) for c in cs if "[" in c["text"] and models_of([c])}) >= 2]
+
+    # STRUCTURE: 그림·도해 번호·위치 표시를 참조하는 청크, 모델 목록이 붙은 표 행(유사 모델 혼동 재료)
+    figure = [c for c in chunks if models_of([c]) and len(c["text"]) > 40
+              and re.search(r"\(\d\)|[①②③④⑤]|그림|도해", c["text"])]
+    model_rows = [c for c in spec if c.get("chunk_type") == "table_row" and re.search(r"\((?:DCP|MFC|HL)-", c["text"])]
 
     def balanced(pool: list[dict], k: int) -> list[dict]:  # 잉크젯·레이저 반반
         ink = [c for c in pool if "INKJET" in c["document_id"]]
@@ -142,34 +178,70 @@ def build_seeds(chunks: list[dict], mix: dict, n_by_type: dict[str, int], rng: r
 
     seeds: list[Seed] = []
     want = {t: max(2, int(n * 2)) for t, n in n_by_type.items()}
-    # spec: 사양표 80% + 일반 쪽 기능 수치 20%
+    # spec: 사양표 + 일반 쪽 기능 수치. STRUCTURE 요일은 사양표 몫의 절반을 모델 목록이 붙은 표 행에서 (모델별 값 구분)
     k_fact = round(want.get("spec", 0) * float(mix.get("spec_non_appendix_ratio", 0.2)))
-    for c in balanced(spec, want.get("spec", 0) - k_fact):
+    k_rows = (want.get("spec", 0) - k_fact) // 2 if FOCUS.get("table_rows") else 0
+    for c in balanced(model_rows, k_rows):
+        seeds.append(Seed("spec", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="같은 표 행에 여러 모델의 값이 있다. 대상 모델의 행·열에 해당하는 값과 단위만 묻고, 다른 모델 값과 헷갈리지 않게"))
+    for c in balanced(spec, want.get("spec", 0) - k_fact - k_rows):
         seeds.append(Seed("spec", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
     for c in balanced(factual, k_fact):
         seeds.append(Seed("spec", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
                           hint="사양표가 아닌 본문 쪽의 기능·수치(개수·시간·매수 등)를 묻는다"))
-    for c in balanced(spec, want.get("compound", 0)):
+    # 복합: 같은 쪽 두 항목(사양) · 결과·영향 · 기능 동시 사용을 고르게 (Hidden Day-2 복합 유형)
+    k_comp = want.get("compound", 0)
+    k_rel, k_eff = k_comp // 4, k_comp // 4
+    for c in balanced(spec, k_comp - k_rel - k_eff):
         seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
-    pairs: set[tuple] = set()  # 두 모델이 나오는 사양 쪽이 적어 같은 쪽을 다른 모델 쌍으로 다시 쓴다
-    for _ in range(want.get("model_distinction", 0) * 4):
-        if not multi_pages or len(pairs) >= want.get("model_distinction", 0):
-            break
-        key = rng.choice(multi_pages)
-        pair = tuple(sorted(rng.sample(models_of(by_page[key]), 2)))
-        if (key, pair) in pairs:
-            continue
-        pairs.add((key, pair))
-        seeds.append(Seed("model_distinction", key[0], key[1], list(pair), [c["chunk_id"] for c in by_page[key]]))
+    for c in balanced(relation, k_rel):
+        seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="두 기능을 함께(동시에) 쓸 수 있는지와 그 이유·조건을 묻는다. 원문이 '하나만'·'동시에 사용할 수 없' 등 관계를 분명히 말할 때만"))
+    for c in balanced(effect, k_eff):
+        seeds.append(Seed("compound", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="어떤 동작을 하면 무엇이 어떻게 되는지(결과·영향)와 관련 값 하나를 한 질문에서 묻는다 (예: '~하면 어떻게 되나요? 그리고 ~는 얼마인가요?')"))
+    # 비교: 사양 값 비교 + 두 모델 각각의 메뉴 경로 (Hidden Day-2에서 비교 5문항 중 3문항)
+    k_menu = want.get("model_distinction", 0) * 2 // 5
+    pairs: set[tuple] = set()  # 두 모델이 나오는 쪽이 적어 같은 쪽을 다른 모델 쌍으로 다시 쓴다
+    for pages, k, hint in ((menu_pages, k_menu, ("두 모델에서 같은 기능을 켜거나 바꾸는 메뉴 경로·버튼이 각각 무엇인지 묻는다. "
+                            "key_facts는 모델별 메뉴 이름 2개 (원문의 [ ] 안 이름)")),
+                           (multi_pages, want.get("model_distinction", 0) - k_menu, "")):
+        made = 0
+        for _ in range(k * 4):
+            if not pages or made >= k:
+                break
+            key = rng.choice(pages)
+            if hint:  # 메뉴 비교: 적용 범위가 다른 두 메뉴 청크에서 한 모델씩 (같은 메뉴를 공유하는 두 모델이면 비교가 안 됨)
+                scopes = list({tuple(models_of([c])) for c in by_page[key] if "[" in c["text"] and models_of([c])})
+                s1, s2 = rng.sample(scopes, 2)
+                only1, only2 = sorted(set(s1) - set(s2)), sorted(set(s2) - set(s1))
+                if not only1 or not only2:
+                    continue
+                pair = tuple(sorted((rng.choice(only1), rng.choice(only2))))
+            else:
+                ms = models_of(by_page[key])
+                similar = [(a, b) for i, a in enumerate(ms) for b in ms[i + 1:] if a[:5] == b[:5]]
+                # STRUCTURE: 같은 계열(예: DCP-T···끼리) 유사 모델을 먼저 — 헷갈리기 쉬운 값 비교
+                pair = tuple(sorted(rng.choice(similar) if FOCUS.get("similar_models") and similar
+                                    else rng.sample(ms, 2)))
+            if (key, pair) in pairs:
+                continue
+            pairs.add((key, pair))
+            made += 1
+            seeds.append(Seed("model_distinction", key[0], key[1], list(pair), [c["chunk_id"] for c in by_page[key]],
+                              hint=hint))
     k_qsg = round(want.get("procedure", 0) * float(mix.get("procedure_qsg_ratio", 0.7)))
     for c in balanced(qsg, k_qsg):
         seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
                           hint="빠른 설정 가이드의 설치·초기 설정 단계"))
     for c in balanced(man_proc, want.get("procedure", 0) - k_qsg):
-        seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
+        seeds.append(Seed("procedure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]],
+                          hint="메뉴 경로의 앞 단계 일부를 질문에 주고(예: '~설정으로 들어간 다음') 그다음 고를 메뉴나 설정값을 묻는다"))
     for c in balanced(trouble, want.get("troubleshooting", 0)):
         seeds.append(Seed("troubleshooting", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))],
                           [c["chunk_id"]]))
+    for c in balanced(figure, want.get("figure", 0)):
+        seeds.append(Seed("figure", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
     for c in balanced(cond, want.get("condition", 0)):
         seeds.append(Seed("condition", c["document_id"], c["pdf_page"], [rng.choice(models_of([c]))], [c["chunk_id"]]))
     # 근거 없는 질문: 지원 10종 밖 모델(실제 기능 질문) + 설명서에 없는 정보
@@ -194,13 +266,21 @@ _RULES = {
     "troubleshooting": "사용자가 겪는 증상이나 LCD 오류 메시지를 말하고 무엇을 해야 하는지 묻는다 "
                        "(예: '~라는 메시지가 떠요. 어떻게 해야 하나요?'). 증상은 원문 표현을 쓰되 사용자 말투로. "
                        "key_facts는 원문의 핵심 조치(부품 이름·메뉴·버튼·확인할 것) 1~2개.",
+    "figure": "그림·도해의 번호·위치 표시((1)·① 등)나 캡션이 가리키는 부품·위치·방향과 그 설명·값을 묻는다 "
+              "(예: '~그림에서 2번으로 표시된 부분은 무엇이고 어떻게 해야 하나요?', '~의 위쪽 여백은 얼마인가요?'). "
+              "원문에서 번호·표시와 설명이 분명히 연결될 때만. key_facts는 원문의 부품 이름·값 1~2개.",
     "condition": "적용 조건·예외를 묻는다: 어떤 모델·상황에서만 되는지, 측정 조건(각주), 지원되지 않는 경우 등. "
                  "(예: '~ 값은 어떤 조건에서 측정한 값입니까?', '~ 기능은 어떤 경우에 사용할 수 없습니까?'). "
                  "key_facts는 원문의 조건·예외를 나타내는 핵심 표현 1~2개.",
 }
-_ABSENT = ("대상 모델에 대해 공식 사용자 설명서·빠른 설정 가이드에 절대 나오지 않을 정보를 묻는 자연스러운 질문을 만든다 "
-           "(예: 가격, 출시일, 판매량, A/S 센터 운영 시간, 특정 매장 재고, 다른 회사 제품과의 비교, 소모품 실제 구매처). "
-           "사양표에 있을 법한 값(속도·무게·전력 등)은 실제로 있을 수 있으니 묻지 마라.")
+_ABSENT = ("대상 모델에 대해 공식 사용자 설명서·빠른 설정 가이드에 절대 나오지 않을 정보를 묻는 자연스러운 질문을 만든다. "
+           "절반은 그럴듯한 기술 주제로 만든다 (예: 특정 OS·플랫폼용 드라이버 설치 절차, 음성 비서·스마트홈 연동, "
+           "정부 인증 등급, 펌웨어 버전 이력, 클라우드 서비스 연동). 나머지는 가격·출시일·판매량·A/S 운영 시간·구매처 같은 정보. "
+           "사양표에 있을 법한 값(속도·무게·전력 등)이나 설명서에 있을 법한 일반 기능은 실제로 있을 수 있으니 묻지 마라.")
+# Hidden 출제 문체 (Day-1·2 공식 문항에서 관찰, 원문은 쓰지 않음): 설명서 용어를 그대로 쓰지 않고 풀어서 묻는다
+STYLE = ("문체: 설명서의 메뉴·기능·부품 이름을 질문에 그대로 쓰지 말고, 그 기능이 하는 일을 사용자가 아는 말로 풀어 쓴다 "
+         "(예: '수동 급지 슬롯' → '종이를 한 장씩 손으로 넣는 곳', '[Wi-Fi 네트워크 찾기]' → '주변 무선 공유기를 찾는 메뉴'). "
+         "모델명·숫자·단위는 그대로 쓴다. key_facts는 반드시 원문 표기(메뉴 이름·값) 그대로.\n")
 
 
 def _dev_examples(qtype: str) -> str:
@@ -231,7 +311,11 @@ def build_prompt(seed: Seed) -> str:
                 f"원문 ({seed.doc} PDF {seed.page}쪽):\n<<<\n{text}\n>>>\n"
                 '출력은 JSON 하나만: {"question": "..."}')
     models = " / ".join(seed.models)
-    return (head + f"유형 규칙: {_RULES[seed.qtype]}\n" + (f"추가 지시: {seed.hint}\n" if seed.hint else "")
+    focus = ""
+    if FOCUS.get("instructions"):
+        focus = (f"오늘({FOCUS.get('label', '')} {FOCUS.get('stage', '')}) 공지 출제 포인트 — 이 질문이 이 중 하나 이상을 시험하게 만든다:\n"
+                 + "".join(f"- {x}\n" for x in FOCUS["instructions"]))
+    return (head + f"유형 규칙: {_RULES[seed.qtype]}\n" + STYLE + focus + (f"추가 지시: {seed.hint}\n" if seed.hint else "")
             + f"대상 모델: {models} (질문에 모델명을 그대로 넣는다. 원문에 이 모델에 해당하는 값이 없으면 skip)\n"
             f"원문 ({seed.doc} PDF {seed.page}쪽):\n<<<\n{text}\n>>>\n" + out_fmt)
 
@@ -415,9 +499,14 @@ def assign_split(items: list[dict], split: dict[str, int], rng: random.Random) -
 
 
 def generate(n: int, seed_value: str, mix: dict | None = None, workers: int = 6,
-             log=print, preset_name: str | None = None) -> tuple[list[dict], dict]:
+             log=print, preset_name: str | None = None, date: str | None = None) -> tuple[list[dict], dict]:
     mix = mix or load_mix()
-    conf = preset(mix, preset_name)
+    FOCUS.clear()
+    FOCUS.update(load_focus(date))  # 요일 공지 출제 포인트 (없으면 공통 규칙만)
+    conf = preset(mix, preset_name or FOCUS.get("preset"))
+    if FOCUS:
+        log(f"[공지] {FOCUS.get('label', '')} {FOCUS.get('stage', '')} 출제 포인트 {len(FOCUS.get('instructions') or [])}개 "
+            f"· 구성 {conf.get('label', '')} ({FOCUS.get('notice')})")
     n_by_type = plan_counts(n, conf["counts"])
     rng = random.Random(seed_value)
     chunks = load_chunks()
@@ -444,7 +533,8 @@ def generate(n: int, seed_value: str, mix: dict | None = None, workers: int = 6,
     items = [{"query_id": q.pop("query_id"), **q} for q in items]
     assign_split(items, conf.get("split") or {"dev": 1}, random.Random(f"{seed_value}#split"))
     meta = {"generator": VERSION, "seed": seed_value, "model": GENERATION["model"], "target": n_by_type,
-            "preset": preset_name or mix.get("default_preset"), "preset_label": conf.get("label"),
+            "preset": preset_name or FOCUS.get("preset") or mix.get("default_preset"), "preset_label": conf.get("label"),
+            "date": date, "focus": {k: FOCUS[k] for k in ("label", "stage", "notice") if k in FOCUS} or None,
             "split": dict(Counter(q.get("split") for q in items)),
             "made": {t: len(v) for t, v in got.items()}, "rejected": dict(rejects), "tokens": tokens,
             "seconds": round(time.time() - started, 1), "created_at": datetime.now(KST).isoformat(timespec="seconds")}
@@ -508,12 +598,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--preset", default=None, help="question_mix.json presets 이름 (기본: default_preset)")
     p.add_argument("--name", default=None, help="세트 이름 (파일 이름·S7 목록에 표시)")
+    p.add_argument("--date", default=None, help="이 날짜 공지(data/notices)의 출제 포인트·구성으로 (예: 2026-11-25)")
     p.add_argument("--dry-run", action="store_true", help="LLM 없이 후보·프롬프트만")
     a = p.parse_args(argv)
     seed = a.seed or datetime.now(KST).strftime("%m%d%H%M")
     if a.dry_run:
         mix = load_mix()
-        n_by_type = plan_counts(a.n, preset(mix, a.preset)["counts"])
+        FOCUS.update(load_focus(a.date))
+        n_by_type = plan_counts(a.n, preset(mix, a.preset or FOCUS.get("preset"))["counts"])
         seeds = build_seeds(load_chunks(), mix, n_by_type, random.Random(seed))
         print(f"[계획] {n_by_type}")
         print(f"[후보] {Counter(s.qtype for s in seeds)}")
@@ -522,7 +614,7 @@ def main(argv: list[str] | None = None) -> None:
             if s:
                 print(f"--- {t} 프롬프트 ---\n{build_prompt(s)[-900:]}")
         return
-    items, meta = generate(a.n, seed, workers=a.workers, preset_name=a.preset)
+    items, meta = generate(a.n, seed, workers=a.workers, preset_name=a.preset, date=a.date)
     if a.name:
         meta["name"] = a.name
     path = save(items, meta)

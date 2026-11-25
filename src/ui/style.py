@@ -177,6 +177,14 @@ S7_CSS = CSS + f"""
 [data-testid="stButtonGroup"] button[aria-checked="true"] {{ background:{DARK} !important; border-color:{DARK} !important; }}
 [data-testid="stButtonGroup"] button[aria-checked="true"] p {{ color:#fff !important; font-weight:700; }}
 [data-testid="stButtonGroup"] > div {{ column-gap:0 !important; }}
+.ts-tokens {{ font-size:14px; background:{SOFT}; border-radius:8px; padding:8px 12px; margin:4px 0 8px; }}
+.ts-tokens span {{ color:#888; font-size:12px; }}
+.ts-step {{ font-size:15px; font-weight:700; margin:14px 0 4px; }}
+.ts-step small {{ font-weight:400; color:#888; font-size:12px; margin-left:6px; }}
+.ts-plan {{ border:1px solid {LINE}; border-left:4px solid {DARK}; border-radius:8px; padding:10px 14px; font-size:14px;
+            line-height:1.7; margin:4px 0 8px; }}
+.ts-hidden {{ font-size:14px; background:#fff4e5; border-radius:8px; padding:8px 12px; margin:4px 0 8px; color:#5a3b00; }}
+.ts-hidden span {{ color:#8a6d3b; font-size:12px; }}
 /* 오늘 순서 */
 .ts-todos {{ border:1px solid {LINE}; border-radius:10px; overflow:hidden; margin:4px 0 6px; }}
 .ts-todo {{ display:flex; align-items:center; gap:10px; padding:10px 14px; font-size:14px; border-top:1px solid #f0f0ec; }}
