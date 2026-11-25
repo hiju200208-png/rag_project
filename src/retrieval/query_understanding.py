@@ -309,7 +309,7 @@ _STRUCTURE_DIRECTIONS = {
 }
 # Explicit region expressions found in the public manual corpus. No inference
 # from language, location or model code, and no country-group membership mapping.
-_STRUCTURE_REGION_NAME = r"(?:대한민국|한국|뉴질랜드|호주|인도|필리핀|기타\s*국가)"
+_STRUCTURE_REGION_NAME = r"(?:홍콩|대만|대한민국|한국|뉴질랜드|호주|인도|필리핀|기타\s*국가)"
 _STRUCTURE_REGION = re.compile(
     r"(?<![가-힣A-Za-z])" + _STRUCTURE_REGION_NAME
     + r"(?:\s*(?:및|와|과|,|·)\s*" + _STRUCTURE_REGION_NAME + r")*"

@@ -81,3 +81,23 @@ def test_full_analysis_keeps_legacy_contract_and_is_inactive():
     assert a.version == "qu_v1" and not a.fallback_required
     assert a.extra["structure"]["production_enabled"] is False
     assert "dimension_direction" in a.extra["structure"]["hints"][0]["intents"]
+
+
+@pytest.mark.parametrize("q, expected", [
+    ("홍콩, 대만 및 한국의 경우", "홍콩, 대만 및 한국의 경우"),
+    ("대만에서", "대만에서"),
+    ("홍콩용", "홍콩용"),
+    ("홍콩 및 대만의 경우", "홍콩 및 대만의 경우"),
+    ("대만 제외", "대만 제외"),
+    ("호주 및 뉴질랜드의 경우", "호주 및 뉴질랜드의 경우"),
+])
+def test_region_review_followup(q, expected):
+    h = hint(q)
+    assert h["region_conditions"] == [expected]
+    assert expected in h["conditions"]
+    assert "regional_condition" in h["intents"]
+
+
+def test_region_followup_does_not_infer_language_scope():
+    h = hint("대만어 메뉴 설정")
+    assert h is None or not h["region_conditions"]

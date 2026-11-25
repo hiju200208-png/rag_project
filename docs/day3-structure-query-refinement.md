@@ -20,3 +20,7 @@ fallback, model recognition or production activation.
 
 Tests use generalized synthetic cases; no official hidden examples, API
 calls, embedding or index mutation.
+
+## Review follow-up
+
+Add Hong Kong and Taiwan to explicit region names. Preserve combined regional expressions. No country-group inference or production activation.
