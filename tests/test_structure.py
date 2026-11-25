@@ -311,3 +311,89 @@ def test_real_b03_contract():
     analysis = analyze("DCP-T830DW 절전 모드 소비 전력은 얼마인가요?")
     rows = [chunk("target", ["DCP-T830DW", "DCP-T835DW"], "소비 전력: 절전 약 0.8W")]
     assert [s.chunk_id for s in table_signals(analysis, rows)] == ["target"]
+
+
+def shared_row(fn_b_models=("MODEL-B",), **row):
+    base = {'parent_chunk_id': "c-row", 'document_id': "d", 'content_type': "table_row",
+                'applicable_models': ("MODEL-A", "MODEL-B"), 'item_path': ("전력",), 'source_pages': (10,),
+                'scope_id': "s", 'verified': True}
+    fn = {'document_id': "d", 'content_type': "footnote", 'item_path': ("조건",), 'source_pages': (11,),
+              'scope_id': "s", 'verified': True}
+    return (StructureRecord("row", linked_record_ids=("fnA", "fnB"), **{**base, **row}),
+            StructureRecord("fnA", "c-fnA", applicable_models=("MODEL-A",), **fn),
+            StructureRecord("fnB", "c-fnB", applicable_models=fn_b_models, **fn))
+
+
+@pytest.mark.parametrize("models,expected", [
+    (["MODEL-A"], {"row", "fnA"}), (["MODEL-B"], {"row", "fnB"}),
+    (["MODEL-A", "MODEL-B"], {"row", "fnA", "fnB"}),
+])
+def test_shared_row_keeps_only_requested_model_footnotes(models, expected):
+    out = resolve_links(shared_row(), ["row"], models=models, item_terms=["전력"])
+    assert out.state == "candidate"
+    assert {r.record_id for r in out.records} == expected
+    assert {r.record_id: r.source_pages for r in out.records}["row"] == (10,)
+
+
+def test_shared_row_common_footnote_applies_to_both():
+    out = resolve_links(shared_row(fn_b_models=("MODEL-A", "MODEL-B")), ["row"],
+                        models=["MODEL-A"], item_terms=["전력"])
+    assert {r.record_id for r in out.records} == {"row", "fnA", "fnB"}
+
+
+@pytest.mark.parametrize("change", [
+    {"fn_b_models": ("MODEL-C",)},             # footnote outside the row's models
+    {"fn_b_models": ("MODEL-B", "MODEL-C")},
+])
+def test_shared_row_out_of_range_footnote_still_falls_back(change):
+    out = resolve_links(shared_row(**change), ["row"], models=["MODEL-A"], item_terms=["전력"])
+    assert out.state == "fallback" and out.reason == "invalid_or_nested_link"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("verified", False), ("scope_id", "x"), ("document_id", "x"), ("content_type", "figure"),
+    ("linked_record_ids", ("row",)), ("source_pages", (0,)),
+])
+def test_shared_row_irrelevant_but_invalid_footnote_falls_back(field, value):
+    rs = tuple(replace(r, **{field: value}) if r.record_id == "fnB" else r for r in shared_row())
+    out = resolve_links(rs, ["row"], models=["MODEL-A"], item_terms=["전력"])
+    assert out.state == "fallback" and not out.records
+
+
+def seeds(n):
+    return tuple(StructureRecord(f"r{i}", f"c{i}", "d", "table_row", ("MODEL-A",), ("전력",), (10,), "s",
+                                 verified=True) for i in range(n))
+
+
+def test_unlinked_seeds_are_bounded_by_max_records():
+    rs = seeds(100)
+    out = resolve_links(rs, [r.record_id for r in rs], models=["MODEL-A"], item_terms=["전력"], max_links=1)
+    assert out.state == "fallback" and out.reason == "record_budget" and not out.records
+
+
+@pytest.mark.parametrize("n,state", [(19, "candidate"), (20, "candidate"), (21, "fallback")])
+def test_record_budget_boundary(n, state):
+    rs = seeds(n)
+    out = resolve_links(rs, [r.record_id for r in rs], models=["MODEL-A"], item_terms=["전력"])
+    assert out.state == state
+    assert len(out.records) == (n if state == "candidate" else 0)
+
+
+def test_record_budget_counts_links_and_ignores_duplicate_seeds():
+    rs = shared_row()
+    ok = resolve_links(rs, ["row", "row"], models=["MODEL-A", "MODEL-B"], item_terms=["전력"], max_records=3)
+    assert ok.state == "candidate" and len(ok.records) == 3
+    over = resolve_links(rs, ["row"], models=["MODEL-A", "MODEL-B"], item_terms=["전력"], max_records=2)
+    assert over.state == "fallback" and over.reason == "record_budget"
+    assert resolve_links(rs + (rs[1],), ["row"], models=["MODEL-A"], item_terms=["전력"]).reason == "duplicate_record_id"
+
+
+@pytest.mark.parametrize("budget", [0, -1, 1.5, "20", None, True])
+def test_bad_record_budget_type_falls_back(budget):
+    out = resolve_links(seeds(1), ["r0"], models=["MODEL-A"], item_terms=["전력"], max_records=budget)
+    assert out.state == "fallback" and out.reason == "unclear_request_or_budget"
+
+
+def test_link_budget_meaning_unchanged():
+    out = resolve_links(shared_row(), ["row"], models=["MODEL-A"], item_terms=["전력"], max_links=1)
+    assert out.state == "fallback" and out.reason == "link_budget"

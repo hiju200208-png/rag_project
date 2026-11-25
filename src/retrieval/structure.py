@@ -104,15 +104,22 @@ def _valid(r: StructureRecord) -> bool:
 
 def resolve_links(records: Iterable[StructureRecord], seed_ids: Iterable[str], *,
                   models: Iterable[str], item_terms: Iterable[str],
-                  max_links: int = 8) -> LinkResult:
+                  max_links: int = 8, max_records: int = 20) -> LinkResult:
     """Resolve explicit, verified, one-hop links within document/scope/model.
 
     On invalid or ambiguous relations return no additions; the caller retains
     its original baseline. No recursive traversal or guessing from proximity.
+
+    max_links bounds outgoing edges examined; max_records bounds the unique
+    records returned (seeds + links). Exceeding either falls back, never truncates.
+    A linked record must be valid and stay within its root's document, scope and
+    applicable models; a valid link whose models do not overlap the request
+    (e.g. model B's footnote on a shared A/B row when only A is asked) is skipped.
     """
     wanted = set(models)
     terms = tuple(_norm(t) for t in item_terms if _norm(t))
-    if not wanted or not terms or type(max_links) is not int or max_links < 1:
+    if (not wanted or not terms or type(max_links) is not int or max_links < 1
+            or type(max_records) is not int or max_records < 1):
         return LinkResult("fallback", reason="unclear_request_or_budget")
     by_id = {}
     for r in records:
@@ -138,6 +145,8 @@ def resolve_links(records: Iterable[StructureRecord], seed_ids: Iterable[str], *
         if not _valid(root):
             return LinkResult("fallback", reason="unverified_seed")
         chosen[root.record_id] = root
+        if len(chosen) > max_records:
+            return LinkResult("fallback", reason="record_budget")
         covered.update(applies)
         for lid in dict.fromkeys(root.linked_record_ids):
             edges += 1
@@ -149,10 +158,14 @@ def resolve_links(records: Iterable[StructureRecord], seed_ids: Iterable[str], *
                     or target.content_type != expected
                     or target.document_id != root.document_id
                     or target.scope_id != root.scope_id
-                    or not applies.issubset(target.applicable_models)
+                    or not set(target.applicable_models).issubset(root.applicable_models)
                     or target.linked_record_ids):
                 return LinkResult("fallback", reason="invalid_or_nested_link")
+            if not applies.intersection(target.applicable_models):
+                continue  # valid, but belongs to another model of a shared row
             chosen[target.record_id] = target
+            if len(chosen) > max_records:
+                return LinkResult("fallback", reason="record_budget")
     if not chosen:
         return LinkResult("unknown", reason="no_matching_record")
     if covered != wanted:
