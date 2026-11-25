@@ -6,10 +6,10 @@
 원문 근거 (추정하지 않는 것):
 - 표 칸 안 각주 표시는 PyMuPDF 글자 조각의 **위첨자 플래그**(flags & 1)인 숫자만 쓴다. 값 뒤 숫자를 짐작하지 않는다.
 - 각주 목록은 표 아래 왼쪽 여백(x < 60)의 작은 번호(6~7pt) + 같은 줄 본문(8pt)이다.
-- 표 행은 그 행 **뒤에 처음 나오는 각주 목록**에 연결한다.
-  · 같은 쪽: 행과 목록 사이에 본문 크기(≥ 9.9pt) 줄이 있으면 다른 표 · 본문이 끼어든 것이므로 미검증.
-  · 다음 쪽: 표가 이어진다고 확인될 때만 검증 — 행 아래(그 쪽)에 쪽 번호 말고 본문 크기 줄이 없고,
-    다음 쪽에서 목록 위에 아무 줄도 없을 때 (예: 레이저 p630 → p631). 확인 못 하면 미검증.
+- 표 행은 그 행 **뒤에 처음 나오는 각주 목록**에 연결하고, 같은 표 소속은 **원문 표 영역**(PyMuPDF find_tables, PDF 괘선)으로 확인한다.
+  · 같은 쪽: 행이 표 T 안에 있고, 목록이 T 아래에 있으며, T와 목록 사이에서 다른 표가 시작하지 않고 본문 크기(≥ 9.9pt) 줄도 없을 때만 검증.
+  · 다음 쪽: 행의 표가 쪽 아래 끝까지 이어지고, 다음 쪽 목록 위에 표 · 본문이 없을 때만 검증 (예: 레이저 p630 → p631).
+  · 행이 감지된 표 안에 없거나 위 조건을 확인 못 하면 미검증.
 - verified=True 조건: 위 관계 확인 · 각주 번호가 목록에 한 번만 있음 · 표 칸 글자가 청크 표 행 한 줄에 쪽 순서대로 유일하게 대응 ·
   각주 본문 전체가 그 쪽 각주 청크 **하나**에만 있음. 하나라도 어긋나면 verified=False와 사유(problems)를 남긴다
   (#60 resolve_links는 미검증 레코드를 쓰지 않고 기존 검색으로 돌아간다).
@@ -54,6 +54,7 @@ class PageData:
     marked: list[dict] = field(default_factory=list)   # {"y","x","cell","markers"}
     blocks: list[list[dict]] = field(default_factory=list)  # [[{"y","n","text"}]]
     lines: list[dict] = field(default_factory=list)    # {"y","size","sup"}
+    tables: list[tuple[float, float]] = field(default_factory=list)  # 원문 표 영역 (위 y, 아래 y), PDF 괘선 기준
 
 
 # ------------------------------------------------------------------ PDF 읽기 (I/O)
@@ -99,6 +100,8 @@ def extract_page(page) -> PageData:
             prev[-1]["text"] = (prev[-1]["text"] + " " + text).strip()
     data.marked.sort(key=lambda m: (m["y"], m["x"]))
     data.blocks = _blocks(notes)
+    if data.marked or data.blocks:  # 표 영역 찾기는 느려서 필요한 쪽만 (쪽당 1~4초)
+        data.tables = sorted((t.bbox[1], t.bbox[3]) for t in page.find_tables().tables)
     return data
 
 
@@ -125,17 +128,44 @@ def _item_path(section: str, line: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys([sec, *parts]))
 
 
+TABLE_TOL = 3.0          # 표 영역 경계 허용 오차 (pt)
+
+
+def _table_of(page: PageData, y: float) -> tuple[float, float] | None:
+    return next((t for t in page.tables if t[0] - TABLE_TOL <= y <= t[1] + TABLE_TOL), None)
+
+
 def _target_block(pages: dict[int, PageData], pno: int, m: dict) -> tuple[tuple[int, int] | None, str]:
-    """행 → (쪽, 목록 번호), 문제. 같은 쪽 뒤 목록 → 없으면 이어지는 다음 쪽 첫 목록."""
+    """행 → (쪽, 목록 번호), 문제. 같은 쪽 뒤 목록 → 없으면 이어지는 다음 쪽 첫 목록.
+
+    같은 표 소속은 원문 표 영역(PDF 괘선)으로 적극 확인한다 (#65 재리뷰: 글자 크기 · 본문 부재만으로는 부족).
+    · 같은 쪽: 행이 표 T 안에 있고, 목록이 T 아래에 있으며, T와 목록 사이에서 다른 표가 시작하지 않아야 한다.
+    · 다음 쪽: 행의 표가 쪽 아래 끝까지 이어지고, 다음 쪽 목록 위에 표 · 본문이 없어야 한다.
+    확인 못 하면 연결 후보는 남기되 문제(problem)를 달아 미검증으로 둔다.
+    """
     page = pages[pno]
+    table = _table_of(page, m["y"])
     for k, b in enumerate(page.blocks):
         if b[0]["y"] > m["y"]:
+            by = b[0]["y"]
             between = [ln for ln in page.lines
-                       if m["y"] + 1 < ln["y"] < b[0]["y"] - 1 and ln["size"] >= BODY_SIZE_MIN and not ln["sup"]]
-            return (pno, k), ("text_between_row_and_footnotes" if between else "")
+                       if m["y"] + 1 < ln["y"] < by - 1 and ln["size"] >= BODY_SIZE_MIN and not ln["sup"]]
+            if between:
+                return (pno, k), "text_between_row_and_footnotes"
+            if table is None:
+                return (pno, k), "row_table_not_detected"
+            other = [t for t in page.tables if t != table and table[1] - TABLE_TOL < t[0] < by]
+            if by < table[1] - TABLE_TOL or other:
+                return (pno, k), "footnote_list_not_right_after_row_table"
+            return (pno, k), ""
     nxt = pages.get(pno + 1)
     if not nxt or not nxt.blocks:
         return None, "no_footnote_block"
+    if table is None:
+        return (pno + 1, 0), "row_table_not_detected"
+    first_y = nxt.blocks[0][0]["y"]
+    if table[1] < PAGE_FOOTER_Y - 30 or any(t[0] < first_y for t in nxt.tables):
+        return (pno + 1, 0), "next_page_not_continuation"
     below = [ln for ln in page.lines if ln["y"] > m["y"] + 1 and ln["y"] < PAGE_FOOTER_Y and ln["size"] >= BODY_SIZE_MIN]
     above = [ln for ln in nxt.lines if PAGE_HEADER_Y < ln["y"] < nxt.blocks[0][0]["y"] - 1]
     return (pno + 1, 0), ("next_page_not_continuation" if below or above else "")
