@@ -326,3 +326,15 @@ def test_laser_630_region_tables_are_separate_chunks(chunks):
         if c["chunk_type"] == "table_row":
             heads = {line.split(" › ")[0] for line in c["text"].splitlines()}
             assert len(heads & {"호주 및 뉴질랜드의 경우", "기타 국가의 경우"}) == 1, c["chunk_id"]
+
+
+# ---- 표 바로 위 제목 줄 (11/25: Day-2 ADF 평량 문항 — 제목이 앞 글에만 있어 표 행이 검색에서 밀림)
+@pytest.mark.parametrize("doc,page,needle", [
+    (LASER, 52, "무게:: 60 에서 105 g/m²"),   # ADF
+    (LASER, 54, "무게:: 최대 2 kg"),          # 스캐너 유리
+    (INK, 66, "무게:: 최대 2kg"),
+])
+def test_table_rows_keep_title_above_table(chunks, doc, page, needle):
+    rows = [line for c in on_page(chunks, doc, page) if c["chunk_type"] == "table_row"
+            for line in c["text"].splitlines() if needle in line]
+    assert rows and all(line.startswith("지원되는 문서 크기 › ") for line in rows)
