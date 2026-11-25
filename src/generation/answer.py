@@ -16,6 +16,7 @@ from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RE
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
+from src.retrieval import telemetry
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
@@ -870,11 +871,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     try:
         chunks = _select_context(get_chunks(ids[:max(CONTEXT_POOL, context_limit)]), context_limit)
+        context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,
-            context=_context(chunks),
+            context=context_text,
         )
+        telemetry.record_context(ids, chunks, context_text, method=config, limit=context_limit)
         try:
             with usage_audit.phase("initial"):
                 reply = _call_llm(prompt)

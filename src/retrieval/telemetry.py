@@ -1,6 +1,7 @@
 """Request-scoped retrieval observations. No question, chunk text or secret is stored."""
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -46,13 +47,44 @@ class SearchTrace:
 @dataclass
 class RequestTrace:
     searches: list[SearchTrace] = field(default_factory=list)
+    context: dict | None = None
 
     def snapshot(self) -> dict:
-        return {"version": 1, "searches": [s.snapshot() for s in self.searches]}
+        result = {"version": 1, "searches": [s.snapshot() for s in self.searches]}
+        if self.context is not None:
+            result["context"] = self.context
+        return result
 
 
 _REQUEST: ContextVar[RequestTrace | None] = ContextVar("retrieval_request", default=None)
 _ACTIVE: ContextVar[SearchTrace | None] = ContextVar("retrieval_search", default=None)
+
+
+def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int) -> None:
+    """Record the initial context actually passed to the prompt formatter."""
+    trace = _REQUEST.get()
+    if trace is not None:
+        from src.common.config import EMBEDDING, GENERATION, RETRIEVAL, VECTOR_STORE
+
+        base = RETRIEVAL.get(method, {}).get("base", method)
+        config = RETRIEVAL.get(base, {})
+        settings = {key: config[key] for key in (
+            "query_decomposition", "adaptive_retrieval", "family_comparison_scope",
+            "procedure_first_step", "procedure_next_step",
+        ) if key in config}
+        trace.context = {
+            "policy": "baseline",
+            "method": method,
+            "chunk_limit": limit,
+            "top5": list(ranked_ids[:5]),
+            "top20": list(ranked_ids[:20]),
+            "chunk_ids": [chunk.chunk_id for chunk in chunks],
+            "content_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
+            "fallback_reason": None,
+            "settings": {"retrieval_base": base, "retrieval_options": settings,
+                         "index_backend": VECTOR_STORE["backend"], "model": GENERATION["model"],
+                         "embedding_model": EMBEDDING["model"], "prompt_version": GENERATION["prompt_version"]},
+        }
 
 
 @contextmanager

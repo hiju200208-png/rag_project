@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from src.common.config import EVIDENCE_SCORED
-from src.evaluation import metrics
+from src.evaluation import metrics, reviewed_claims
 from src.evaluation.run import file_sha256, load_questions, read_log
 from src.ops.request_log import question_fingerprint
 from src.ops.usage_audit_check import passed, verify
@@ -111,6 +111,10 @@ def labels_for(questions: list[dict], known_ids: set[str]) -> tuple[dict, dict]:
             facts = q.get("key_facts", [])
             model_claims = q.get("model_claims", [])
             claims = q.get("readiness_claims", [])
+            reviewed = q.get("reviewed_claims")
+            if reviewed is not None and (q.get("source_review") != "pdf_reviewed"
+                                         or not reviewed_claims.valid(reviewed)):
+                errors.append("reviewed_claims")
             if not isinstance(facts, list) or any(
                 not (isinstance(f, str) and f.strip() or isinstance(f, list) and f
                      and all(isinstance(v, str) and v.strip() for v in f)) for f in facts
@@ -130,7 +134,7 @@ def labels_for(questions: list[dict], known_ids: set[str]) -> tuple[dict, dict]:
                 for c in claims
             ):
                 errors.append("readiness_claims")
-            if not claims and not model_claims:
+            if not claims and not model_claims and not reviewed:
                 errors.append("structured_answer_unmeasured")
             if q.get("evidence_match", "any") not in ("all", "any"):
                 errors.append("evidence_match")
@@ -205,6 +209,40 @@ def join_usage(rows: list[dict], journal: list[dict], api_rows: list[dict]) -> l
     return joined
 
 
+def join_context(rows: list[dict], api_rows: list[dict], commit: str | None) -> list[dict]:
+    """Attach observed initial Context only when server and Runner records agree."""
+    by_request = defaultdict(list)
+    for entry in api_rows:
+        by_request[entry.get("request_id")].append(entry)
+    joined = []
+    for row in rows:
+        matches = by_request[f"{row.get('run_id')}:{row.get('query_id')}"]
+        if len(matches) == 1 and row.get("attempts") == 1 and isinstance(row.get("question"), str):
+            entry = matches[0]
+            actual_commit = entry.get("commit")
+            trace = entry.get("retrieval_trace")
+            trace = trace.get("context") if isinstance(trace, dict) else None
+            trace = trace if isinstance(trace, dict) else {}
+            ranked = rank_ids(row.get("retrieved_chunk_ids"))
+            selected = rank_ids(trace.get("chunk_ids"))
+            digest = trace.get("content_sha256")
+            if (isinstance(commit, str) and len(commit) >= 7
+                    and isinstance(actual_commit, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", actual_commit)
+                    and (commit.startswith(actual_commit) or actual_commit.startswith(commit))
+                    and entry.get("question_sha") == question_fingerprint(row["question"])
+                    and entry.get("http_status") == row.get("http_status") == 200
+                    and ranked is not None and ranked == entry.get("retrieved_chunk_ids") == trace.get("top20")
+                    and ranked[:5] == trace.get("top5") and selected is not None
+                    and len(set(selected)) == len(selected) and set(selected) <= set(ranked)
+                    and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+                row = {**row, "context_chunk_ids": selected, "context_sha256": digest,
+                       "context_fallback_reason": trace.get("fallback_reason"),
+                       "context_settings": trace.get("settings"),
+                       "evidence_chunk_ids": entry.get("evidence_chunk_ids")}
+        joined.append(row)
+    return joined
+
+
 def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list[str]) -> dict:
     fatal = set(errors) - {"structured_answer_unmeasured", "required_groups_unmeasured",
                            "gold chunk absent from corpus"}
@@ -215,6 +253,9 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
     answered = completed and abstained is False
     claims = q.get("readiness_claims") if not fatal else None
     facts = claim_hits(row.get("answer") if answered else "", claims or [])
+    reviewed = q.get("reviewed_claims") if not fatal else None
+    if reviewed:
+        facts = reviewed_claims.score(row.get("answer") or "" if answered else "", reviewed)
     if facts is None and score and q.get("model_claims"):
         facts = [bool(metrics.model_claims_score(row.get("answer") if answered else "", [c]))
                  for c in q["model_claims"]]
@@ -271,6 +312,9 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
         "rank5": ranked[:5] if ranked is not None else None,
         "rank20": ranked[:20] if ranked is not None else None,
         "context": context,
+        "context_sha256": row.get("context_sha256"),
+        "context_fallback_reason": row.get("context_fallback_reason"),
+        "context_settings": row.get("context_settings"),
         "usage": usage, "reported_tokens": total, "audit_match": audit_match,
         "actual_tokens": actual_tokens, "sdk_calls": sdk_calls, "validator": validation_result,
         "latency_ms": row.get("latency_ms") if number(row.get("latency_ms")) else None,
@@ -304,7 +348,7 @@ def compare_item(before: dict, after: dict) -> list[str]:
 
 def repeat_item(a: dict, b: dict) -> dict:
     fields = ("abstained", "facts", "models", "claim_signature", "groups", "cited_chunks",
-              "retrieved_groups", "rank5", "rank20", "context", "context_groups")
+              "retrieved_groups", "rank5", "rank20", "context", "context_sha256", "context_groups")
     values = ("legacy_answer", "answer", "evidence")
     return {
         "minimum": {k: min(a[k], b[k]) if None not in (a[k], b[k]) else None for k in values},
@@ -420,8 +464,8 @@ def main() -> int:
     args = parser.parse_args()
     if len(args.logs) not in (2, 4):
         parser.error("supply two or four logs")
-    if bool(args.usage_journal) != bool(args.api_log):
-        parser.error("supply both --usage-journal and --api-log")
+    if args.usage_journal and not args.api_log:
+        parser.error("--usage-journal requires --api-log")
     questions = load_questions(args.questions)
     chunks = load_chunks(args.corpus) if args.corpus else []
     known_ids = {c.chunk_id for c in chunks}
@@ -433,6 +477,8 @@ def main() -> int:
         manifest = path.with_suffix(".summary.json")
         meta = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
         rows = read_log(path)
+        if api_rows is not None:
+            rows = join_context(rows, api_rows, meta.get("server_commit"))
         runs.append((meta, join_usage(rows, journal, api_rows) if journal is not None else rows))
     result = evaluate(questions, file_sha256(args.questions), runs, known_ids, corpus_fingerprint=fingerprint)
     if args.output:
