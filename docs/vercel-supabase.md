@@ -65,7 +65,7 @@ uv run python -m src.ops.upload_index --verify --parity data/questions.json --pa
 ## 4. Vercel 프로젝트 (한 번)
 
 1. **Add New → Project → GitHub 저장소 import.** Root Directory는 저장소 루트. 프레임워크는 FastAPI로 잡힌다.
-2. **Settings → Environment Variables** (Production·Preview 둘 다, 4개)
+2. **Settings → Environment Variables** (Production·Preview 둘 다, 필수 4개 + 선택 1개)
 
 | 이름 | 값 |
 |---|---|
@@ -73,6 +73,7 @@ uv run python -m src.ops.upload_index --verify --parity data/questions.json --pa
 | `SUPABASE_DB_URL` | 2-3의 Transaction pooler 문자열 |
 | `RAG_INDEX_BACKEND` | `supabase` |
 | `RAG_DB_SCHEMA` | `.env`와 같은 스키마 이름 (예: `p3_yg920_rag`) |
+| `CORS_ALLOW_ORIGINS` | (선택) 브라우저에서 우리 API를 부르는 외부 페이지 주소. 예: 운영진 검증 페이지 `https://xxx.vercel.app`. 쉼표로 여러 개, 비우면 CORS 꺼짐 (Runner 영향 없음) |
 
 3. **Settings → Environments → Production → Branch Tracking: `release`** 로 바꾼다.
    Vercel은 기본으로 main에 push할 때마다 production을 바꾼다. 그러면 "제출 커밋 == 서버에서 실행 중인 코드" 규칙(`deploy.sh`와 같은 원칙)이 깨진다. production은 `release` 브랜치만 따라가게 하고, 제출할 커밋을 정했을 때만 옮긴다.

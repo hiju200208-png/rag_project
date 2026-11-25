@@ -235,12 +235,25 @@ def test_schema_name_from_env_and_validated(monkeypatch):
 
 
 def test_connect_error_shows_reason_without_password(monkeypatch):
-    monkeypatch.setenv(db.ENV, "postgresql://p3_user.ref:S3cret%40pw@127.0.0.1:1/postgres")
+    import psycopg
+
+    password = "fake@password"
+    encoded_password = "fake%40password"
+    monkeypatch.setenv(db.ENV, f"postgresql://p3_user.ref:{encoded_password}@127.0.0.1:1/postgres")
+
+    def fail_connect(*args, **kwargs):
+        raise psycopg.OperationalError(
+            f"connection to 127.0.0.1:1 failed: {password} ({encoded_password})"
+        )
+
+    monkeypatch.setattr(psycopg, "connect", fail_connect)
     db.reset()
-    with pytest.raises(RetrievalError) as e:
+    with pytest.raises(RetrievalError) as error:
         db.connection()
-    msg = str(e.value)
-    assert "Supabase 접속 실패" in msg and "S3cret" not in msg and "127.0.0.1" in msg
+
+    assert str(error.value) == (
+        "Supabase 접속 실패: OperationalError: connection to 127.0.0.1:1 failed: *** (***)"
+    )
 
 
 def test_unknown_backend_is_rejected(monkeypatch):
@@ -301,3 +314,40 @@ def test_real_postgres_migration_upload_and_verify(monkeypatch, chunks):
     finally:
         runtime.reset()
         db.reset()
+
+
+# ------------------------------------------------------------------ CORS (외부 검증 페이지)
+def _app_with_env(monkeypatch, value):
+    import importlib
+
+    import src.api as api_module
+
+    if value is None:
+        monkeypatch.delenv("CORS_ALLOW_ORIGINS", raising=False)
+    else:
+        monkeypatch.setenv("CORS_ALLOW_ORIGINS", value)
+    return importlib.reload(api_module).app
+
+
+def test_cors_off_by_default(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("GIT_COMMIT_SHA", "abc1234")
+    app = _app_with_env(monkeypatch, None)
+    r = TestClient(app).get("/health", headers={"Origin": "https://checker.example.com"})
+    assert r.status_code == 200 and "access-control-allow-origin" not in r.headers
+
+
+def test_cors_allows_only_listed_origin(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("GIT_COMMIT_SHA", "abc1234")
+    app = _app_with_env(monkeypatch, "https://checker.example.com/, https://other.example.com")
+    c = TestClient(app)
+    ok = c.options("/agent/invoke", headers={"Origin": "https://checker.example.com",
+                                             "Access-Control-Request-Method": "POST",
+                                             "Access-Control-Request-Headers": "content-type"})
+    assert ok.status_code == 200 and ok.headers["access-control-allow-origin"] == "https://checker.example.com"
+    bad = c.get("/health", headers={"Origin": "https://evil.example.com"})
+    assert "access-control-allow-origin" not in bad.headers
+    _app_with_env(monkeypatch, None)  # 다른 테스트가 쓰는 모듈 상태 복구
