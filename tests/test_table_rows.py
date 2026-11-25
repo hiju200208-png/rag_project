@@ -109,3 +109,45 @@ def test_model_header_table_keeps_model_per_row():
     assert set(a["scope"].split("/")) == {"MFC-L2800DW", "MFC-L2805DW"}
     assert "MFC-L2885DW" in b["text"] and "MFC-L2920DW" in b["text"]
     assert set(b["scope"].split("/")) == {"MFC-L2820DW", "MFC-L2885DW", "MFC-L2880DW", "MFC-L2880DWXL", "MFC-L2920DW"}
+
+
+def p51(x, y, text):
+    return {"x0": x, "y0": y, "text": text, "kind": "small", "pdf_page": 51, "printed_page": "44"}
+
+
+def p55(x, y, text):
+    return {"x0": x, "y0": y, "text": text, "kind": "small", "pdf_page": 55, "printed_page": "48"}
+
+
+# 잉크젯 51쪽 인쇄 불가능 영역: 방향마다 열 하나 (위 그림 이름표 줄은 머리글 위라 버린다)
+MARGIN_TABLE = [
+    p51(52, 259, "봉투용지"),
+    p51(156, 400, "상단 (1)"), p51(256, 400, "왼쪽 (2)"), p51(356, 400, "하단 (3)"), p51(456, 400, "오른쪽 (4)"),
+    p51(56, 417, "낱장"), p51(156, 417, "3mm"), p51(256, 417, "3mm"), p51(356, 417, "3mm"), p51(456, 417, "3mm"),
+    p51(56, 435, "봉투용지"), p51(156, 435, "12mm"), p51(256, 435, "3mm"), p51(356, 435, "12mm"), p51(456, 435, "3mm"),
+]
+
+# 레이저 55쪽: 한 열에 두 방향, 값 칸이 여러 줄
+SCAN_AREA_TABLE = [
+    p55(56, 322, "용도"), p55(181, 322, "문서 크기"), p55(306, 322, "상단 (1)"), p55(431, 322, "왼쪽 (2)"),
+    p55(306, 337, "하단 (3)"), p55(431, 337, "오른쪽 (4)"),
+    p55(56, 354, "팩스(송신)"), p55(181, 354, "Letter, Legal"), p55(306, 354, "2.9 mm"), p55(431, 354, "3.9 mm"),
+    p55(181, 372, "A4"), p55(306, 372, "2.9 mm"), p55(431, 372, "(ADF)"), p55(431, 387, "1.0 mm"),
+    p55(431, 402, "(스캐너 유리)"), p55(431, 416, "3.0 mm"),
+    p55(56, 434, "복사 1"), p55(181, 434, "A4"), p55(306, 434, "4.0 mm"), p55(431, 434, "3.0 mm"),
+]
+
+
+def test_direction_table_pairs_each_value_with_its_direction():
+    texts = [p["text"] for p in rows(MARGIN_TABLE)]
+    assert texts == ["낱장 › 상단 3mm · 왼쪽 3mm · 하단 3mm · 오른쪽 3mm",
+                     "봉투용지 › 상단 12mm · 왼쪽 3mm · 하단 12mm · 오른쪽 3mm"]
+
+
+def test_direction_table_shared_column_and_multiline_value():
+    texts = [p["text"] for p in rows(SCAN_AREA_TABLE)]
+    assert texts == [
+        "팩스(송신) › Letter, Legal › 상단·하단 2.9 mm · 왼쪽·오른쪽 3.9 mm",
+        "팩스(송신) › A4 › 상단·하단 2.9 mm · 왼쪽·오른쪽 (ADF) 1.0 mm (스캐너 유리) 3.0 mm",
+        "복사 1 › A4 › 상단·하단 4.0 mm · 왼쪽·오른쪽 3.0 mm",
+    ]
