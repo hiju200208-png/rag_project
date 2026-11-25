@@ -11,8 +11,10 @@
 - bbox_pt는 좌표를 정밀 추출하지 않았으므로 null.
 
 검증 상태
-- verified = #65의 원문 대조 결과 (위첨자 플래그 · 같은 표 영역 · 청크 줄 유일 대응 · 각주 본문 청크 하나).
+- verified = 항상 False: 계약상 verified는 독립 검토(review_status="reviewed")를 뜻한다 (#74 로더도 같은 해석).
 - review_status = "auto_checked": 자동 원문 대조만 했고 팀원 독립 검토 전. production_enabled는 항상 False.
+- #65의 자동 원문 대조 결과(위첨자 플래그 · 같은 표 영역 · 청크 줄 유일 대응 · 각주 본문 청크 하나)는
+  audit.producer_verified에 남긴다.
 - #65 검증 실패 사유는 audit.problems에 그대로 남긴다 (B08은 verified=False 레코드 · edge를 쓰지 않는다).
 
 validate()는 계약 §"확인한 구조 검사"를 그대로 검사한다: 레코드 ID 유일, anchor 실재 · 문서 일치,
@@ -55,8 +57,8 @@ def _cell(r: dict) -> dict:
         "source_spans": [_span(page, "value", f"표 칸 '{a['pdf_cell']}' (위첨자 {', '.join(map(str, a['markers']))})")],
         "source_pages": [page], "evidence_origin": "existing_text",
         "required_relations": [f"has_footnote:{n}" for n in a["markers"]],
-        "review_status": REVIEW_STATUS, "verified": bool(r["verified"]),
-        "audit": {"problems": list(a.get("problems", [])), "y": a.get("y")},
+        "review_status": REVIEW_STATUS, "verified": False,
+        "audit": {"producer_verified": bool(r["verified"]), "problems": list(a.get("problems", [])), "y": a.get("y")},
     }
 
 
@@ -70,8 +72,8 @@ def _footnote(r: dict) -> dict:
         "anchor_chunk_ids": [r["parent_chunk_id"]],
         "source_spans": [_span(page, "condition", f"각주 {a['footnote_no']}")],
         "source_pages": [page], "footnote_label": str(a["footnote_no"]), "evidence_origin": "existing_text",
-        "review_status": REVIEW_STATUS, "verified": bool(r["verified"]),
-        "audit": {"problems": [], "y": a.get("y")},
+        "review_status": REVIEW_STATUS, "verified": False,
+        "audit": {"producer_verified": bool(r["verified"]), "problems": [], "y": a.get("y")},
     }
 
 
@@ -98,7 +100,8 @@ def convert(source: dict, *, chunks_sha256: str | None = None, base_commit: str 
                 "applicable_models": models,
                 "source_spans": [cell["source_spans"][0] | {"role": "reference"},
                                  _span(fn["source_pages"][0], "condition", f"각주 {fn['audit']['footnote_no']}")],
-                "review_status": REVIEW_STATUS, "verified": bool(r["verified"] and fn["verified"]),
+                "review_status": REVIEW_STATUS, "verified": False,
+                "producer_verified": bool(r["verified"] and fn["verified"]),
             })
     return {
         "schema_version": SCHEMA_VERSION, "purpose": "footnote_relations_from_pr65",
@@ -198,9 +201,9 @@ def main() -> int:
     problems = validate(bundle, chunks, fingerprint=fp)
     if bundle.get("chunks_sha256") and bundle["chunks_sha256"] != _sha256(CHUNKS_PATH):
         problems.append("chunks_sha256 != current chunks file")
-    n_v = sum(r["verified"] for r in bundle["records"])
-    e_v = sum(e["verified"] for e in bundle["edges"])
-    print(f"레코드 {len(bundle['records'])} (검증 {n_v}) · has_footnote edge {len(bundle['edges'])} (검증 {e_v}) · "
+    n_v = sum(r["audit"].get("producer_verified", r["verified"]) for r in bundle["records"])
+    e_v = sum(e.get("producer_verified", e["verified"]) for e in bundle["edges"])
+    print(f"레코드 {len(bundle['records'])} (자동 대조 통과 {n_v}) · has_footnote edge {len(bundle['edges'])} (자동 대조 통과 {e_v}) · "
           f"fingerprint {bundle['corpus_fingerprint'][:12]}")
     if problems:
         print(f"[FAIL] 구조 검사 {len(problems)}건", *problems[:20], sep="\n  ")

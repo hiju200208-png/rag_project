@@ -50,7 +50,10 @@ def test_convert_maps_rows_footnotes_and_edges():
     assert note["evidence_text"].startswith("광택지의 경우")
     assert {(e["from_record_id"], e["to_record_id"], e["relation_type"]) for e in b["edges"]} == {
         (ROW, FN3, "has_footnote"), (ROW, FN1, "has_footnote")}
-    assert all(e["verified"] and e["applicable_models"] == MODELS for e in b["edges"])
+    assert all(e["producer_verified"] and e["applicable_models"] == MODELS for e in b["edges"])
+    # 계약 · #74 로더: verified=True는 독립 검토(reviewed)일 때만. 자동 대조 결과는 producer_verified로만 남긴다
+    assert not any(r["verified"] for r in b["records"]) and not any(e["verified"] for e in b["edges"])
+    assert all(r["review_status"] == "auto_checked" and r["audit"]["producer_verified"] for r in b["records"])
     assert validate(b, CHUNKS, fingerprint="f" * 64) == []
 
 
@@ -63,8 +66,9 @@ def test_no_value_unit_condition_invented():
 def test_unverified_row_makes_edges_unverified_and_keeps_reason():
     b = convert(source(row_verified=False))
     cell = next(r for r in b["records"] if r["record_id"] == ROW)
-    assert cell["verified"] is False and cell["audit"]["problems"] == ["cell_count_differs_between_pdf_and_chunk"]
-    assert b["edges"] and not any(e["verified"] for e in b["edges"])
+    assert cell["audit"]["producer_verified"] is False
+    assert cell["audit"]["problems"] == ["cell_count_differs_between_pdf_and_chunk"]
+    assert b["edges"] and not any(e["producer_verified"] for e in b["edges"])
     assert validate(b, CHUNKS) == []
 
 
@@ -94,7 +98,7 @@ def rec(b, rid):
     (lambda b: rec(b, ROW)["source_spans"][0].update(pdf_page=467), "page out of range"),
     (lambda b: rec(b, FN3).update(scope_id=f"{DOC}#p61#fn2"), "document/scope mismatch"),
     (lambda b: b["edges"][0].update(applicable_models=["DCP-T530DW"]), "outside intersection"),
-    (lambda b: rec(b, FN1).update(verified=False), "verified edge with unverified end"),
+    (lambda b: b["edges"][0].update(verified=True), "verified edge with unverified end"),
     (lambda b: b["edges"].append({**b["edges"][0], "to_record_id": "nope"}), "missing end record"),
     (lambda b: b.update(corpus_fingerprint="0" * 64), "corpus_fingerprint"),
     (lambda b: b.update(production_enabled=True), "production_enabled"),
