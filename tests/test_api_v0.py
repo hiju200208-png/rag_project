@@ -33,6 +33,25 @@ def test_runner_response_has_required_usage():
     assert response.usage.total_tokens == 27
 
 
+def test_runner_evidence_uses_five_distinct_pdf_pages():
+    result = answered()
+    pages = [100, 100, 101, 102, 103, 104]
+    result.citations = [
+        Citation(
+            id=f"c{i}",
+            chunk_id=f"MAN-LASER-CVL2508#p{page}#{i:02d}",
+            document_id="MAN-LASER-CVL2508",
+            pdf_page=page,
+        )
+        for i, page in enumerate(pages, 1)
+    ]
+
+    response = api.to_runner(result)
+
+    assert [item.pdf_page for item in response.evidence] == [100, 101, 102, 103, 104]
+    assert len(response.evidence) == 5
+
+
 def test_runner_usage_reports_real_cache_hit():
     result = answered().model_copy(update={
         "metrics": Metrics(cache="hit", input_tokens=0, output_tokens=0),

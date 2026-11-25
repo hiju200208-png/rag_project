@@ -264,6 +264,34 @@ def test_comparison_requires_a_grounded_claim_for_each_model(monkeypatch):
     assert result.citations == []
 
 
+def test_comparison_answer_keeps_later_distinct_page_for_runner(monkeypatch):
+    from src.api import to_runner
+
+    pages = [100, 100, 101, 102, 103, 104]
+    labels = ["가", "나", "다", "라", "마", "바"]
+    models = ["MFC-L2805DW"] * 3 + ["MFC-L2885DW"] * 3
+    chunks = []
+    lines = []
+    for i, (page, label, model) in enumerate(zip(pages, labels, models), 1):
+        c = chunk(f"MAN-LASER-CVL2508#p{page}#{i:02d}")
+        c.pdf_page = page
+        c.applicable_models = [model]
+        c.text = f"{model}의 설정 항목은 {label}입니다."
+        chunks.append(c)
+        lines.append(f"{model}의 설정 항목은 {label}입니다. [{c.chunk_id}]")
+    patch_retrieval(monkeypatch, [c.chunk_id for c in chunks], chunks)
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply("\n".join(lines), 20, 7))
+
+    result = module.answer("MFC-L2805DW와 MFC-L2885DW의 설정 항목은 각각 무엇입니까?")
+    response = to_runner(result)
+
+    assert result.status == Status.ANSWERED
+    assert result.answer == "\n".join(lines)
+    assert len(result.citations) == 6
+    assert [item.pdf_page for item in response.evidence] == [100, 101, 102, 103, 104]
+    assert response.abstained is False
+
+
 def test_comparison_rejects_unrelated_chunks_even_with_valid_ids(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p622#04")
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
