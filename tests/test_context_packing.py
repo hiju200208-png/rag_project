@@ -245,3 +245,44 @@ def test_protected_ids_always_in_output():
                            requirements=reqs, link=LinkResult("candidate", recs), limit=limit)
         assert out.state == "packed" and set(out.protected_ids) <= set(out.chunk_ids)
         assert len(out.chunk_ids) <= limit
+
+
+# ---- P1: shared parent must not create cross (model, item) combinations ----
+
+def _shared_parent_link(item_a="전력", item_b="무게"):
+    recs = [R("ra", "row", models=("A",), path=("사양", item_a)),
+            R("rb", "row", models=("B",), path=("사양", item_b))]
+    return resolve_links(recs, ["ra", "rb"], models=["A", "B"], item_terms=["사양"])
+
+
+def test_shared_parent_cross_model_item_combination_is_unmet():
+    link = _shared_parent_link()
+    assert link.state == "candidate"  # real B08 output
+    look = lk(C("row", models=("A", "B")), C("x"))
+    reqs = REQ("A", item="무게") + REQ("B", item="무게")
+    out = pack_context(["row", "x"], ["x"], look, requirements=reqs, link=link, limit=5)
+    assert out.state == "fallback" and out.unmet == ("model:A|item:무게",)
+    assert out.chunk_ids == ("x",)
+    g = groups_from_link(link, ["A", "B"])[0]
+    assert ("A", "무게") not in g.pairs and ("A", "전력") in g.pairs and ("B", "무게") in g.pairs
+
+
+def test_shared_parent_valid_combinations_are_packed():
+    link = _shared_parent_link()
+    look = lk(C("row", models=("A", "B")), C("x"))
+    reqs = REQ("A", item="전력") + REQ("B", item="무게")
+    out = pack_context(["x", "row"], ["x"], look, requirements=reqs, link=link, limit=5)
+    assert out.state == "packed" and out.chunk_ids == ("x", "row")
+
+
+def test_needed_selection_uses_pairs_not_union():
+    # Group 2's root covers (B, 무게) only; asking (A, 무게) must not mark it needed.
+    recs = (R("ra", "r1", models=("A",), path=("무게",)),
+            R("rb", "r2", models=("A", "B"), path=("전력",)),
+            R("rc", "r2", models=("B",), path=("무게",), links=("f",)),
+            R("f", "fn", "footnote", models=("B",)))
+    look = lk(C("r1"), C("r2", models=("A", "B")), C("fn", models=("B",)), C("x"))
+    out = pack_context(["r1", "x", "r2"], ["x"], look, requirements=REQ("A", item="무게"),
+                       link=LinkResult("candidate", recs), limit=5)
+    assert out.state == "packed" and out.protected_ids == ("r1",)
+    assert out.chunk_ids == ("r1", "x")

@@ -11,7 +11,7 @@ only verified B08 links (row -> footnote, figure -> figure) form a required grou
 Requirement contract (model x item x condition)
 - The caller passes every requirement of the question as PackRequirement(model, item,
   conditions). Packing is attempted only when EVERY requirement is covered by a
-  verified group with the same model and an item_path containing the item.
+  verified (model, item) pair of ONE record (record's models x its item_path terms).
 - Requirements with conditions are not verifiable yet (no condition contract in B08)
   -> fallback. A requirement without model or item -> fallback. No requirements -> fallback.
   Consequence: compound / conditional questions stay on the baseline until a
@@ -55,6 +55,9 @@ class RequiredGroup:
     member_chunk_ids: tuple[str, ...]   # root first, then linked chunks (sorted by id)
     models: tuple[str, ...]             # requested models this group answers (sorted)
     items: tuple[str, ...] = ()         # normalised item_path terms of the root record(s)
+    # Verified (model, item) pairs, built per record: a shared parent chunk never
+    # combines model A of one record with the item of another record.
+    pairs: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,19 +91,23 @@ def groups_from_link(link: LinkResult | None, models: Sequence[str]) -> tuple[Re
     wanted = set(models)
     records = {r.record_id: r for r in link.records}
     linked = {lid for r in link.records for lid in r.linked_record_ids}
-    merged: dict[str, tuple[set, set, set]] = {}
+    merged: dict[str, tuple[set, set, set, set]] = {}
     for r in link.records:
         if r.record_id in linked:
             continue  # a link target, not a root
-        mem, mods, items = merged.setdefault(r.parent_chunk_id, (set(), set(), set()))
+        mem, mods, items, pairs = merged.setdefault(r.parent_chunk_id, (set(), set(), set(), set()))
         for lid in r.linked_record_ids:
             t = records.get(lid)
             if t is not None and t.parent_chunk_id != r.parent_chunk_id:
                 mem.add(t.parent_chunk_id)
         mods.update(m for m in r.applicable_models if m in wanted)
-        items.update(_norm(p) for p in r.item_path if _norm(p))
-    return tuple(RequiredGroup(root, (root, *sorted(mem)), tuple(sorted(mods)), tuple(sorted(items)))
-                 for root, (mem, mods, items) in sorted(merged.items()))
+        own_models = [m for m in r.applicable_models if m in wanted]
+        own_items = [_norm(p) for p in r.item_path if _norm(p)]
+        items.update(own_items)
+        pairs.update((m, i) for m in own_models for i in own_items)
+    return tuple(RequiredGroup(root, (root, *sorted(mem)), tuple(sorted(mods)), tuple(sorted(items)),
+                               tuple(sorted(pairs)))
+                 for root, (mem, mods, items, pairs) in sorted(merged.items()))
 
 
 def _text_key(text: str) -> str:
@@ -122,6 +129,10 @@ def _sources(ids, lookup) -> tuple[SourcePage, ...]:
                             getattr(lookup[c], "pdf_page_end", None)) for c in ids)
 
 
+def _covers(group: RequiredGroup, req: PackRequirement) -> bool:
+    return bool(req.model and req.item) and (req.model, _norm(req.item)) in group.pairs
+
+
 def _unmet(requirements: Sequence[PackRequirement], groups) -> tuple[str, ...]:
     out = []
     for r in requirements:
@@ -130,7 +141,7 @@ def _unmet(requirements: Sequence[PackRequirement], groups) -> tuple[str, ...]:
             out.append(label + "|unspecified")
         elif r.conditions:
             out.append(label + "|condition_unverified")
-        elif not any(r.model in g.models and _norm(r.item) in g.items for g in groups):
+        elif not any(_covers(g, r) for g in groups):
             out.append(label)
     return tuple(dict.fromkeys(out))
 
@@ -164,8 +175,7 @@ def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
     if unmet:
         return fallback("unmet_requirements", unmet)
     # Only groups that answer a requirement are protected.
-    needed = [g for g in groups
-              if any(r.model in g.models and _norm(r.item) in g.items for r in reqs)]
+    needed = [g for g in groups if any(_covers(g, r) for r in reqs)]
     rank = {cid: i for i, cid in enumerate(dict.fromkeys(ranked_ids))}
     inf = len(rank) + 1
     pos = lambda c: (rank.get(c, inf), c)  # deterministic (rank, id)
