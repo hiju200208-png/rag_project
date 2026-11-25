@@ -15,8 +15,8 @@ Verdict = Literal["supported", "unsupported", "unmeasured"]
 @dataclass(frozen=True)
 class Scope:
     models: frozenset[str]
-    item: str
-    conditions: frozenset[str] = frozenset()
+    item: str | None
+    conditions: frozenset[str] | None = frozenset()
 
 
 @dataclass(frozen=True)
@@ -43,21 +43,29 @@ class DerivedClaim:
 
 def _applies(claim: Scope, source: Scope) -> bool:
     return bool(claim.models and claim.models <= source.models and claim.item == source.item
-                and claim.conditions == source.conditions)
+                and claim.conditions is not None and claim.conditions == source.conditions)
 
 
 def check_fact(claim: Fact, cited: tuple[CitedFact, ...]) -> Verdict:
     """Verify a complete claim against cited rows with the requested scope."""
-    if not cited or not claim.scope.models or not claim.scope.item:
+    if not cited or not claim.scope.models or not claim.scope.item or claim.scope.conditions is None:
         return "unmeasured"
-    applicable = [entry.fact for entry in cited
-                  if _applies(claim.scope, entry.fact.scope) and entry.fact.kind == claim.kind]
-    if not applicable:
-        return "unsupported"
-    results = {(fact.value, fact.unit) for fact in applicable}
-    if len(results) != 1:
-        return "unmeasured"
-    return "supported" if (claim.value, claim.unit) in results else "unsupported"
+    unknown = False
+    for model in claim.scope.models:
+        facts = [entry.fact for entry in cited if entry.fact.kind == claim.kind
+                 and (model in entry.fact.scope.models or not entry.fact.scope.models)
+                 and entry.fact.scope.item in (None, claim.scope.item)]
+        results = {(fact.value, fact.unit) for fact in facts if model in fact.scope.models
+                   and fact.scope.item == claim.scope.item and fact.scope.conditions == claim.scope.conditions}
+        unresolved = any(not f.scope.models or f.scope.item is None or f.scope.conditions is None for f in facts)
+        if len(results) > 1:
+            unknown = True
+        elif (claim.value, claim.unit) not in results:
+            if unresolved:
+                unknown = True
+            else:
+                return "unsupported"
+    return "unmeasured" if unknown else "supported"
 
 
 def check_derived(claim: DerivedClaim, cited: tuple[CitedFact, ...]) -> Verdict:
