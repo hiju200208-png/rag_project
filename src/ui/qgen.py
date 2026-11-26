@@ -11,6 +11,11 @@
 실행:
     uv run python -m src.ui.qgen --n 100            # 새 100문항
     uv run python -m src.ui.qgen --n 10 --dry-run   # LLM 없이 후보만 확인
+    uv run python -m src.ui.qgen --n 30 --date 2026-11-26 --profile REASONING --reasoning-only
+    uv run python -m src.ui.qgen --n 50 --date 2026-11-26 --mix STRUCTURE=40,REASONING=60
+
+평가 날짜(--date: 허용 자료 범위)와 출제 프로필(--profile/--mix: 무엇을 검증할지)은 서로 독립이다.
+REASONING 문항(복수 근거)은 src/ui/qgen_reasoning.py가 만들고 검증한다.
 """
 from __future__ import annotations
 
@@ -37,7 +42,7 @@ DEV_PATH = ROOT / "data" / "questions.json"
 SETS_DIR = RESULTS_DIR / "scratch" / "sets"
 SPEC_PREFIX = "부록 > 사양"
 PAGE_CHARS = 3500
-VERSION = "qgen-1"
+VERSION = "qgen-2"  # 2: 출제 프로필·날짜 분리 · 복수 근거 REASONING · 허용 자료 범위 강제
 
 
 # ------------------------------------------------------------------ 자료
@@ -82,11 +87,15 @@ def out_of_scope_models(meta: dict | None = None) -> list[str]:
     return sorted({m for d in (meta or metadata())["documents"] for m in d.get("out_of_scope_models", [])} - sup)
 
 
-def load_chunks(path: Path = CHUNKS_PATH) -> list[dict]:
+def load_chunks(path: Path = CHUNKS_PATH, allowed_docs: list[str] | set[str] | None = None) -> list[dict]:
+    """청크 목록. allowed_docs를 주면 그 문서만 (평가 날짜에 허용된 공식 자료 밖은 출제에 쓰지 않는다)."""
+    allowed = set(allowed_docs) if allowed_docs else None
     out = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             c = json.loads(line)
+            if allowed is not None and c.get("document_id") not in allowed:
+                continue
             c["pdf_page"] = int(c["pdf_page"])
             models = c.get("applicable_models")
             if isinstance(models, str):  # 일부 청크 파일은 리스트를 문자열로 저장
@@ -123,6 +132,9 @@ class Seed:
     models: list[str]
     chunk_ids: list[str] = field(default_factory=list)
     hint: str = ""  # 프롬프트에 줄 세부 지시 (예: 사양표 밖 기능 수치)
+    evidence: list[tuple[str, int]] = field(default_factory=list)  # 복수 근거 (문서, 쪽). 비면 (doc, page) 하나
+    reasoning: list[str] = field(default_factory=list)  # REASONING 추론 유형 (비면 단일 쪽 주제 문항)
+    profile: str = ""  # 출제 프로필 (BASELINE · SCALE · STRUCTURE · REASONING)
 
 
 def _has_number(text: str) -> bool:
@@ -469,93 +481,221 @@ def preset(mix: dict, name: str | None = None) -> dict:
 
 
 def plan_counts(n: int, counts: dict[str, int]) -> dict[str, int]:
-    """구성 비율을 n문항으로 환산 (합이 정확히 n)."""
-    total = sum(counts.values()) or 1
-    out = {t: max(1, round(n * k / total)) for t, k in counts.items()}
-    while sum(out.values()) > n:
-        out[max(out, key=out.get)] -= 1
-    while sum(out.values()) < n:
-        out[max(counts, key=counts.get)] += 1
-    return out
+    """구성 비율을 n문항으로 환산 (합이 정확히 n, 비율 0인 유형은 0). 최대 나머지 방식."""
+    from src.ui.s7ops import plan_counts as exact
+
+    return {t: k for t, k in exact(n, counts).items() if k}
+
+
+def _leak_key(q: dict) -> str:
+    """같은 근거 쪽을 쓰는 문항은 같은 구분에 둔다 (개발용으로 튜닝한 쪽이 최종 독립 평가에 새지 않게)."""
+    ev = sorted((e["document_id"], e["pdf_page"]) for e in q.get("gold_evidence") or [])
+    return json.dumps(ev[:1]) if ev else q.get("query_id", "")
 
 
 def assign_split(items: list[dict], split: dict[str, int], rng: random.Random) -> None:
-    """유형마다 같은 비율로 개발·검증·최종 독립을 나눈다 (최종 독립은 튜닝에 쓰지 않는 문항)."""
+    """유형마다 같은 비율로 개발·검증·최종 독립을 나눈다 (최종 독립은 튜닝에 쓰지 않는 문항).
+    같은 근거 쪽을 공유하는 문항 묶음은 한 구분으로 (유사 문항 누수 방지)."""
     total = sum(split.values()) or 1
     by_type: dict[str, list[dict]] = {}
     for q in items:
-        by_type.setdefault(q.get("type", ""), []).append(q)
+        by_type.setdefault(q.get("profile", "") + "/" + q.get("type", ""), []).append(q)
     for qs in by_type.values():
-        rng.shuffle(qs)
-        k = {s: round(len(qs) * v / total) for s, v in split.items()}
+        clusters: dict[str, list[dict]] = {}
+        for q in qs:
+            clusters.setdefault(_leak_key(q), []).append(q)
+        groups = list(clusters.values())
+        rng.shuffle(groups)
         names = list(split)
-        i = 0
-        for s in names[1:]:  # 작은 쪽(검증·독립)을 먼저 채우고 나머지는 개발용
-            for q in qs[i:i + k[s]]:
+        quota = {s: round(len(qs) * v / total) for s, v in split.items()}
+        filled = {s: 0 for s in names}
+        for g in groups:  # 작은 쪽(검증·독립)을 먼저 채우고 나머지는 개발용
+            s = next((s for s in names[1:] if filled[s] + len(g) <= quota[s]), names[0])
+            filled[s] += len(g)
+            for q in g:
                 q["split"] = s
-            i += k[s]
-        for q in qs[i:]:
-            q["split"] = names[0]
+
+
+def _corpus_fingerprint() -> str | None:
+    """색인 Manifest fingerprint (없으면 청크 파일 SHA-256 앞 16자)."""
+    try:
+        return json.loads((ROOT / "index" / "manifest.json").read_text(encoding="utf-8")).get("fingerprint")
+    except (OSError, ValueError):
+        pass
+    try:
+        import hashlib
+
+        return hashlib.sha256(CHUNKS_PATH.read_bytes()).hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def resolve_targets(n: int, *, date: str | None = None, profile: str | None = None,
+                    profile_weights: dict[str, float] | None = None, reasoning_only: bool = False,
+                    custom: dict[str, float] | None = None, preset_name: str | None = None,
+                    mix: dict | None = None) -> dict[str, dict[str, int]]:
+    """{프로필: {유형: 문항 수}}. 평가 날짜는 문항 유형을 강제로 정하지 않는다 —
+    프로필·혼합 비율을 주지 않았을 때만 그 날짜 공지의 기본 프로필(question_focus.profile)을 기본값으로 쓴다."""
+    from src.ui import s7ops
+
+    profiles = s7ops.load_profiles()
+    if profile_weights:
+        return s7ops.mix_targets(n, profile_weights, profiles, reasoning_only=reasoning_only)
+    if profile and profile != "MIXED":
+        return {profile: s7ops.profile_targets(profile, n, profiles, reasoning_only=reasoning_only, custom=custom)}
+    if profile == "MIXED":
+        w = (profiles.get("profiles", {}).get("MIXED") or {}).get("default_weights") or {}
+        return s7ops.mix_targets(n, w, profiles, reasoning_only=reasoning_only)
+    mix = mix or load_mix()
+    focus = load_focus(date)
+    if not preset_name and focus.get("profile") in (profiles.get("profiles") or {}):
+        return {focus["profile"]: s7ops.profile_targets(focus["profile"], n, profiles)}
+    name = preset_name or focus.get("preset") or mix.get("default_preset")
+    return {f"LEGACY:{name}": plan_counts(n, preset(mix, name)["counts"])}
+
+
+def _profile_focus(name: str, profiles: dict) -> dict:
+    p = (profiles.get("profiles") or {}).get(name) or {}
+    return {"stage": name, "label": p.get("label", name), "profile": name, "instructions": p.get("instructions") or [],
+            "table_rows": bool(p.get("table_rows")), "similar_models": bool(p.get("similar_models"))}
+
+
+def _topic_complexity(q: dict) -> dict:
+    models = (q.get("source") or {}).get("models") or []
+    pages = {(e["document_id"], e["pdf_page"]) for e in q.get("gold_evidence") or []}
+    return {"model_count": len(models), "required_fact_count": len(q.get("key_facts") or []),
+            "document_count": len({d for d, _ in pages}), "page_count": len(pages),
+            "required_evidence_group_count": min(1, len(pages)),
+            "condition_count": 1 if q.get("type") == "condition" else 0, "has_exception": False,
+            "has_arithmetic": False, "reasoning_depth": 1}
 
 
 def generate(n: int, seed_value: str, mix: dict | None = None, workers: int = 6,
-             log=print, preset_name: str | None = None, date: str | None = None) -> tuple[list[dict], dict]:
+             log=print, preset_name: str | None = None, date: str | None = None, *,
+             profile: str | None = None, profile_weights: dict[str, float] | None = None,
+             reasoning_only: bool = False, custom: dict[str, float] | None = None,
+             llm=None, chunks: list[dict] | None = None) -> tuple[list[dict], dict]:
+    """문항 생성. date = 평가 날짜(허용 자료 범위), profile/profile_weights = 무엇을 검증할지 (서로 독립).
+    llm(prompt) -> (dict|None, tokens)를 주면 그걸로 호출한다 (테스트·Mock)."""
+    from src.ui import qgen_reasoning as R
+    from src.ui import s7ops
+
     mix = mix or load_mix()
-    FOCUS.clear()
-    FOCUS.update(load_focus(date))  # 요일 공지 출제 포인트 (없으면 공통 규칙만)
-    conf = preset(mix, preset_name or FOCUS.get("preset"))
-    if FOCUS:
-        log(f"[공지] {FOCUS.get('label', '')} {FOCUS.get('stage', '')} 출제 포인트 {len(FOCUS.get('instructions') or [])}개 "
-            f"· 구성 {conf.get('label', '')} ({FOCUS.get('notice')})")
-    n_by_type = plan_counts(n, conf["counts"])
-    rng = random.Random(seed_value)
-    chunks = load_chunks()
+    profiles = s7ops.load_profiles()
+    catalog = profiles.get("reasoning_types") or {}
+    targets = resolve_targets(n, date=date, profile=profile, profile_weights=profile_weights,
+                              reasoning_only=reasoning_only, custom=custom, preset_name=preset_name, mix=mix)
+    allowed = s7ops.allowed_documents(date) if date else None
+    chunks = chunks if chunks is not None else load_chunks(allowed_docs=allowed)
+    if allowed:
+        chunks = [c for c in chunks if c["document_id"] in set(allowed)]
     by_id = {c["chunk_id"]: c for c in chunks}
-    log(f"[계획] 목표 {n}문항 {dict(n_by_type)} · 모델 {GENERATION['model']}")
-    got: dict[str, list[dict]] = {t: [] for t in n_by_type}
+    rng = random.Random(seed_value)
+    call = llm or call_llm
+    log(f"[범위] 평가 날짜 {date or '-'} · 허용 자료 {', '.join(allowed) if allowed else '전체'} · 청크 {len(chunks)}")
+    log("[계획] 목표 " + str(n) + "문항 · " + " · ".join(f"{p} {sum(t.values())} {dict(t)}" for p, t in targets.items()))
+    items_all: list[dict] = []
     rejects: Counter = Counter()
+    made: dict[str, dict[str, int]] = {}
     seen: set[str] = set()
+    seen_list: list[str] = []
     tokens = 0
     started = time.time()
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for rnd in range(1, 5):  # 라벨 검증에서 떨어진 유형만 후보를 다시 뽑는다 (최대 4회)
-            short = {t: k - len(got[t]) for t, k in n_by_type.items() if len(got[t]) < k}
-            if not short:
-                break
-            pending = build_seeds(chunks, mix, short, rng)
-            if rnd > 1:
-                log(f"[보충 {rnd}회차] 부족한 유형 {short} · 후보 {len(pending)}개")
-            tokens += _run_round(pool, pending, n_by_type, got, rejects, seen, by_id, chunks, workers, n, log)
-    items = [q for t in n_by_type for q in got[t]]
-    stamp = seed_value
-    for i, q in enumerate(items, 1):
-        q["query_id"] = f"GEN-{stamp}-{i:03d}"
-    items = [{"query_id": q.pop("query_id"), **q} for q in items]
-    assign_split(items, conf.get("split") or {"dev": 1}, random.Random(f"{seed_value}#split"))
-    meta = {"generator": VERSION, "seed": seed_value, "model": GENERATION["model"], "target": n_by_type,
-            "preset": preset_name or FOCUS.get("preset") or mix.get("default_preset"), "preset_label": conf.get("label"),
-            "date": date, "focus": {k: FOCUS[k] for k in ("label", "stage", "notice") if k in FOCUS} or None,
+        for pname, tmap in targets.items():
+            legacy = pname.startswith("LEGACY:")
+            focus = load_focus(date) if legacy else _profile_focus(pname, profiles)
+            diff = (profiles.get("difficulty") or {}).get(pname) or {}
+            part: dict[str, int] = dict(tmap)
+            reg = part.pop("regression", 0)  # REASONING의 회귀 몫은 STRUCTURE 주제 유형으로
+            jobs = []
+            if reg:
+                jobs.append(("regression", plan_counts(reg, profiles["profiles"]["STRUCTURE"]["counts"]),
+                             _profile_focus("STRUCTURE", profiles)))
+            if part:
+                jobs.append(("main", part, focus))
+            for kind, want, fx in jobs:
+                FOCUS.clear()
+                FOCUS.update(fx)
+                got: dict[str, list[dict]] = {t: [] for t in want}
+                is_r = pname == "REASONING" and kind == "main"
+                for rnd in range(1, 5):  # 검증에서 떨어진 유형만 다시 뽑는다 (쉬운 유형으로 대체하지 않음)
+                    short = {t: k - len(got[t]) for t, k in want.items() if len(got[t]) < k}
+                    if not short:
+                        break
+                    pending = R.build_seeds(chunks, short, rng) if is_r else build_seeds(chunks, mix, short, rng)
+                    if rnd > 1:
+                        log(f"[보충 {rnd}회차] {pname}/{kind} 부족 {short} · 후보 {len(pending)}개")
+                    tokens += _run_round(pool, pending, want, got, rejects, seen, by_id, chunks, workers, n, log,
+                                         call=call, reasoning=is_r, catalog=catalog, difficulty=diff,
+                                         seen_list=seen_list)
+                for qs in got.values():
+                    for q in qs:
+                        q["profile"] = "STRUCTURE" if kind == "regression" else ("LEGACY" if legacy else pname)
+                        q.setdefault("reasoning_types", [])
+                        if kind == "regression":
+                            q["regression"] = True
+                    items_all += qs
+                made[f"{pname}/regression" if kind == "regression" else pname] = {t: len(v) for t, v in got.items()}
+    fp = _corpus_fingerprint()
+    pver = profiles.get("version")
+    for i, q in enumerate(items_all, 1):
+        q["query_id"] = f"GEN-{seed_value}-{i:03d}"
+        q.setdefault("review_status", "needs_review" if q.get("review") else "draft")
+        q.setdefault("complexity", _topic_complexity(q))
+        q.setdefault("evidence_groups", [{"document_id": e["document_id"], "pdf_page": e["pdf_page"], "evidence": [e]}
+                                         for e in (q.get("gold_evidence") or [])[:1]])
+        q["source_document_ids"] = sorted({e["document_id"] for e in q.get("gold_evidence") or []})
+        q["generation_profile_version"] = pver
+        q["generation_seed"] = seed_value
+        q["corpus_fingerprint"] = fp
+        q["eval_date"] = date
+    items = [{"query_id": q.pop("query_id"), **q} for q in items_all]
+    split_conf = (preset(mix, preset_name).get("split") if preset_name else None) or {"dev": 60, "val": 20, "holdout": 20}
+    assign_split(items, split_conf, random.Random(f"{seed_value}#split"))
+    shortfall = {}
+    for p, t in targets.items():
+        got_n = sum(sum(v.values()) for k, v in made.items() if k.split("/")[0] == p)
+        if sum(t.values()) - got_n:
+            shortfall[p] = sum(t.values()) - got_n
+    meta = {"generator": VERSION, "seed": seed_value, "model": GENERATION["model"], "n_requested": n,
+            "targets": targets, "target": {t: k for tm in targets.values() for t, k in tm.items()},
+            "profile": profile or ("MIXED" if profile_weights else None), "profile_weights": profile_weights,
+            "reasoning_only": reasoning_only, "preset": preset_name, "date": date, "allowed_documents": allowed,
+            "profiles_version": pver, "corpus_fingerprint": fp,
+            "focus": {"label": f"평가일 {date}" if date else "", "stage": " + ".join(t.split(":")[-1] for t in targets)},
             "split": dict(Counter(q.get("split") for q in items)),
-            "made": {t: len(v) for t, v in got.items()}, "rejected": dict(rejects), "tokens": tokens,
+            "made": dict(Counter(q.get("type") for q in items)), "made_by_profile": made, "shortfall": shortfall,
+            "rejected": dict(rejects), "tokens": tokens,
             "seconds": round(time.time() - started, 1), "created_at": datetime.now(KST).isoformat(timespec="seconds")}
+    if shortfall:
+        log(f"[부족] 검증을 통과한 문항이 목표보다 적어요 {shortfall} — 쉬운 문항으로 채우지 않았어요")
     return items, meta
 
 
 def _run_round(pool, pending: list[Seed], n_by_type: dict, got: dict, rejects: Counter, seen: set, by_id: dict,
-               chunks: list[dict], workers: int, n: int, log) -> int:
+               chunks: list[dict], workers: int, n: int, log, *, call=None, reasoning: bool = False,
+               catalog: dict | None = None, difficulty: dict | None = None, seen_list: list[str] | None = None) -> int:
     """후보를 병렬로 LLM에 보내고 검증을 통과한 문항을 got에 채운다. 쓴 토큰 수를 돌려준다."""
+    from src.ui import qgen_reasoning as R
+
+    call = call or call_llm
+    seen_list = seen_list if seen_list is not None else []
+
+    def key(s):
+        return s.reasoning[0] if reasoning else s.qtype
     used = 0
     while pending:
         batch = []
         for s in list(pending):  # 유형마다 남은 자리만큼만 보낸다. 못 보낸 후보는 다음 묶음에 (앞 묶음이 떨어질 수 있으니)
-            if len(got[s.qtype]) + sum(1 for b in batch if b.qtype == s.qtype) < n_by_type[s.qtype]:
+            if key(s) in got and len(got[key(s)]) + sum(1 for b in batch if key(b) == key(s)) < n_by_type[key(s)]:
                 batch.append(s)
                 pending.remove(s)
             if len(batch) >= workers * 2:
                 break
         if not batch:
             break  # 남은 후보는 이미 다 채운 유형 것
-        futs = {pool.submit(call_llm, build_prompt(s)): s for s in batch}
+        futs = {pool.submit(call, R.build_prompt(s, catalog) if reasoning else build_prompt(s)): s for s in batch}
         for f in as_completed(futs):
             s = futs[f]
             try:
@@ -564,19 +704,23 @@ def _run_round(pool, pending: list[Seed], n_by_type: dict, got: dict, rejects: C
                 rejects[f"호출 실패 {type(e).__name__}"] += 1
                 continue
             used += tk
-            if len(got[s.qtype]) >= n_by_type[s.qtype]:
+            if len(got[key(s)]) >= n_by_type[key(s)]:
                 continue
-            item, why = verify(s, out, by_id, chunks, seen)
+            if reasoning:
+                item, why = R.verify(s, out, chunks, seen_list, catalog or {}, difficulty)
+            else:
+                item, why = verify(s, out, by_id, chunks, seen)
             if item is None:
                 rejects[why.split("(")[0].split(":")[0]] += 1
                 continue
             seen.add(norm(item["question"]))
-            item.update({"type": s.qtype, "source": {"generator": VERSION, "doc": s.doc or None,
-                                                     "page": s.page or None, "models": s.models,
-                                                     "hint": s.hint or None}})
-            got[s.qtype].append(item)
-            done = sum(len(v) for v in got.values())
-            log(f"  [{done:3d}/{n}] {s.qtype:17s} {item['question'][:60]}")
+            seen_list.append(item["question"])
+            item.update({"type": item.get("type") or s.qtype,
+                         "source": {"generator": VERSION, "doc": s.doc or None, "page": s.page or None,
+                                    "evidence": [list(e) for e in s.evidence] or None, "models": s.models,
+                                    "hint": None if s.hint.startswith("{") else (s.hint or None)}})
+            got[key(s)].append(item)
+            log(f"  [{sum(len(v) for v in got.values()):3d}] {key(s):19s} {item['question'][:60]}")
     return used
 
 
@@ -589,6 +733,50 @@ def save(items: list[dict], meta: dict, out_dir: Path = SETS_DIR) -> Path:
     return path
 
 
+def parse_weights(text: str | None) -> dict[str, float] | None:
+    """'REASONING=70,STRUCTURE=30' → {'REASONING': 70.0, 'STRUCTURE': 30.0}"""
+    if not text:
+        return None
+    out = {}
+    for part in text.split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = float(v)
+    return out or None
+
+
+def dry_run(n: int, seed: str, *, date: str | None = None, profile: str | None = None,
+            profile_weights: dict | None = None, reasoning_only: bool = False, preset_name: str | None = None,
+            custom: dict | None = None, chunks: list[dict] | None = None) -> dict:
+    """LLM 없이: 목표 수량 · 허용 자료 · 유형별 후보 수 (비용 0)."""
+    from src.ui import qgen_reasoning as R
+    from src.ui import s7ops
+
+    targets = resolve_targets(n, date=date, profile=profile, profile_weights=profile_weights,
+                              reasoning_only=reasoning_only, custom=custom, preset_name=preset_name)
+    allowed = s7ops.allowed_documents(date) if date else None
+    chunks = chunks if chunks is not None else load_chunks(allowed_docs=allowed)
+    rng = random.Random(seed)
+    cand: dict[str, int] = {}
+    sample_prompt = ""
+    for pname, tmap in targets.items():
+        part = {k: v for k, v in tmap.items() if k != "regression"}
+        if pname == "REASONING":
+            seeds = R.build_seeds(chunks, part, rng)
+            if seeds and not sample_prompt:
+                try:
+                    sample_prompt = R.build_prompt(seeds[0])[-1200:]
+                except Exception as e:  # noqa: BLE001 - PDF가 없는 PC에서도 계획은 보여 준다
+                    sample_prompt = f"(프롬프트 미리보기 불가: {type(e).__name__})"
+            for sd in seeds:
+                cand[sd.reasoning[0]] = cand.get(sd.reasoning[0], 0) + 1
+        elif part:
+            for sd in build_seeds(chunks, load_mix(), part, rng):
+                cand[f"{pname}/{sd.qtype}"] = cand.get(f"{pname}/{sd.qtype}", 0) + 1
+    return {"targets": targets, "total": sum(sum(t.values()) for t in targets.values()), "allowed": allowed,
+            "chunks": len(chunks), "candidates": cand, "sample_prompt": sample_prompt}
+
+
 def main(argv: list[str] | None = None) -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -596,30 +784,33 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--n", type=int, default=100)
     p.add_argument("--seed", default=None, help="같은 seed면 같은 쪽·모델 후보 (기본: 지금 시각)")
     p.add_argument("--workers", type=int, default=6)
-    p.add_argument("--preset", default=None, help="question_mix.json presets 이름 (기본: default_preset)")
+    p.add_argument("--preset", default=None, help="question_mix.json presets 이름 (예전 구성)")
     p.add_argument("--name", default=None, help="세트 이름 (파일 이름·S7 목록에 표시)")
-    p.add_argument("--date", default=None, help="이 날짜 공지(data/notices)의 출제 포인트·구성으로 (예: 2026-11-25)")
-    p.add_argument("--dry-run", action="store_true", help="LLM 없이 후보·프롬프트만")
+    p.add_argument("--date", default=None, help="평가 날짜 — 허용 자료 범위·기본 프로필 (예: 2026-11-26)")
+    p.add_argument("--profile", default=None, help="출제 프로필 BASELINE|SCALE|STRUCTURE|REASONING|MIXED (날짜와 독립)")
+    p.add_argument("--mix", default=None, help="복수 일차 혼합 비율 (예: STRUCTURE=40,REASONING=60)")
+    p.add_argument("--custom", default=None, help="세부 유형 비율 직접 지정 (예: multi_hop=2,numerical=1)")
+    p.add_argument("--reasoning-only", action="store_true", help="REASONING의 기존 회귀 몫을 빼고 재배분")
+    p.add_argument("--dry-run", action="store_true", help="LLM 없이 계획·후보만 (비용 0)")
     a = p.parse_args(argv)
     seed = a.seed or datetime.now(KST).strftime("%m%d%H%M")
+    kw = {"date": a.date, "profile": a.profile, "profile_weights": parse_weights(a.mix),
+          "reasoning_only": a.reasoning_only, "preset_name": a.preset, "custom": parse_weights(a.custom)}
     if a.dry_run:
-        mix = load_mix()
-        FOCUS.update(load_focus(a.date))
-        n_by_type = plan_counts(a.n, preset(mix, a.preset or FOCUS.get("preset"))["counts"])
-        seeds = build_seeds(load_chunks(), mix, n_by_type, random.Random(seed))
-        print(f"[계획] {n_by_type}")
-        print(f"[후보] {Counter(s.qtype for s in seeds)}")
-        for t in ("troubleshooting", "condition"):
-            s = next((x for x in seeds if x.qtype == t), None)
-            if s:
-                print(f"--- {t} 프롬프트 ---\n{build_prompt(s)[-900:]}")
+        r = dry_run(a.n, seed, **kw)
+        print(f"[범위] {r['allowed'] or '전체'} · 청크 {r['chunks']}")
+        print(f"[계획] 총 {r['total']}문항 {json.dumps(r['targets'], ensure_ascii=False)}")
+        print(f"[후보] {json.dumps(r['candidates'], ensure_ascii=False)}")
+        if r["sample_prompt"]:
+            print("--- 추론 프롬프트 끝부분 ---")
+            print(r["sample_prompt"])
         return
-    items, meta = generate(a.n, seed, workers=a.workers, preset_name=a.preset, date=a.date)
+    items, meta = generate(a.n, seed, workers=a.workers, **kw)
     if a.name:
         meta["name"] = a.name
     path = save(items, meta)
     print(f"[결과] {len(items)}문항 · 유형 {meta['made']} · 버림 {meta['rejected']} · 토큰 {meta['tokens']:,} · "
-          f"{meta['seconds']}초")
+          f"{meta['seconds']}초" + (f" · 부족 {meta['shortfall']}" if meta.get("shortfall") else ""))
     print(f"[저장] {path.relative_to(ROOT).as_posix()}")
 
 
