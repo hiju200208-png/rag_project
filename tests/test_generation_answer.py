@@ -43,6 +43,38 @@ def test_context_preserves_explicit_source_for_noncanonical_chunk_id():
     assert "문서: MAN-LASER-CVL2508 / PDF 622쪽" in module._context([c])
 
 
+def test_adf_question_input_calculation_passes_without_correction(monkeypatch):
+    model = "DCP-T830DW"
+    row = chunk("MAN-INKJET-CVT830#p459#08")
+    note = chunk("MAN-INKJET-CVT830#p459#10")
+    for c in (row, note):
+        c.document_id = "MAN-INKJET-CVT830"
+        c.pdf_page = 459
+        c.section = "부록 > 사양 › 문서 크기 사양"
+        c.applicable_models = [model]
+    row.text = f"문서 크기 › ADF 길이 1 ({model}): 148 - 355.6mm"
+    note.text = "1 297mm보다 큰 문서는 한 번에 한 페이지만 급지해야 합니다."
+    patch_retrieval(monkeypatch, [row.chunk_id, note.chunk_id], [row, note])
+    calls = []
+
+    def generate(prompt):
+        calls.append(prompt)
+        cites = f"[{row.chunk_id}] [{note.chunk_id}]"
+        return module.LlmReply(
+            f"{model} ADF 문서 길이 상한 355.6mm에서 질문의 입력 300mm를 빼면 "
+            f"여유는 55.6mm입니다. {cites}\n"
+            f"{model} ADF에서 한 번에 1장만 급지합니다. {cites}", 20, 10,
+        )
+
+    monkeypatch.setattr(module, "_call_llm", generate)
+    result = module.answer(
+        f"{model}에서 길이 300mm 문서를 ADF로 급지할 때 상한까지 여유는 얼마이며 한 번에 몇 장 급지합니까?"
+    )
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+
+
 def retrieval(ids):
     return RetrievalResult(
         method="B_hybrid",
