@@ -546,7 +546,8 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
     independent = {
         "tray_orientation": r"무게|중량|평량|크기|사이즈|용량|매수|보증|지원\s*여부|속도",
         "table_reference": r"보증|속도|해상도|무게|용량|벨(?:소리|울림)|메뉴\s*경로|코드|설정\s*방법",
-        "tad_setup": r"보증|속도|해상도|무게|용량|메뉴\s*경로|녹음\s*(?:길이|시간|방법)|코드",
+        # "전화선 코드"/"전원 코드" are cables, not a remote/access code request.
+        "tad_setup": r"보증|속도|해상도|무게|용량|메뉴\s*경로|녹음\s*(?:길이|시간|방법)|(?<!전화선\s)(?<!전원\s)코드",
         "code_change": r"보증|속도|해상도|무게|용량|벨(?:소리|울림)",
         "cause_procedure": r"$^",
     }[kind]
@@ -619,4 +620,37 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
                     continue
                 if size(kept) <= budget:
                     return kept
+    # Last bounded fallback (rank swap). A certified group was found but every
+    # baseline slot was protected (Day-4 replay: groups for single-model
+    # questions were found but never packed). Allowed only when no clause
+    # belongs to another recognized domain, no independent item is asked, every
+    # clause keeps its old term signals, the top-ranked source and all
+    # prerequisite/warning sources stay, and the Context count and byte budget
+    # do not grow.
+    other_domain = any(classify(t) not in (None, kind) for t in clauses)
+    items_ok = all(not getattr(req, "item", None) or re.fullmatch(item_pattern, req.item, re.I)
+                   for req in requirements)
+    if other_domain or not items_ok or re.search(independent, question):
+        return ()
+    if kind == "cause_procedure" and not _completed_action(question):
+        return ()
+    if not baseline:
+        return ()
+    anchor = baseline[0]
+    pinned = [c for c in optional if c.chunk_id == anchor.chunk_id
+              or _PREREQUISITE.search(c.text) or _GUARD_TEXT.search(c.text)]
+    pinned_ids = {c.chunk_id for c in pinned}
+    rest = [c for c in optional if c.chunk_id not in pinned_ids]
+    for n in range(min(len(rest), limit - len(group) - len(pinned)), -1, -1):
+        for fill in combinations(rest, n):
+            kept = order((*group, *pinned, *fill))
+            if any(not old <= set().union(*(by_id[c.chunk_id] & ts for c in kept
+                                            if c.chunk_id not in conflicts))
+                   for old, ts in zip(old_signals, terms, strict=True)):
+                continue
+            if size(kept) <= budget:
+                return kept
     return ()
+
+
+_GUARD_TEXT = re.compile(r"주의|경고|위험|금지|반드시|필수|중요|하지\s*마")
