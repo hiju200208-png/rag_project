@@ -161,31 +161,48 @@ def _drop_markers(line: str) -> str:
 
 
 def _line_key(line: str) -> str:
-    """칸 대응용 청크 줄 글자: 위첨자 자리와 칸 사이 콜론을 뺀다.
+    """칸 대응용 청크 줄 글자: 위첨자 자리와 칸 이름 · 값 사이 첫 콜론 하나만 뺀다 (값 안의 콜론은 유지).
     원문에서 칸 이름과 값이 한 줄이면 PDF 칸 글자에 콜론이 없다 (레이저 626쪽 "첫 복사본 출력 시간23 °C 에서 10초 미만"
-    ↔ 청크 "첫 복사본 출력 시간 1: 23 °C 에서 10초 미만")."""
-    return _norm(_drop_markers(line)).replace(":", "")
+    ↔ 청크 "첫 복사본 출력 시간 1: 23 °C 에서 10초 미만"). "비율: 1:2"는 "비율1:2"가 되고 "비율12"와 같아지지 않는다."""
+    label, sep, value = line.partition(":")
+    if not sep:
+        return _norm(_drop_markers(line))
+    return _norm(_drop_markers(label + sep)[:-1] + value)  # 위첨자 자리는 이름 쪽에서만 뺀다
 
 
-SPLIT_ROW_LABEL = re.compile(r"\s*\((?:DCP|MFC|HL)-[A-Z0-9]+(?:\s*,\s*(?:DCP|MFC|HL)-[A-Z0-9]+)*\)\s*$")
+SPLIT_ROW_LABEL = re.compile(r"\s*\(((?:DCP|MFC|HL)-[A-Z0-9]+(?:\s*,\s*(?:DCP|MFC|HL)-[A-Z0-9]+)*)\)\s*$")
 
 
-def _split_row(cand: list[tuple]) -> bool:
+def _split_row(cand: list[tuple], target_models: set[str] | None = None) -> bool:
     """원문 칸 하나가 청크에서 모델군별 줄 여러 개로 나뉘었는지 (잉크젯 459쪽 "ADF 길이 1" → T730 줄 · T830 줄).
-    줄마다 이름 끝에 모델 목록 괄호가 있고, 그 괄호를 뺀 이름이 모두 같고, 모델이 겹치지 않을 때만 인정한다."""
+
+    모두 만족할 때만 인정한다 (#88 리뷰 P1):
+    · 줄마다 이름 끝에 모델 목록 괄호가 있고, 괄호를 뺀 이름이 모두 같다
+    · 모든 줄이 같은 절(section)이다 — 같은 이름의 다른 표 행을 함께 묶지 않는다
+    · 괄호 모델을 대상 모델로 투영한 집합 = 그 청크의 적용 모델 집합, 비어 있지 않다
+      (대상 밖 T735 · T935는 투영에서 빠진다. 괄호와 메타데이터가 뒤바뀌면 거부)
+    · 줄끼리 모델이 겹치지 않는다
+    """
     if len(cand) < 2:
         return False
-    labels, seen = set(), set()
+    labels, sections, seen = set(), set(), set()
     for chunk, _li, line in cand:
         label = _drop_markers(line).partition(":")[0]
-        if not SPLIT_ROW_LABEL.search(label):
+        found = SPLIT_ROW_LABEL.search(label)
+        if not found:
             return False
-        labels.add(_norm(SPLIT_ROW_LABEL.sub("", label)))
+        named = set(MODEL_CODE_RE.findall(found.group(1)))
+        if target_models is not None:
+            named &= target_models
         models = set(chunk["applicable_models"])
+        if not named or named != models:
+            return False
         if models & seen:
             return False
         seen |= models
-    return len(labels) == 1
+        labels.add(_norm(SPLIT_ROW_LABEL.sub("", label)))
+        sections.add(chunk.get("section"))
+    return len(labels) == 1 and len(sections) == 1
 
 
 def _item_path(section: str, line: str) -> tuple[str, ...]:
@@ -261,7 +278,8 @@ def _continues(page: PageData) -> bool:
 
 
 def link_document(doc_id: str, pages: dict[int, PageData],
-                  by_page: dict[tuple[str, int], list[dict]]) -> tuple[list[dict], list[dict]]:
+                  by_page: dict[tuple[str, int], list[dict]],
+                  target_models: set[str] | None = None) -> tuple[list[dict], list[dict]]:
     """표 행 레코드 + 각주 레코드, 건너뜀 목록."""
     # 표 칸 → 청크 표 행 줄: 쪽 전체에서 같은 글자는 (y, x) 순서대로 k번째 ↔ k번째 줄. 개수가 다르면 확정하지 않는다.
     assign: dict[tuple[int, float, float], tuple] = {}
@@ -276,7 +294,7 @@ def link_document(doc_id: str, pages: dict[int, PageData],
             if not cand and total[key] == 1:
                 # 칸 이름과 값이 한 줄인 칸만: 콜론을 뺀 글자로 다시 찾는다 (넓히면 다른 칸 후보가 섞여 순서 대응이 깨짐)
                 cand = [r for r in rows if key and key in _line_key(r[2])]
-            if total[key] == 1 and _split_row(cand):
+            if total[key] == 1 and _split_row(cand, target_models):
                 assign[(pno, m["y"], m["x"])] = (cand, -1, True)  # -1 = 나뉜 줄 전부에 연결
             else:
                 assign[(pno, m["y"], m["x"])] = (cand, seen[key], len(cand) == total[key])
@@ -401,7 +419,7 @@ def build(chunks_path: Path = CHUNKS_PATH) -> dict:
         pdf = pymupdf.open(ROOT / doc["local_file"])
         pages = {i + 1: extract_page(pdf[i]) for i in range(len(pdf))}
         pages = {p: d for p, d in pages.items() if d.marked or d.blocks}
-        r, s = link_document(doc["document_id"], pages, by_page)
+        r, s = link_document(doc["document_id"], pages, by_page, set(doc["target_models"]))
         records += r
         skipped += s
     return {
