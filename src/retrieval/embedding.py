@@ -83,7 +83,8 @@ def openai_embed(texts: list[str]) -> list[list[float]]:
 
 def openai_embed_query(texts: list[str]) -> list[list[float]]:
     """질문 임베딩용 (실시간, 60초 예산 안에서 짧은 타임아웃·재시도 1회)."""
-    return embed_with(_client("query"), texts)
+    with usage_audit.phase("question_embedding", default=True):
+        return embed_with(_client("query"), texts)
 
 
 class EmbeddingCache:

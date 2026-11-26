@@ -1,0 +1,487 @@
+[
+  {
+    "query_id": "DEV-01",
+    "question": "DCP-T830DW는 어떤 방식의 프린터입니까?",
+    "type": "spec",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-INKJET-CVT830",
+        "pdf_page": 456
+      }
+    ],
+    "key_facts": [
+      "잉크젯"
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "printer_type",
+        "models": [
+          "DCP-T830DW"
+        ],
+        "item": "프린터 유형",
+        "alternatives": [
+          [
+            "MAN-INKJET-CVT830#p456#01"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "DCP-T830DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "DCP-T830DW",
+        "items": [
+          "프린터 유형",
+          "방식"
+        ],
+        "text": [
+          "잉크젯"
+        ]
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-02",
+    "question": "MFC-L2885DW의 인쇄 방법은 무엇입니까?",
+    "type": "spec",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 622
+      }
+    ],
+    "key_facts": [
+      [
+        "전자사진"
+      ]
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "print_method",
+        "models": [
+          "MFC-L2885DW"
+        ],
+        "item": "인쇄 방법",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p622#01"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "MFC-L2885DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "MFC-L2885DW",
+        "items": [
+          "인쇄 방법",
+          "인쇄 방식"
+        ],
+        "text": [
+          "전자사진"
+        ]
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-03",
+    "question": "MFC-L2805DW의 피크 소비 전력은 얼마입니까?",
+    "type": "spec",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 622
+      }
+    ],
+    "key_facts": [
+      [
+        "920W",
+        "920 W",
+        "920와트"
+      ]
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "peak_power",
+        "models": [
+          "MFC-L2805DW"
+        ],
+        "item": "소비 전력",
+        "condition": "피크",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p622#06"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "MFC-L2805DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "MFC-L2805DW",
+        "items": [
+          "소비 전력",
+          "전력"
+        ],
+        "values": [
+          "920"
+        ],
+        "unit": "W",
+        "conditions": [
+          "피크"
+        ]
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-04",
+    "question": "MFC-L2885DW의 보관 시 허용 온도 범위는 얼마입니까?",
+    "type": "spec",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 624
+      }
+    ],
+    "key_facts": [
+      [
+        "0°C~40°C",
+        "0~40°C",
+        "0℃~40℃",
+        "0~40℃",
+        "0도~40도",
+        "0~40도",
+        "0°C에서40°C",
+        "0°C부터40°C",
+        "0℃에서40℃",
+        "0℃부터40℃",
+        "0도에서40도",
+        "0도부터40도"
+      ]
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "storage_temperature",
+        "models": [
+          "MFC-L2885DW"
+        ],
+        "item": "온도",
+        "condition": "보관",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p624#06"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "MFC-L2885DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "MFC-L2885DW",
+        "items": [
+          "온도"
+        ],
+        "values": [
+          "0",
+          "40"
+        ],
+        "unit": "°C",
+        "conditions": [
+          "보관"
+        ]
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-05",
+    "question": "MFC-L2805DW에서 저소음 모드로 인쇄할 때 소비 전력은 얼마입니까?",
+    "type": "spec",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 622
+      }
+    ],
+    "key_facts": [
+      [
+        "270W",
+        "270와트"
+      ]
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "quiet_print_power",
+        "models": [
+          "MFC-L2805DW"
+        ],
+        "item": "소비 전력",
+        "condition": "저소음 인쇄 · 25 °C · 각주 2의 네트워크 연결 조건",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p622#09",
+            "MAN-LASER-CVL2508#p624#11"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "MFC-L2805DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "MFC-L2805DW",
+        "items": [
+          "소비 전력",
+          "전력"
+        ],
+        "values": [
+          "270"
+        ],
+        "unit": "W",
+        "conditions": [
+          "저소음",
+          "인쇄"
+        ],
+        "qualifiers": [
+          "25°C"
+        ]
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-06",
+    "question": "HL-L2464DW와 MFC-L2805DW 중 유선 LAN(이더넷)을 지원하는 모델은 무엇입니까?",
+    "type": "model_distinction",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 627
+      }
+    ],
+    "key_facts": [
+      "MFC-L2805DW"
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "lan_scope",
+        "models": [
+          "HL-L2464DW",
+          "MFC-L2805DW"
+        ],
+        "item": "유선 LAN",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p627#15"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "HL-L2464DW",
+      "MFC-L2805DW"
+    ],
+    "model_claims": [
+      {
+        "model": "HL-L2464DW",
+        "supported": false
+      },
+      {
+        "model": "MFC-L2805DW",
+        "supported": true
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-07",
+    "question": "HL-L2464DW와 DCP-L2640DW의 본체 중량은 각각 얼마입니까?",
+    "type": "model_distinction",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 623
+      }
+    ],
+    "key_facts": [
+      [
+        "10.1kg",
+        "10.1킬로그램"
+      ],
+      [
+        "11.4kg",
+        "11.4킬로그램"
+      ]
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "hl_weight",
+        "models": [
+          "HL-L2464DW"
+        ],
+        "item": "중량",
+        "condition": "비품 포함",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p623#09"
+          ]
+        ]
+      },
+      {
+        "id": "dcp_weight",
+        "models": [
+          "DCP-L2640DW"
+        ],
+        "item": "중량",
+        "condition": "비품 포함",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p623#10"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "HL-L2464DW",
+      "DCP-L2640DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "HL-L2464DW",
+        "items": [
+          "중량",
+          "무게",
+          "HL-L2464DW"
+        ],
+        "values": [
+          "10.1"
+        ],
+        "unit": "kg"
+      },
+      {
+        "model": "DCP-L2640DW",
+        "items": [
+          "중량",
+          "무게",
+          "DCP-L2640DW"
+        ],
+        "values": [
+          "11.4"
+        ],
+        "unit": "kg"
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-08",
+    "question": "MFC-L2885DW의 팩스 스캔 너비와 인쇄 너비는 각각 얼마입니까?",
+    "type": "compound",
+    "gold_evidence": [
+      {
+        "document_id": "MAN-LASER-CVL2508",
+        "pdf_page": 625
+      }
+    ],
+    "key_facts": [
+      [
+        "208mm",
+        "208밀리"
+      ],
+      [
+        "207.4mm",
+        "207.4밀리"
+      ]
+    ],
+    "answerable": true,
+    "source_review": "pdf_reviewed",
+    "evidence_groups": [
+      {
+        "id": "fax_scan_width",
+        "models": [
+          "MFC-L2885DW"
+        ],
+        "item": "스캔 너비",
+        "condition": "팩스 최대값",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p625#07"
+          ]
+        ]
+      },
+      {
+        "id": "fax_print_width",
+        "models": [
+          "MFC-L2885DW"
+        ],
+        "item": "인쇄 너비",
+        "condition": "팩스 최대값",
+        "alternatives": [
+          [
+            "MAN-LASER-CVL2508#p625#07"
+          ]
+        ]
+      }
+    ],
+    "evidence_models": [
+      "MFC-L2885DW"
+    ],
+    "reviewed_claims": [
+      {
+        "model": "MFC-L2885DW",
+        "items": [
+          "스캔 너비",
+          "스캔 폭"
+        ],
+        "values": [
+          "208"
+        ],
+        "unit": "mm"
+      },
+      {
+        "model": "MFC-L2885DW",
+        "items": [
+          "인쇄 너비",
+          "인쇄 폭"
+        ],
+        "values": [
+          "207.4"
+        ],
+        "unit": "mm"
+      }
+    ]
+  },
+  {
+    "query_id": "DEV-09",
+    "question": "DCP-T830DW의 공식 A/S 센터 운영 시간은 몇 시부터 몇 시까지입니까?",
+    "type": "insufficient_info",
+    "gold_evidence": [],
+    "answerable": false
+  },
+  {
+    "query_id": "DEV-10",
+    "question": "MFC-L2805DW의 누적 국내 판매량은 몇 대입니까?",
+    "type": "insufficient_info",
+    "gold_evidence": [],
+    "answerable": false
+  }
+]

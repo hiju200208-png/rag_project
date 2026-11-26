@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
+from decimal import Decimal
 from statistics import mean
 
 from src.common.config import EVIDENCE_SCORED, HIT_K
@@ -45,16 +47,112 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", "", text or "").lower()
 
 
-def answer_score(answer: str | None, key_facts: list) -> float | None:
-    """key_facts 항목 하나는 문자열 또는 '이 중 하나' 목록. 공백 무시 포함 여부."""
+_INLINE_SOURCE_ID = re.compile(r"\[(?:MAN|QSG)-[A-Z0-9-]+#p\d+#\d+\]", re.I)
+_THOUSANDS = re.compile(r"(?<![\d,])\d{1,3}(?:,\d{3})+(?![\d,])")
+
+
+def _answer_text_for_scoring(text: str | None) -> str:
+    # Numeric page/row identifiers are not answer facts. Do not remove [메뉴] etc.
+    text = _INLINE_SOURCE_ID.sub("", text or "")
+    return _THOUSANDS.sub(lambda m: m.group().replace(",", ""), text)
+
+
+SCORER_REVISION = "day4-equivalence-v2"
+
+_COUNT_WORDS = {"한": "1", "두": "2", "세": "3", "네": "4", "다섯": "5", "여섯": "6",
+                "일곱": "7", "여덟": "8", "아홉": "9", "열": "10"}
+_COUNT_RE = re.compile(r"(?<![가-힣A-Za-z0-9])(" + "|".join(_COUNT_WORDS) +
+                       r")\s*(자리|회|개|장|매|단계|시간|쪽)(?![가-힣]*[A-Za-z0-9])")
+
+
+def _equivalent_text(text: str | None) -> str:
+    value = unicodedata.normalize("NFKC", _answer_text_for_scoring(text))
+    value = _COUNT_RE.sub(lambda m: _COUNT_WORDS[m[1]] + m[2], value)
+    # Typography only; no cross-unit dimensional conversion or rounding.
+    value = re.sub(r"(?<=\d)\s*(?:gsm|g\s*/\s*m2)(?![A-Za-z0-9])", " g/m2", value, flags=re.I)
+    value = re.sub(r"(?<=\d)\s*[–—〜∼~]\s*(?=\d)", "-", value)
+    value = value.replace("−", "-")
+    return value
+
+
+# Match complete numeric tokens, not substrings of other numbers or model IDs.
+# ASCII letters immediately after a numeric token are allowed only for a
+# recognized measurement unit. A bare numeric label cannot verify unit or
+# model scope; use structured claims for those requirements.
+_BARE_NUMBER = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
+_NUMBER_TOKEN = re.compile(r"(?<![0-9A-Za-z.+-])[+-]?[0-9]+(?:\.[0-9]+)?(?![0-9]|[.,]\d)")
+_NUMBER_RANGE = re.compile(
+    r"(?<![0-9A-Za-z.+-])([+-]?[0-9]+(?:\.[0-9]+)?)\s*-\s*"
+    r"([+-]?[0-9]+(?:\.[0-9]+)?)(?![0-9]|[.,]\d)")
+_MEASUREMENT_SUFFIX = re.compile(
+    r"(?:g/m2|kwh|wh|mah|khz|mhz|ghz|mm|cm|km|kg|mg|ml|ms|dpi|ppm|ipm|gsm|"
+    r"kb|mb|gb|tb|hz|kw|mw|mv|ma|db|in|m|g|l|s|h|w|v|a)(?![a-z0-9])", re.I)
+
+
+def _bare_number_matches(answer: str, expected: str) -> bool:
+    target = Decimal(expected)
+    # The right endpoint in a recognized range is not a negative number.
+    # Standalone signed numbers still preserve their sign.
+    for match in _NUMBER_RANGE.finditer(answer):
+        tail = answer[match.end():]
+        if tail and re.match(r"[a-z]", tail, re.I) and not _MEASUREMENT_SUFFIX.match(tail):
+            continue
+        if target in (Decimal(match[1]), Decimal(match[2])):
+            return True
+    for match in _NUMBER_TOKEN.finditer(answer):
+        tail = answer[match.end():]
+        if tail and re.match(r"[a-z]", tail, re.I) and not _MEASUREMENT_SUFFIX.match(tail):
+            continue
+        if Decimal(match.group()) == target:
+            return True
+    return False
+
+
+def _fact_matches(answer: str, fact: str) -> bool:
+    needle = _norm(_equivalent_text(fact))
+    if not needle:
+        return False
+    if _BARE_NUMBER.fullmatch(needle):
+        return _bare_number_matches(answer, needle)
+    # Keep answer word boundaries before matching numbers. Compacting the
+    # whole answer first would join "PIN 4자리" into "PIN4자리".
+    pieces = re.findall(r"[0-9]+(?:\.[0-9]+)*|[^0-9]", needle)
+    pattern = r"\s*".join(re.escape(part) for part in pieces)
+    if needle[0].isdigit():
+        pattern = r"(?<![0-9A-Za-z.+-])" + pattern
+    if needle[-1].isdigit():
+        pattern += r"(?![0-9A-Za-z]|[.,]\d)"
+    # Exact explicit support predicates cannot be credited in a negative
+    # clause merely because they share a substring. Other semantic labels
+    # still require manual review rather than inferred synonyms.
+    positive = needle in {"지원", "지원합니다", "가능", "가능합니다", "사용가능"}
+    for match in re.finditer(pattern, answer, re.I):
+        if positive:
+            start = max(answer.rfind(sep, 0, match.start()) for sep in ("\n", ".", ";", "!", "?")) + 1
+            end = min([pos for sep in ("\n", ".", ";", "!", "?")
+                       if (pos := answer.find(sep, match.end())) >= 0] or [len(answer)])
+            clause = _norm(answer[start:end])
+            if NEG_RE.search(clause) or "불가능" in clause or "할수없" in clause:
+                continue
+        return True
+    return False
+
+
+def legacy_answer_score(answer: str | None, key_facts: list) -> float | None:
     if not key_facts:
         return None
-    a = _norm(answer or "")
-    hit = 0
-    for fact in key_facts:
-        options = fact if isinstance(fact, list) else [fact]
-        hit += any(_norm(o) in a for o in options)
-    return hit / len(key_facts)
+    a = _norm(_answer_text_for_scoring(answer))
+    return sum(any(_norm(_answer_text_for_scoring(o)) in a
+                   for o in (fact if isinstance(fact, list) else [fact])) for fact in key_facts) / len(key_facts)
+
+
+def answer_score(answer: str | None, key_facts: list) -> float | None:
+    """Conservative orthographic equivalence, still an internal partial-credit estimator."""
+    if not key_facts:
+        return None
+    a = _equivalent_text(answer).lower()
+    return sum(any(_fact_matches(a, o) for o in (fact if isinstance(fact, list) else [fact]))
+               for fact in key_facts) / len(key_facts)
 
 
 # ------------------------------------------------------------------ 모델별 지원 판정 (model_claims)
@@ -101,7 +199,7 @@ def model_claims_score(answer: str | None, claims: list[dict]) -> float | None:
     """모델별 지원 여부 판정이 맞은 비율. 같은 모델의 구간이 서로 반대로 말하면 오답."""
     if not claims:
         return None
-    segs = _model_segments(answer or "")
+    segs = _model_segments(_answer_text_for_scoring(answer))
     pols: list[bool | None] = [_polarity(text) for _, text in segs]
     # "A와 B 모두 지원"처럼 모델 뒤가 접속어뿐인 구간은 다음 구간의 판정을 따른다.
     for i in range(len(segs) - 2, -1, -1):
@@ -213,6 +311,21 @@ def _avg(xs: list[float]) -> float | None:
     return sum(xs) / len(xs) if xs else None
 
 
+def reported_tokens(row: dict) -> tuple[int | None, str]:
+    usage = row.get("usage")
+    if usage is None:
+        return None, "missing"
+    if not isinstance(usage, dict):
+        return None, "invalid"
+    values = [usage.get(key) for key in ("input_tokens", "output_tokens", "total_tokens")]
+    if any(value is None for value in values):
+        return None, "missing"
+    if any(type(value) is not int or value < 0 for value in values):
+        return None, "invalid"
+    input_tokens, output_tokens, total = values
+    return (total, "reported") if input_tokens + output_tokens == total else (None, "mismatch")
+
+
 def summarize(rows: list[dict]) -> dict:
     """rows는 scores가 채워진 로그. 반환값은 지표 8종 + 추정 Composite."""
     n = len(rows)
@@ -226,7 +339,11 @@ def summarize(rows: list[dict]) -> dict:
     chunk_hits = [r["scores"].get("hit5_chunk") for r in answerable
                   if r["scores"].get("hit5_chunk") is not None]
     lat = [r["latency_ms"] for r in rows if r["scores"]["completed"]]
-    tokens = [(r.get("usage") or {}).get("total_tokens") or 0 for r in rows]
+    all_lat = [v for r in rows if type(v := r.get("latency_ms")) in (int, float)
+               and math.isfinite(v) and v >= 0]
+    usage = [reported_tokens(r) for r in rows]
+    tokens = [total for total, _ in usage if total is not None]
+    unanswerable = [r["scores"] for r in rows if not r.get("answerable", True)]
 
     answer_acc = _avg(ans_scored)
     evidence_acc = _avg(ev)
@@ -245,6 +362,13 @@ def summarize(rows: list[dict]) -> dict:
         "hit_at_5_chunk": _avg([float(h) for h in chunk_hits]),  # gold_chunk_ids 라벨이 있는 문항만
         "hit_chunk_n": len(chunk_hits),
         "abstention_accuracy": _avg([float(s["abstain_ok"]) for s in sc]),
+        "correct_abstention_rate": _avg([float(s["abstain_ok"]) for s in unanswerable]),
+        "correct_abstention_n": len(unanswerable),
+        "false_answers": sum(s["completed"] and not s["abstained"] for s in unanswerable),
+        "internal_evidence_accuracy": _avg([
+            r["scores"]["evidence"] if r["scores"]["evidence"] is not None else 0.0
+            for r in answerable
+        ]),
         "unjust_refusals": sum(s["unjust_refusal"] for s in sc),
         "success_rate": _avg([float(s["completed"]) for s in sc]),
         "timeout_rate": _avg([float(r["kind"] == "timeout") for r in rows]),
@@ -259,6 +383,14 @@ def summarize(rows: list[dict]) -> dict:
             "p95": percentile(lat, 95),
             "max": max(lat) if lat else None,
         },
-        "tokens_per_item": _avg([float(t) for t in tokens]),
+        "latency_all_outcomes_ms": {
+            "measured": len(all_lat), "missing": n - len(all_lat),
+            "p50": percentile(all_lat, 50), "p95": percentile(all_lat, 95),
+            "max": max(all_lat, default=None),
+        },
+        "tokens_per_item": _avg(tokens) if len(tokens) == n else None,
+        "reported_tokens_per_measured_item": _avg(tokens),
+        "usage_counts": {status: sum(state == status for _, state in usage)
+                         for status in ("reported", "missing", "invalid", "mismatch")},
         "composite_estimate": composite,
     }

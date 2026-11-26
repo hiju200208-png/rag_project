@@ -13,7 +13,7 @@ from functools import lru_cache
 
 from fastapi import FastAPI, HTTPException
 
-from src.common import usage_audit
+from src.common import request_budget, usage_audit
 from src.common.config import EMBEDDING, GENERATION, ROOT
 from src.common.schemas import (
     ABSTAIN_STATUSES,
@@ -68,8 +68,15 @@ def git_short_sha() -> str:
 
 
 @app.get("/health")
-def health() -> dict:
-    return {"status": "ok", "commit": git_short_sha()}
+def health(manifest: bool = False) -> dict:
+    body = {"status": "ok", "commit": git_short_sha()}
+    if manifest:
+        if os.environ.get("RAG_RUNTIME_MANIFEST") != "1":
+            raise HTTPException(status_code=404)
+        from src.ops.runtime_manifest import snapshot
+
+        body["runtime_manifest"] = snapshot()
+    return body
 
 
 def to_runner(r: AgentResult) -> InvokeResponse:
@@ -104,30 +111,32 @@ def invoke(req: InvokeRequest) -> InvokeResponse:
     from src.retrieval import telemetry
 
     started = time.perf_counter()
-    with (
-        usage_audit.capture(
+    with request_budget.capture(), telemetry.capture() as trace:
+        with telemetry.span("usage_audit"), usage_audit.capture(
             getattr(req, "request_id", None), path=request_log.LOG_PATH.with_name("usage_audit.jsonl"),
             store=request_log.usage_audit_store(),
-        ) as audit,
-        telemetry.capture() as trace,
-    ):
-        result = answer(req.question)
-        audit.reconcile(result.metrics.input_tokens, result.metrics.output_tokens)
-    grounding_failure = is_grounding_failure(result)
-    if is_abstainable_failure(result):
-        # 근거로 입증하지 못한 답·재생성까지 빈 답은 장애(500)가 아니라 보류다. 사용한 토큰은 그대로 보고한다.
-        # RateLimit·연결 실패 같은 다른 LLM 장애는 아래에서 그대로 500 (Runner 재시도 대상).
-        result = result.model_copy(update={
-            "status": Status.INSUFFICIENT_EVIDENCE,
-            "answer": "제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
-            "citations": [],
-        })
-    if result.status in ERROR_STATUSES:
-        code = 504 if result.status == Status.TIMEOUT else 500
-        _log_request(req, result, code, grounding_failure, started, trace.snapshot(), audit.invocation_id)
-        raise HTTPException(status_code=code, detail=result.status.value)
-    _log_request(req, result, 200, grounding_failure, started, trace.snapshot(), audit.invocation_id)
-    return to_runner(result)
+        ) as audit:
+            result = telemetry.observe("pipeline", answer, req.question)
+            audit.reconcile(result.metrics.input_tokens, result.metrics.output_tokens)
+        with telemetry.span("api_response_prepare"):
+            grounding_failure = is_grounding_failure(result)
+            if is_abstainable_failure(result):
+                result = result.model_copy(update={
+                    "status": Status.INSUFFICIENT_EVIDENCE,
+                    "answer": "제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+                    "citations": [],
+                })
+        if result.status in ERROR_STATUSES:
+            code = 504 if result.status == Status.TIMEOUT else 500
+            _log_request(req, result, code, grounding_failure, started, trace.snapshot(), audit.invocation_id)
+            raise HTTPException(status_code=code, detail=result.status.value)
+        try:
+            response = telemetry.observe("api_response_prepare", to_runner, result)
+        except Exception:
+            _log_request(req, result, 500, grounding_failure, started, trace.snapshot(), audit.invocation_id)
+            raise
+        _log_request(req, result, 200, grounding_failure, started, trace.snapshot(), audit.invocation_id)
+        return response
 
 
 def _log_request(req: InvokeRequest, result: AgentResult, http_status: int, grounding_failure: bool,

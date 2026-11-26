@@ -38,13 +38,13 @@ Safety rules
 - The final list must contain every protected id, else fallback (defensive).
 - Order follows the existing rank; linked chunks are placed right after their
   root. Each chunk keeps its own document and PDF page range (no merging).
-- Budget is a chunk count only. Token/char budget is validated in D07 integration
-  (context_chars / baseline_chars are diagnostics, not limits).
+- Optional token estimates are supplied by the caller using its own Context renderer.
+  Fallback does not certify that the baseline meets either budget.
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from src.retrieval.structure import LinkResult, StructureRecord
@@ -91,6 +91,7 @@ class PackResult:
     context_chars: int = 0
     baseline_chars: int = 0
     mismatches: tuple[str, ...] = ()        # e.g. "record:a|chunk:ra|applicable_models"
+    estimated_tokens: int | None = None
 
 
 def _norm(term: str) -> str:
@@ -166,8 +167,10 @@ def _text_key(text: str) -> str:
 
 
 def _key(chunk) -> tuple:
-    return (_text_key(chunk.text), tuple(chunk.applicable_models or ()),
-            chunk.document_id, chunk.pdf_page, getattr(chunk, "pdf_page_end", None))
+    return (_text_key(chunk.text), tuple(sorted(chunk.applicable_models or ())),
+            chunk.document_id, chunk.pdf_page, getattr(chunk, "pdf_page_end", None),
+            getattr(chunk, "section", None), getattr(chunk, "source_url", None),
+            getattr(chunk, "version", None))
 
 
 def _chars(ids, lookup) -> int:
@@ -198,9 +201,13 @@ def _unmet(requirements: Sequence[PackRequirement], groups) -> tuple[str, ...]:
 
 def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
                  lookup: Mapping[str, object], *, requirements: Sequence[PackRequirement],
-                 link: LinkResult | None, limit: int) -> PackResult:
+                 link: LinkResult | None, limit: int, token_budget: int | None = None,
+                 estimate_tokens: Callable[[tuple[str, ...]], int] | None = None) -> PackResult:
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive int")
+    if token_budget is not None and (type(token_budget) is not int or token_budget < 1
+                                     or estimate_tokens is None):
+        raise ValueError("token_budget requires a positive limit and estimator")
     baseline = tuple(dict.fromkeys(baseline_ids))
     base_ok = all(c in lookup for c in baseline)
     base_chars = _chars(baseline, lookup) if base_ok else 0
@@ -252,6 +259,25 @@ def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
     if len(protected) > limit:
         return fallback("required_over_budget")
 
+    # Rank groups by existing retrieval order. Every trial is estimated in final order.
+    members = {root: sorted(ms, key=pos) for root, ms in links_of.items()}
+    attached = {m for ms in members.values() for m in ms}
+
+    def ordered(fill: Sequence[str]) -> tuple[str, ...]:
+        heads = sorted((c for c in (*protected, *fill) if c not in attached or c in members), key=pos)
+        return tuple(dict.fromkeys(c for head in heads for c in (head, *members.get(head, ()))))
+
+    def estimate(ids: tuple[str, ...]) -> int | None:
+        count = estimate_tokens(ids) if estimate_tokens is not None else None
+        if estimate_tokens is not None and (type(count) is not int or count < 0):
+            raise ValueError("token estimator must return a nonnegative integer")
+        return count
+
+    out = ordered(())
+    tokens = estimate(out)
+    if token_budget is not None and tokens > token_budget:
+        return fallback("required_over_token_budget")
+
     # Fill remaining slots in baseline order; protected chunks are never dropped.
     keys = {_key(lookup[c]) for c in protected}
     fill = []
@@ -263,22 +289,14 @@ def pack_context(ranked_ids: Sequence[str], baseline_ids: Sequence[str],
         k = _key(lookup[cid])
         if k in keys:
             continue  # identical text, models, document and pages
+        trial = ordered((*fill, cid))
+        trial_tokens = estimate(trial)
+        if token_budget is not None and trial_tokens > token_budget:
+            continue
         keys.add(k)
         fill.append(cid)
-
-    # Order by rank; each root is followed by its linked chunks (by rank, then id).
-    members = {root: sorted(ms, key=pos) for root, ms in links_of.items()}
-    attached = {m for ms in members.values() for m in ms}
-    heads = sorted((c for c in (*protected, *fill) if c not in attached or c in members), key=pos)
-    order: list[str] = []
-    for c in heads:
-        if c not in order:
-            order.append(c)
-        for m in members.get(c, ()):
-            if m not in order:
-                order.append(m)
-    out = tuple(order)
+        out, tokens = trial, trial_tokens
     if not set(protected) <= set(out) or len(out) > limit:
         return fallback("protected_not_in_output")
     return PackResult("packed", out, protected, (), "required_groups_protected",
-                      _sources(out, lookup), _chars(out, lookup), base_chars)
+                      _sources(out, lookup), _chars(out, lookup), base_chars, estimated_tokens=tokens)

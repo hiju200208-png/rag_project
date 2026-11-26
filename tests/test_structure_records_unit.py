@@ -334,3 +334,95 @@ def test_extract_page_keeps_real_footnote_after_unit_exponent():
     data = sr.extract_page(page)
     assert sorted((m["cell"], m["markers"]) for m in data.marked) == [("60 - 163 g/m2", [1]), ("용지 출력", [2])]
     # 지수만 있던 줄("용지: 80 g/m2")은 각주 표시 칸이 아니다
+
+
+# ---- 11/26 강 심화 055 · 057: 나뉜 행 · 칸 이름과 값이 한 줄인 칸
+TARGETS = {"DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"}  # 대상 밖 T735 · T935는 투영에서 빠짐
+def _one_note_page(cell):
+    return PageData(marked=[row(100, cell, [1])], blocks=[[note(200, 1, "297mm보다 큰 문서는 한 장씩")]],
+                    lines=[cell_line(100, sup=True), cell_line(150)], tables=[T1])
+
+
+def test_one_pdf_cell_split_into_model_group_lines_links_every_line():
+    # 잉크젯 459쪽 "ADF 길이 1" 칸 하나 → 청크 T730 줄(#07) · T830 줄(#08): 둘 다 같은 각주에 연결 · 검증
+    recs, _ = link_document(DOC, {1: _one_note_page("ADF 길이")}, by_page(
+        chunk("07", "문서 크기 › ADF 길이 1 (DCP-T730DW, DCP-T735DW): 210 - 355.6mm", models=("DCP-T730DW",)),
+        chunk("08", "문서 크기 › ADF 길이 1 (DCP-T830DW, MFC-T930DW): 148 - 355.6mm",
+              models=("DCP-T830DW", "MFC-T930DW")),
+        chunk("10", "1 297mm보다 큰 문서는 한 장씩", ctype="text",
+              models=("DCP-T730DW", "DCP-T830DW", "MFC-T930DW"))), TARGETS)
+    rows = rows_of(recs)
+    for cid in ("07", "08"):
+        r = rows[f"{DOC}#p1#{cid}/L1"]
+        assert r["verified"] and r["linked_record_ids"] == [f"{DOC}#p1#{cid}/L1/fn1"]
+
+
+@pytest.mark.parametrize("lines", [
+    # 모델 목록 괄호가 없는 줄: 같은 글자가 다른 행에 또 나온 것 → 나뉜 행으로 보지 않는다
+    ["문서 크기 › ADF 길이 1: 210mm", "스캔 › ADF 길이: 148mm"],
+    # 괄호를 뺀 이름이 다름
+    ["ADF 길이 1 (DCP-T730DW): 210mm", "ADF 길이 최대 (DCP-T830DW): 148mm"],
+    # 모델이 겹침: 같은 모델의 두 줄은 다른 행
+    ["ADF 길이 1 (DCP-T830DW): 210mm", "ADF 길이 1 (DCP-T830DW): 148mm"],
+])
+def test_split_row_needs_model_list_same_label_disjoint_models(lines):
+    cand = [({"applicable_models": ["DCP-T830DW" if "T830" in ln else "DCP-T730DW"]}, 0, ln) for ln in lines]
+    assert not sr._split_row(cand)
+
+
+def test_cell_with_label_and_value_on_one_pdf_line_matches_chunk_line_with_colon():
+    # 레이저 626쪽 "첫 복사본 출력 시간 1 23 °C 에서 10초 미만": PDF 칸 글자에 콜론이 없다
+    recs, _ = link_document(DOC, {1: _one_note_page("첫 복사본 출력 시간23 °C 에서 10초 미만")}, by_page(
+        chunk("13", "복사본 정렬: 예\n첫 복사본 출력 시간 1: 23 °C 에서 10초 미만"),
+        chunk("14", "1 297mm보다 큰 문서는 한 장씩", ctype="text")))
+    r = rows_of(recs)[f"{DOC}#p1#13/L2"]
+    assert r["verified"] and r["linked_record_ids"] == [f"{DOC}#p1#13/L2/fn1"]
+
+
+def test_colon_free_match_is_fallback_only():
+    # 원래 방식으로 후보가 있으면 콜론을 뺀 비교로 넓히지 않는다 (순서 대응이 깨져 다른 줄에 붙는 것 방지)
+    recs, _ = link_document(DOC, {1: _one_note_page("복사")}, by_page(
+        chunk("01", "복사 1: 약 16W\n복사:속도 빠름"),
+        chunk("02", "1 297mm보다 큰 문서는 한 장씩", ctype="text")))
+    assert set(rows_of(recs)) == {f"{DOC}#p1#01/L1"}
+
+
+def _split(lines, sections=None):
+    """(줄, 적용 모델) → _split_row 후보."""
+    sections = sections or ["부록 > 사양 › 문서 크기 사양"] * len(lines)
+    return [({"applicable_models": list(models), "section": sec}, 0, ln)
+            for (ln, models), sec in zip(lines, sections)]
+
+
+T730_LINE = "ADF 길이 1 (DCP-T730DW, DCP-T735DW): 210mm"
+T830_LINE = "ADF 길이 1 (DCP-T830DW, MFC-T930DW, MFC-T935DW): 148mm"
+
+
+def test_split_row_projects_bracket_models_onto_targets():
+    assert sr._split_row(_split([(T730_LINE, ["DCP-T730DW"]), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])]), TARGETS)
+
+
+@pytest.mark.parametrize("lines,sections", [
+    # 괄호 모델과 적용 모델이 뒤바뀜 (#88 리뷰 P1 반례)
+    ([(T730_LINE, ["DCP-T830DW", "MFC-T930DW"]), (T830_LINE, ["DCP-T730DW"])], None),
+    # 적용 모델이 비어 있음
+    ([(T730_LINE, []), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])], None),
+    # 괄호가 대상 밖 모델뿐 (투영하면 빈 집합)
+    ([("ADF 길이 1 (DCP-T735DW): 210mm", []), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])], None),
+    # 같은 이름 · 다른 절의 표 행
+    ([(T730_LINE, ["DCP-T730DW"]), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])],
+     ["부록 > 사양 › 문서 크기 사양", "부록 > 사양 › 스캐너 사양"]),
+])
+def test_split_row_rejects_model_mismatch_empty_and_other_section(lines, sections):
+    assert not sr._split_row(_split(lines, sections), TARGETS)
+
+
+@pytest.mark.parametrize("line,key", [
+    ("첫 복사본 출력 시간 1: 23 °C 에서 10초 미만", "첫복사본출력시간23°C에서10초미만"),
+    ("비율: 1:2", "비율1:2"),          # 값 안의 콜론은 유지 (#88 리뷰 P2 반례)
+    ("시각 3: 10:30", "시각10:30"),
+    ("콜론 없는 줄", "콜론없는줄"),
+])
+def test_line_key_drops_only_first_separator_colon(line, key):
+    assert sr._line_key(line) == key
+    assert sr._line_key("비율: 1:2") != sr._line_key("비율12")

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "corpus_fingerprint": "eb40072bd2ddb418dbad11e8040b979a07bc012d88e047f252cc37d3d6cfd397",
+  "relations": [
+    {
+      "root": "MAN-LASER-CVL2508#p622#09/L1",
+      "pdf_sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280",
+      "records": {
+        "MAN-LASER-CVL2508#p622#09/L1": "53eb4301b3fc1bfbf180807b96b6d41c5363301983679f064d650572cd8612fa",
+        "MAN-LASER-CVL2508#p622#09/L1/fn2": "c08aa59bc70f98f5c505f6f1ed520ad921a7912c29ffa9ba612d1094efe03e30"
+      },
+      "review": "General Specifications table continues across PDF pages 622–624; superscript 2 points to note 2 immediately beneath the continuation, before the next table."
+    }
+  ]
+}
