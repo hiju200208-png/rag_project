@@ -644,10 +644,13 @@ def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
     monkeypatch.setitem(config.GENERATION, "day4_compact_verified", True)
     monkeypatch.setitem(config.GENERATION, "verified_context_records", "synthetic")
     monkeypatch.setitem(config.GENERATION, "prompt_version", "v2")
-    monkeypatch.setattr(integration, "analyze", lambda _: NS(
-        requested_models=(MODEL,), unresolved_mentions={}, compared_families=(),
-        fallback_required=True, fallback_reasons=("no_intent_matched",), relation_types=(),
-        requirements=()))
+    # Real analyzer: the handset phrase produces mutually_exclusive, so
+    # this test also exercises the scoped integration gate.
+    analysis = integration.analyze(q)
+    assert set(analysis.requested_models) == {MODEL}
+    if scenario == "model_table":
+        assert "mutually_exclusive" in analysis.relation_types
+    monkeypatch.setitem(config.GENERATION, "day4_compound_context", True)
     monkeypatch.setattr(integration, "context_requirements", lambda _: ())
     monkeypatch.setattr(integration, "load_bundle", lambda: NS(
         lookup={c.chunk_id: c for c in corpus}, fingerprint="synthetic"))
@@ -666,3 +669,13 @@ def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
         assert check["original_hybrid_rank"] > 2
         assert 1 <= check["sdk_context_position"] <= 2
         assert MODEL in check["applicable_models"]
+
+
+    if scenario == "model_table":
+        from src.generation.answer import _context
+        monkeypatch.setitem(config.GENERATION, "day4_scoped_context", True)
+        mixed = q + " 그리고 양면 인쇄와 무선 기능을 동시에 사용할 수 없나요?"
+        blocked = integration.select(mixed, ranked, ranked[:2], limit=2,
+                                     render=_context, models=[MODEL])
+        assert blocked.policy == "baseline"
+        assert ids(blocked.chunks) == ids(ranked[:2])
