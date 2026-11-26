@@ -104,6 +104,7 @@ RETRIEVAL = {
                  # 쪽을 넘어 끊긴 절차용. 0이면 끔
                  "procedure_next_step": {"window": 0},
                  # B05: lexical candidate diagnosis, prefix context, bounded recovery; validate before enabling.
+                 "error_message_expansion": os.environ.get("RAG_PR86_ERROR_MESSAGE_EXPANSION") == "1",
                  "adaptive_retrieval": False},
     # C: B 후보를 gpt-6-luna로 재정렬 (공지: LLM 기반 Reranking도 공식 생성 모델만 허용).
     # 로컬 cross-encoder(bge-reranker 등)는 허용 여부가 불명확해 쓰지 않는다.
@@ -136,6 +137,7 @@ GENERATION = {
     "prompt_version": "v2" if os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1" else "v1",
     # Local experiment only. Defaults preserve the validated baseline.
     "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",
+    "pr86_scope_rules": os.environ.get("RAG_PR86_SCOPE_RULES") == "1",
     "day4_source_scope": os.environ.get("RAG_DAY4_SOURCE_SCOPE") == "1",
     "day4_compact_verified": os.environ.get("RAG_DAY4_COMPACT_VERIFIED") == "1",
     "day4_input_target_tokens": 4000,  # local estimate, not provider token count

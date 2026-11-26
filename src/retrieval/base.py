@@ -366,6 +366,10 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
     # 질의 재작성: 사용자 말투("화면"·"무거워요")에 설명서 용어("LCD"·"무게 중량") 토큰을 덧붙인다 (BM25만)
     synonyms = expansion_tokens(query) if cfg.get("query_synonyms", False) else []
+    if cfg.get("error_message_expansion", False):
+        from src.retrieval.message_expansion import message_expansion_tokens
+
+        synonyms = synonyms + message_expansion_tokens(query, store, models)
     extra = extra + synonyms
     lexical = telemetry.observe("bm25", bm25.search, query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
     semantic = telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["vector_k"], models=models or None)

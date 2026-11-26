@@ -868,6 +868,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             requested_models=outside,
         )
 
+    # #86 candidate: opt-in only; validated Day-4 configuration leaves it off.
+    if GENERATION.get("pr86_scope_rules", False):
+        from src.generation.scope_rules import check
+
+        decision = check(question)
+        if decision is not None:
+            result = _base_result(status=Status.INSUFFICIENT_EVIDENCE,
+                                  answer_text=decision.message, requested_models=requested_models)
+            result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            return result
+
     from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
     # 비교 질문은 max_context_chunks_comparison, 검색(B05)이 더 넓게 정하면 그쪽을 따른다
