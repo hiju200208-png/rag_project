@@ -14,7 +14,7 @@ from pathlib import Path
 
 from src.common import config
 from src.retrieval.context_requirements import context_requirements
-from src.retrieval import compound_context, fax_context
+from src.retrieval import compound_context, fax_context, scoped_evidence
 from src.retrieval.query_understanding import analyze
 from src.retrieval.verified_context import prepare_bundle, pack_verified_conditional
 
@@ -92,7 +92,7 @@ def load_bundle():
                    os.environ.get("RAG_DAY4_REMOTE_PINNED") == "1")
 
 
-def select(question: str, ranked, baseline, *, limit: int, render, models) -> ContextSelection:
+def _select_existing(question: str, ranked, baseline, *, limit: int, render, models) -> ContextSelection:
     """Protect only approved groups; do not claim coverage on fallback."""
     base = ContextSelection(tuple(baseline))
     if not packing_requested():
@@ -166,3 +166,31 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
                             "verified_conditional", packed.pack.reason,
                             packed.pack.protected_ids, packed.structural_additions,
                             packed.structure_evidence_fingerprint)
+
+
+def select(question: str, ranked, baseline, *, limit: int, render, models) -> ContextSelection:
+    """Keep existing reviewed groups first; scoped original sources are fallback candidates."""
+    existing = _select_existing(question, ranked, baseline, limit=limit, render=render, models=models)
+    if (existing.policy != "baseline" or existing.protected_ids or not packing_requested()
+            or not config.GENERATION.get("day4_scoped_context") or len(models) != 1):
+        return existing
+    analysis = analyze(question)
+    kind = scoped_evidence.classify(question)
+    if (not kind or set(analysis.requested_models) != set(models)
+            or analysis.unresolved_mentions or analysis.compared_families
+            or set(analysis.fallback_reasons) - {"no_intent_matched"}
+            or set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"}):
+        return existing
+    if config.GENERATION.get("day4_compound_context") and (
+            compound_context.classify(question) or fax_context.classify(question)):
+        return existing
+    bundle = load_bundle()
+    lookup = bundle.lookup
+    if any(c.chunk_id not in lookup or c != lookup[c.chunk_id] for c in (*ranked, *baseline)):
+        raise ValueError("ranked chunk differs from pinned evidence bundle")
+    group = scoped_evidence.required(question, models[0], ranked[:20], lookup.values())
+    chosen = scoped_evidence.pack(group, ranked[:20], baseline, limit=limit, render=render)
+    if not chosen:
+        return existing
+    return ContextSelection(chosen, "scoped_original", kind,
+                            tuple(c.chunk_id for c in group), fingerprint=bundle.fingerprint)

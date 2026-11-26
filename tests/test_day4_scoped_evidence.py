@@ -1,0 +1,205 @@
+"""Synthetic checks only; no submitted questions, answer keys or manual excerpts."""
+from types import SimpleNamespace as NS
+
+import pytest
+
+from src.retrieval import scoped_evidence as se
+
+MODEL = "MFC-L2885DW"
+OTHER = "MFC-L2805DW"
+
+
+def chunk(cid, text, section="일반", kind="text", models=None, page=1, doc="synthetic"):
+    return NS(chunk_id=cid, text=text, section=section, chunk_type=kind,
+              applicable_models=[MODEL] if models is None else models,
+              document_type="pdf", document_id=doc, pdf_page=page, pdf_page_end=None)
+
+
+def ids(cs):
+    return [c.chunk_id for c in cs]
+
+
+def render(cs):
+    return "\n".join(c.chunk_id + ":" + c.text for c in cs)
+
+
+@pytest.mark.parametrize(("query", "kind"), [
+    ("용지함에 종이를 넣을 때 인쇄면 방향은?", "tray_orientation"),
+    ("수동 급지 슬롯의 인쇄면 방향은?", None),
+    ("용지함과 다용도 용지함의 인쇄면 차이는?", None),
+    ("용지함에 봉투 인쇄면 방향은?", None),
+    ("용지함에 인화지 인쇄면 방향은?", None),
+    ("2번 용지함의 인쇄면 방향은?", None),
+    ("원격 비활성화 코드 변경 방법은?", "code_change"),
+    ("원격 액세스 코드 변경 방법은?", None),
+    ("송수화기 대신 누르는 버튼은?", "table_reference"),
+    ("송수화기를 들 때 어떤 버튼을 누르나요?", "table_reference"),
+    ("송수화기와 팩스 톤에서 각각 어떤 버튼을 누르나요?", None),
+    ("급지 장치 오류 원인과 조작 절차는?", "cause_procedure"),
+])
+def test_explicit_scope(query, kind):
+    assert se.classify(query) == kind
+
+
+def test_tray_requires_correct_section_and_model():
+    q = "일반 용지함의 인쇄면 방향은?"
+    correct = chunk("a", "인쇄면이 한 방향을 향하도록 적재.", "용지 적재 > 용지함에 낱장 용지 또는 Photo 2L 용지 넣기")
+    wrong = chunk("b", "인쇄면 방향 안내.", "용지 적재 > 수동 공급 슬롯에 용지 적재")
+    other = chunk("c", correct.text, correct.section, models=[OTHER])
+    photo = chunk("photo", correct.text, "용지함에 인화지 넣기")
+    tray2 = chunk("tray2", correct.text, "용지함 2에 낱장 용지 넣기")
+    assert ids(se.required(q, MODEL, [wrong], [wrong, correct, other, photo, tray2])) == ["a"]
+    duplicate = chunk("d", correct.text, correct.section)
+    assert not se.required(q, MODEL, [wrong], [wrong, correct, duplicate])
+
+
+def test_code_change_keeps_format_and_complete_steps():
+    q = "원격 비활성화 코드의 형식과 변경 방법은?"
+    section = "설정 > 원격 코드 변경"
+    info = chunk("a", "원격 코드의 문자 구성 안내.", section)
+    step = chunk("b", "1. 가상 메뉴를 선택. 2. 가상 값을 입력.", section + " › 모델별 절차", "procedure")
+    wrong = chunk("c", "1. 가상 작업.", "설정 > 원격 액세스 코드 변경", "procedure")
+    assert ids(se.required(q, MODEL, [wrong], [wrong, info, step])) == ["a", "b"]
+    assert not se.required(q, MODEL, [wrong], [wrong, step])
+    step.text = "2. 가상 값을 입력."
+    assert not se.required(q, MODEL, [wrong], [wrong, info, step])
+
+
+def test_table_uses_immediate_model_row_not_following_table():
+    q = "송수화기를 들 때 어떤 버튼을 누르나요?"
+    scope = [MODEL, OTHER]
+    def row(n, text, **kw):
+        return chunk(f"synthetic#p1#{n:02d}", text, **kw)
+    anchor = row(1, "수동 모드에서 송수화기 사용 시 테이블의 버튼을 선택.", models=scope)
+    wrong_model = row(2, "송수화기를 드는 다른 방법: 가상 조작 X", kind="table_row", models=[OTHER])
+    right = row(3, "송수화기를 드는 다른 방법: 가상 조작 A", kind="table_row")
+    boundary = row(4, "팩스 톤일 때 테이블의 버튼을 선택.", models=scope)
+    later = row(5, "팩스를 수신하려면: 가상 조작 B", kind="table_row")
+    pool = [anchor, wrong_model, right, boundary, later]
+    assert ids(se.required(q, MODEL, [anchor, boundary], pool)) == ids([anchor, right])
+    assert not se.required(q, MODEL, [anchor], [anchor, wrong_model, boundary, later])
+    assert not se.required(q, MODEL, [anchor], [anchor, right])
+    assert not se.required("외부 TAD에서 " + q, MODEL, [anchor], pool)
+    right.text = "팩스를 수신하려면: 가상 조작 B"
+    assert not se.required(q, MODEL, [anchor], pool)
+    right.text = "송수화기를 드는 다른 방법: 가상 조작 A"
+    right.applicable_models = scope
+    assert not se.required(q, MODEL, [anchor], pool)
+
+
+def test_related_heading_requires_literal_source_link(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "오류 원인: 가상 문제. 관련 정보: 급지 장치 조작", kind="table_row")
+    procedure = chunk("b", "1. 가상 조작. 2. 가상 확인.", "유지보수 > 급지 장치 조작", "procedure", page=3)
+    unrelated = chunk("c", procedure.text, procedure.section, "procedure", page=3, doc="unrelated")
+    assert ids(se.required(q, MODEL, [anchor], [anchor, procedure, unrelated])) == ["a", "b"]
+    assert not se.required(q, MODEL, [anchor], [anchor, unrelated])
+    anchor.text = "오류 원인: 가상 문제."
+    assert not se.required(q, MODEL, [anchor], [anchor, procedure])
+
+
+def test_direct_sources_and_byte_budget():
+    ranked = [chunk(f"b{i:02}", "가상 설명 " * 50) for i in range(20)]
+    target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
+    original = tuple(ranked)
+    chosen = se.pack((target,), ranked, ranked[:5], limit=5, render=render)
+    assert tuple(ranked) == original
+    assert "target" not in ids(ranked)
+    assert "target" in ids(chosen)
+    assert len(chosen) <= 5
+    assert len(render(chosen).encode()) <= len(render(ranked[:5]).encode())
+    assert ids(chosen) == [c.chunk_id for c in ranked if c in chosen] + ["target"]
+    assert not se.pack((target,), ranked, [chunk("b00", "")], limit=5, render=render)
+    assert not se.pack(tuple(chunk(f"external{i}", "가상") for i in range(4)),
+                       ranked, ranked[:5], limit=5, render=render)
+    assert not se.pack((ranked[0],), ranked, ranked[:5], limit=5, render=render)
+
+
+def test_integration_flag_and_invalid_pin(monkeypatch):
+    from src.common import config
+    from src.generation import integration
+
+    q = MODEL + "의 용지함 인쇄면 방향은?"
+    target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
+    baseline = [chunk(f"b{i}", "가상 설명 " * 50) for i in range(5)]
+    ranked = baseline[:]
+    bundle = NS(lookup={c.chunk_id: c for c in (*ranked, target)}, fingerprint="synthetic")
+    monkeypatch.setattr(integration, "analyze", lambda _: NS(
+        requested_models=(MODEL,), unresolved_mentions={}, compared_families=(),
+        fallback_required=True, fallback_reasons=("no_intent_matched",), relation_types=()))
+    monkeypatch.setattr(integration, "context_requirements", lambda _: ())
+    monkeypatch.setitem(config.GENERATION, "day4_integration", True)
+    monkeypatch.setitem(config.GENERATION, "day4_compound_context", False)
+    monkeypatch.setitem(config.GENERATION, "verified_context_records", "synthetic")
+    monkeypatch.setattr(integration, "load_bundle", lambda: bundle)
+    monkeypatch.setitem(config.GENERATION, "day4_scoped_context", False)
+    assert integration.select(q, ranked, baseline, limit=5, render=render, models=[MODEL]).chunks == tuple(baseline)
+    monkeypatch.setitem(config.GENERATION, "day4_scoped_context", True)
+    result = integration.select(q, ranked, baseline, limit=5, render=render, models=[MODEL])
+    assert result.policy == "scoped_original"
+    assert result.protected_ids == ("target",)
+    assert "target" not in ids(ranked) and "target" in ids(result.chunks)
+    def invalid():
+        raise ValueError("pin mismatch")
+    monkeypatch.setattr(integration, "load_bundle", invalid)
+    with pytest.raises(ValueError, match="pin mismatch"):
+        integration.select(q, ranked, baseline, limit=5, render=render, models=[MODEL])
+
+
+def test_historical_replacement_is_not_requested_action(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "오류 원인: 가상 문제. 관련 정보: 급지 장치 교체\n"
+                   "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    replace = chunk("b", "1. 가상 교체.", "유지보수 > 급지 장치 교체", "procedure", page=2)
+    reset = chunk("c", "1. 가상 조작.", "유지보수 > 급지 장치 초기화", "procedure", page=3)
+    assert ids(se.required(q, MODEL, [anchor], [anchor, replace, reset])) == ["a", "c"]
+
+
+def test_condition_cannot_leak_across_references(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "교체한 후에도 오류가 발생. 관련 정보: 다른 장치 확인\n"
+                   "급지 장치 오류 원인: 초기화 필요. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    reset = chunk("c", "1. 가상 조작.", "유지보수 > 급지 장치 초기화", "procedure", page=3)
+    assert not se.required(q, MODEL, [anchor], [anchor, reset])
+
+
+def test_separate_safety_prerequisite_is_preserved(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    heading = "유지보수 > 급지 장치 초기화"
+    guard = chunk("b", "교체하지 않을 경우 초기화하지 마십시오.", heading, page=3)
+    reset = chunk("c", "1. 가상 조작.", heading, "procedure", page=3)
+    assert ids(se.required(q, MODEL, [anchor], [anchor, guard, reset])) == ["a", "b", "c"]
+    assert not se.required("급지 장치 오류 원인과 초기화 절차는?", MODEL, [anchor], [anchor, guard, reset])
+
+
+def test_telemetry_separates_direct_sources_from_hybrid():
+    import hashlib
+    from src.common.schemas import Chunk
+    from src.retrieval import telemetry
+
+    target = Chunk(chunk_id="synthetic#p1#01", document_id="synthetic", applicable_models=[MODEL],
+                   source_url="https://example.test/manual.pdf", title="가상 설명서", pdf_page=1,
+                   version="test", collected_at="2026-01-01", text="가상 안내")
+    provenance = {"chunk_id": target.chunk_id, "document_id": target.document_id,
+                  "pdf_page": target.pdf_page,
+                  "sha256": hashlib.sha256(target.model_dump_json().encode()).hexdigest()}
+    ranked = ["baseline"]
+    with telemetry.capture() as trace:
+        telemetry.record_context(ranked, [target], target.text, method="B_hybrid", limit=1,
+                                 policy="scoped_original", direct_sources=(provenance,),
+                                 structure_evidence_fingerprint="synthetic")
+        assert trace.context["top20"] == ranked
+        assert trace.context["chunk_ids"] == [target.chunk_id]
+        assert trace.context["direct_sources"] == [provenance]
+        assert trace.context["structure_evidence_fingerprint"] == "synthetic"
+        with pytest.raises(ValueError, match="invalid direct source provenance"):
+            telemetry.record_context(ranked, [target], target.text, method="B_hybrid", limit=1,
+                                     policy="scoped_original", direct_sources=(provenance,))

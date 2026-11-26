@@ -1367,6 +1367,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             prompt += ("\n\n<근거 관계>\n" + protected +
                        "는 질문의 서로 다른 정보 항목에 대응하는 후보 근거입니다. "
                        "각 항목의 직접 출처를 확인하여 인용하고, 입증되지 않은 내용은 추측하지 마세요.\n</근거 관계>")
+        elif selection.policy == "scoped_original":
+            # v2 already requests a conclusion for every asked item. Do not
+            # add footnote-specific guidance or extra initial prompt tokens.
+            pass
         elif selection.protected_ids:
             # Only linked, source-reviewed groups may receive this guidance.
             # A linked footnote is not an independent answer; cite it only for
@@ -1379,7 +1383,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
         # the actual generation context separate even when their IDs differ.
         direct_sources = ()
-        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning"}:
+        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
+                                "scoped_original"}:
             direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
                                     "pdf_page": c.pdf_page,
                                     "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}
@@ -1389,7 +1394,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                  structural_additions=selection.additions,
                                  structure_evidence_fingerprint=selection.fingerprint,
                                  direct_sources=direct_sources)
-        if integration.enabled() and GENERATION.get("day4_compact_verified"):
+        if integration.enabled() and (GENERATION.get("day4_compact_verified") or selection.policy == "scoped_original"):
             telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
                 target=GENERATION["day4_input_target_tokens"]))
 
