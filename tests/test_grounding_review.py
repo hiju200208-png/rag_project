@@ -52,11 +52,11 @@ def test_typed_fact_rejects_scope_or_value_substitution(claim, source):
     assert check_fact(claim, (CitedFact("row", claim),)) == "supported"
 
 
-def test_old_arithmetic_accepts_unrelated_rows_but_typed_check_requires_matching_operands():
+def test_arithmetic_rejects_unrelated_rows_and_typed_check_requires_matching_operands():
     first = chunk().model_copy(update={"text": "본체 중량: 11 kg", "applicable_models": [A]})
     second = first.model_copy(update={"chunk_id": "unrelated", "text": "최대 용지 적재 무게: 6 kg"})
     claim = f"{A} 본체와 소모품의 중량 합계는 17 kg입니다. [{first.chunk_id}][{second.chunk_id}]"
-    assert g._claims_are_grounded(claim, [A], [first, second])
+    assert not g._claims_are_grounded(claim, [A], [first, second])
     left = value("device_weight", "11", "kg", A)
     right = value("device_weight", "6", "kg", B)
     unrelated = value("paper_capacity_weight", "6", "kg", B)
