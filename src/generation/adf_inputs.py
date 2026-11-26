@@ -43,38 +43,80 @@ def check(number, unit, claim, question, models, chunks, *, model=None):
                 continue
             if match and Decimal(match[2]) <= supplied <= Decimal(match[3]):
                 rows.append((chunk, match[1], Decimal(match[3])))
-    if not rows or len({maximum for _, _, maximum in rows}) != 1:
-        return None
+    maxima = {maximum for _, _, maximum in rows}
+    maximum = next(iter(maxima)) if len(maxima) == 1 else None
     try:
         value = Decimal(number.replace(",", ""))
     except InvalidOperation:
         return None
-    if unit == "mm" and re.search(r"차이|여유|짧|작|남", claim):
-        # Do not certify an inverted comparison, or an input mistaken for a limit.
-        if re.search(r"초과|더\s*길|더\s*크", claim):
+    plain = re.sub(r"[*`_]", "", claim)
+    notes = []
+    for note in chunks:
+        if owner not in note.applicable_models:
+            continue
+        for line in note.text.splitlines():
+            match = _NOTE.fullmatch(line)
+            if not match:
+                continue
+            # A standalone direct citation certifies its explicit condition.
+            # If a row is cited alongside it, its footnote relation must agree.
+            if rows and not any(
+                note.document_id == row.document_id and note.pdf_page == row.pdf_page
+                and note.section == row.section and match[1] == marker
+                for row, marker, _ in rows
+            ):
+                continue
+            notes.append(Decimal(match[2]))
+    thresholds = set(notes)
+    threshold = next(iter(thresholds)) if len(thresholds) == 1 else None
+
+    comparison = re.search(
+        r"(\d+(?:\.\d+)?)\s*mm(?:는|가|이|은)?\s*"
+        r"(\d+(?:\.\d+)?)\s*mm보다\s*(크|길|작|짧)", plain,
+    )
+    if comparison and threshold is not None:
+        left, right = Decimal(comparison[1]), Decimal(comparison[2])
+        valid = (left == supplied and right == threshold and (
+            left > right if comparison[3] in {"크", "길"} else left < right
+        ))
+        if not valid:
             return False
-        expected = rows[0][2] - supplied
+        if unit == "mm" and value in {left, right}:
+            return True
+
+    # Explicit subtraction is checked as an expression, including unitless operands.
+    expression = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:mm)?\s*[−-]\s*(\d+(?:\.\d+)?)\s*(?:mm)?", plain,
+    )
+    arithmetic = bool(expression and maximum is not None
+                      and Decimal(expression[1]) == maximum and Decimal(expression[2]) == supplied)
+    if expression and maximum is not None and not arithmetic:
+        return False
+    if arithmetic and unit in {"", "mm"} and value in {maximum, supplied}:
+        return True
+    if maximum is not None and unit == "mm" and re.search(r"차이|여유|짧|작|남", plain):
+        if re.search(r"초과|더\s*길|더\s*크", plain):
+            return False
+        expected = maximum - supplied
         result_position = re.search(
-            rf"(?:차이|여유|남)[^\d]*{re.escape(number)}(?![\d.])", claim,
+            rf"(?:차이|여유|남)[^\d]*{re.escape(number)}(?![\d.])", plain,
         )
         if result_position:
             return value == expected
         if value == expected:
             return True
-    if unit == "mm" and value == supplied and (
-        re.search(r"질문|입력|주어진", claim)
-        or re.search(rf"{re.escape(number)}\s*mm\s*(?:길이의\s*)?(?:문서|원고)", claim)
+    if maximum is not None and unit == "mm" and value == supplied and (
+        re.search(r"질문|입력|주어진", plain)
+        or re.search(rf"{re.escape(number)}\s*mm\s*(?:길이의\s*)?(?:문서|원고|원본)", plain)
     ):
         return True
-    if unit not in {"장", "매", "페이지"} or not re.search(r"급지|한\s*번|한\s*장씩", claim):
+    if unit not in {"장", "매", "페이지"} or not re.search(r"급지|한\s*번|한\s*장씩", plain):
         return None
-    for row, marker, _ in rows:
-        for note in chunks:
-            if (owner not in note.applicable_models or note.document_id != row.document_id
-                    or note.pdf_page != row.pdf_page or note.section != row.section):
-                continue
-            for line in note.text.splitlines():
-                match = _NOTE.fullmatch(line)
-                if match and match[1] == marker and supplied > Decimal(match[2]):
-                    return value == 1
-    return False
+    if threshold is None or supplied <= threshold:
+        return False
+    totals = {Decimal(x) for x in re.findall(r"(?:원본|문서|원고)\s*(\d+)\s*장", question)}
+    if value in totals and re.search(
+        rf"{re.escape(number)}\s*장(?:은|을|는)\s*한\s*장씩", plain,
+    ):
+        return True
+    return value == 1
