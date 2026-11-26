@@ -6,6 +6,7 @@ Ambiguous source links and incomplete groups leave the baseline unchanged.
 from __future__ import annotations
 
 import re
+from itertools import combinations
 
 from src.retrieval.tokenizer import tokenize
 
@@ -27,6 +28,20 @@ _MANUAL_MODE = re.compile(r"수동\s*모드|\[수동\]")
 _OTHER_MODE = re.compile(r"팩스\s*전용|팩스/전화|외부\s*TAD|자동\s*응답")
 _REMOTE_CODE = re.compile(r"원격\s*(?:(?:활성화|비활성화)\s*)?코드")
 _REMOTE_ACCESS = re.compile(r"원격\s*(?:액세스|접근|검색)\s*코드")
+_ACTIVATION = re.compile(r"(?<!비)활성화\s*코드")
+_DEACTIVATION = re.compile(r"비활성화\s*코드")
+_DEFAULT_CODE = re.compile(r"기본값|기본\s*코드|사전\s*설정|초기\s*(?:값|코드)")
+_TAD = re.compile(r"외부\s*(?:TAD|자동\s*응답기)|자동\s*응답기\s*\(?TAD\)?", re.I)
+_RING = re.compile(r"벨\s*(?:소리|울림|울리|횟수)|벨이|링\s*(?:횟수|지연)")
+_RING_DELAY = re.compile(r"벨\s*(?:소리|울림)\s*지연|링\s*지연")
+_SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응답")
+_FAULT = re.compile(r"장애|문제|오류|실패|고장|테스트|수신\s*(?:불가|안|못)|(?:팩스|전화)[^?!.]{0,15}(?:안\s*되|못\s*받|받지\s*못)|줄이|낮추")
+_TAD_HEADING = re.compile(r"외부\s*TAD\s*\(\s*자동\s*응답기\s*\)\s*$", re.I)
+_TAD_CONNECT_HEADING = re.compile(r"외부\s*TAD\s*연결\s*$", re.I)
+_TROUBLE_SECTION = re.compile(r"문제\s*해결|장애\s*대처|전화\s*(?:및|와)\s*팩스\s*문제")
+_DELAY_REQUEST = re.compile(r"(?:적용|영향|효력|동작|유효|무시|사용|필요|작동|설정)")
+_PREREQUISITE = re.compile(r"하지\s*마십시오|하지\s*마세요|하지\s*않을\s*경우|하지\s*않으면|해야\s*합니다|경우에만|때에만|교체하면|교체한\s*경우|전제|필수|중요")
+
 _CHANGE = re.compile(r"변경|바꾸|바꿀|수정|새\s*코드")
 _TABLE_REF = re.compile(r"(?:테이블|표)(?:의|에\s*있는|에서)\s*(?:버튼|키)")
 _RECEIVER = re.compile(r"송수화기|수화기")
@@ -39,7 +54,7 @@ def classify(question: str) -> str | None:
     """Trigger only explicit concepts; never infer a device or operating mode."""
     # "Instead of lifting the handset" is an explicit alternative action,
     # not an exclusion of the requested operation.
-    polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:드는\s*것\s*)?대신", "송수화기", question)
+    polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*것\s*)?대신|들지\s*않고)", "송수화기", question)
     if _NEGATIVE.search(polarity):
         return None
     if (_TRAY.search(question) and _ORIENTATION.search(question)
@@ -50,6 +65,8 @@ def classify(question: str) -> str | None:
         return "code_change"
     if re.search(r"버튼|누르|눌러|키(?:를|는|가|로|\s|$)", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
         return "table_reference"
+    if _TAD.search(question) and _RING.search(question) and _SETUP.search(question) and not _FAULT.search(question):
+        return "tad_setup"
     if _CAUSE.search(question) and _ACTION.search(question):
         return "cause_procedure"
     return None
@@ -133,13 +150,40 @@ def required(question, model, ranked, corpus):
     kind = classify(question)
     if not kind or not ranked:
         return ()
+    # Materialize once: callers may pass a generator.
+    corpus = tuple(corpus)
     pool = [c for c in corpus if _scope(c, model)]
     anchors = [c for c in ranked[:5] if _scope(c, model)]
     if kind == "tray_orientation":
         return _unique(c for c in pool
                        if c.chunk_type in {"procedure", "text"}
                        and _plain_tray(c) and _TRAY_ORIENTATION.search(c.text))
+    if kind == "tad_setup":
+        # The installation chapter and troubleshooting tables describe
+        # different operating situations. Do not infer the answer value.
+        ring = _unique(c for c in pool if _TAD_HEADING.fullmatch(_leaf(c))
+                       and c.chunk_type == "text" and not _TROUBLE_SECTION.search(c.section or "")
+                       and _RING.search(c.text) and re.search(r"권장", c.text)
+                       and re.search(r"응답", c.text))
+        if not ring:
+            return ()
+        # The product's own ring-delay applicability is a separate fact
+        # from the external device's recommended ring count.
+        if _RING_DELAY.search(question) and _DELAY_REQUEST.search(question):
+            connection = _unique(c for c in pool if c.document_id == ring[0].document_id
+                                 and _TAD_CONNECT_HEADING.fullmatch(_leaf(c))
+                                 and not _TROUBLE_SECTION.search(c.section or "")
+                                 and _RING_DELAY.search(c.text)
+                                 and re.search(r"적용되지\s*않|적용하지\s*않", c.text))
+            if not connection:
+                return ()
+            return (*ring, *connection)
+        return ring
     if kind == "code_change":
+        # Defaults are distinct from change procedures. The source itself
+        # may disagree; leave default-value requests to the normal policy.
+        if _DEFAULT_CODE.search(question):
+            return ()
         # The operation heading, not the unrelated remote-access code.
         sections = {(c.document_id, _leaf(c)) for c in pool
                     if _REMOTE_CODE.search(_leaf(c)) and _CHANGE.search(_leaf(c))
@@ -155,6 +199,10 @@ def required(question, model, ranked, corpus):
                 and c.chunk_id not in {s.chunk_id for s in steps}
                 and c.chunk_type == "text"]
         if len(info) > 1:
+            return ()
+        body = " ".join(c.text for c in steps)
+        if (_ACTIVATION.search(question) and not _ACTIVATION.search(body)) or (
+                _DEACTIVATION.search(question) and not _DEACTIVATION.search(body)):
             return ()
         if (re.search(r"자리|형식|문자|숫자|구성", question)
                 and not any(re.search(r"자리|숫자|문자", c.text) for c in (*info, *steps))):
@@ -261,7 +309,7 @@ def required(question, model, ranked, corpus):
             guards = [c for c in pool if c.document_id == doc
                       and _norm(_leaf(c)) == _norm(title)
                       and c.chunk_type == "text"
-                      and re.search(r"하지\s*마십시오|하지\s*마세요|하지\s*않을\s*경우|하지\s*않으면", c.text)]
+                      and _PREREQUISITE.search(c.text)]
             if len(guards) > 1:
                 continue
             if guards and not after_event and re.search(r"교체", guards[0].text):
@@ -271,36 +319,113 @@ def required(question, model, ranked, corpus):
     return next(iter(groups.values())) if len(groups) == 1 else ()
 
 
-def pack(group, ranked, baseline, *, limit, render):
-    """Keep original source chunks, existing count and rendered byte budget."""
+def _question_terms(text):
+    # Candidate relevance signal only; never a factual coverage certificate.
+    return _terms(text) - {"어떤", "무엇", "해야", "알려", "주세요", "경우", "가능", "설명",
+                           "공식", "매뉴얼", "사용자", "프린터", "여부", "적용", "각각"}
+
+
+def _scope_conflict(question, kind, c):
+    """Only explicit alternate situations, not a generic relevance score."""
+    section = c.section or ""
+    if kind == "tray_orientation":
+        return bool(_OTHER_FEED.search(section) or _TRAY_VARIANT.search(section)
+                    or (_OTHER_MEDIA.search(_leaf(c)) and not _PLAIN_MEDIA.search(_leaf(c))))
+    if kind == "tad_setup":
+        return bool(_TROUBLE_SECTION.search(section) and _TAD.search(c.text) and _RING.search(c.text))
+    if kind == "table_reference" and c.chunk_type == "table_row":
+        # The neighboring operation in the same manual receive-mode table
+        # must not take the target operation's only available slot.
+        label, opposite = ((_RECEIVER_LABEL, _TONE_LABEL) if _RECEIVER.search(question)
+                           else (_TONE_LABEL, _RECEIVER_LABEL))
+        return bool(_label_matches(c, opposite, label))
+    return False
+
+
+def _identity(c):
+    return (c.document_id, c.pdf_page, c.pdf_page_end, c.section,
+            tuple(sorted(c.applicable_models)), c.chunk_type, c.text)
+
+
+def _clauses(question, requirements):
+    explicit = tuple(dict.fromkeys(r.clause for r in requirements if getattr(r, "clause", "")))
+    # Also keep unparsed question segments: an unknown requirement is not
+    # permission to evict its evidence. Do not split on Korean particles.
+    raw = tuple(t.strip() for t in re.split(r"[?？!]\s*|(?<=[.。])\s+|\s+(?:그리고|또한)\s+", question) if t.strip())
+    return tuple(dict.fromkeys((*explicit, *raw))) or (question,)
+
+
+def pack(group, ranked, baseline, *, limit, render, question="", requirements=()):
+    """Bounded swaps; retain existing distinct requirement signals.
+
+    Do not infer factual completeness from token overlap. Unclassified mixed
+    clauses, relevant procedures/tables, and conditions remain protected.
+    """
+    if not question:
+        return ()
+    kind = classify(question)
     ids = {c.chunk_id for c in group}
     rank = {c.chunk_id: i for i, c in enumerate(ranked)}
     limit = min(limit, len(baseline))
     outside = [c for c in group if c.chunk_id not in rank]
-    if not ids or len(ids) != len(group) or len(group) > limit or len(outside) > 3:
+    if not kind or not ids or len(ids) != len(group) or len(group) > limit or len(outside) > 3:
         return ()
-    # These are pinned-corpus sources, not ranked hits. Append them only
-    # to the local ordering used to render Context; never mutate retrieval.
+    if ids <= {c.chunk_id for c in baseline} or any(c.chunk_id not in rank for c in baseline):
+        return ()
     offset = len(rank)
     rank.update((c.chunk_id, offset + i) for i, c in enumerate(outside))
-    if ids <= {c.chunk_id for c in baseline}:
-        return ()
-    size = lambda cs: len(render(cs).encode("utf-8"))
     order = lambda cs: tuple(sorted(cs, key=lambda c: rank[c.chunk_id]))
-    if any(c.chunk_id not in rank for c in baseline):
-        return ()
+    size = lambda cs: len(render(cs).encode("utf-8"))
     budget = size(baseline)
-    chosen = order(group)
-    if size(chosen) > budget:
+    if size(group) > budget:
         return ()
-    for c in baseline:
-        if len(chosen) >= limit:
-            break
-        if c.chunk_id in {x.chunk_id for x in chosen}:
-            continue
-        if any(c.text == x.text and set(c.applicable_models) == set(x.applicable_models) for x in chosen):
-            continue
-        trial = order((*chosen, c))
-        if size(trial) <= budget:
-            chosen = trial
-    return chosen
+
+    clauses = _clauses(question, requirements)
+    terms = [_question_terms(t) for t in clauses]
+    if not any(terms):
+        return ()
+    # Only treat a known conflicting situation as disposable when all
+    # meaningful clauses are in the recognized domain. Mixed queries
+    # retain their other evidence, even if the current selector can solve one part.
+    same_domain = all(classify(t) == kind or (
+        kind == "tad_setup" and _RING_DELAY.search(t) and _DELAY_REQUEST.search(t)
+    ) for t in clauses)
+    candidates = {c.chunk_id: c for c in (*baseline, *group)}
+    by_id = {cid: _question_terms(c.text) | _question_terms(c.section or "")
+             for cid, c in candidates.items()}
+    conflicts = {c.chunk_id for c in baseline if same_domain and _scope_conflict(question, kind, c)}
+    relevant = [c for c in baseline if c.chunk_id not in conflicts]
+    old_signals = [set().union(*(by_id[c.chunk_id] & ts for c in relevant)) for ts in terms]
+    # Preserve the leading result unless it is demonstrably the other
+    # operating situation. Preserve all relevant structured/procedure sources
+    # and warnings, except truly identical source duplicates.
+    def removable(c, kept):
+        if any(_identity(c) == _identity(x) for x in kept):
+            return True
+        if c.chunk_id in conflicts:
+            return True
+        if c is baseline[0] or c.chunk_type != "text" or _PREREQUISITE.search(c.text):
+            return False
+        # A text chunk with a distinct question term is retained unless
+        # that term is present in a retained compatible source.
+        return all(not (by_id[c.chunk_id] & ts) or any(
+            (by_id[c.chunk_id] & ts) <= by_id[x.chunk_id]
+            and x.document_id == c.document_id and x.section == c.section
+            and x.chunk_id not in conflicts for x in kept) for ts in terms)
+
+    optional = [c for c in baseline if c.chunk_id not in ids]
+    if len(optional) > 10:  # bound subset enumeration even if settings change
+        return ()
+    for n in range(min(len(optional), limit - len(group)), -1, -1):
+        for fill in combinations(optional, n):
+            kept = order((*group, *fill))
+            selected = {c.chunk_id for c in kept}
+            if any(not removable(c, kept) for c in optional if c.chunk_id not in selected):
+                continue
+            if any(not old <= set().union(*(by_id[c.chunk_id] & ts for c in kept
+                                            if c.chunk_id not in conflicts))
+                   for old, ts in zip(old_signals, terms, strict=True)):
+                continue
+            if size(kept) <= budget:
+                return kept
+    return ()
