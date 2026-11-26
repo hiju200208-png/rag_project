@@ -343,16 +343,33 @@ def _question_terms(text):
     }
 
 
+def _single_scope_unit(c):
+    """Do not discard a merged row, procedure, or multi-condition paragraph.
+
+    This is a conservative shape check, not proof that a sentence is irrelevant.
+    """
+    text = c.text.strip()
+    if c.chunk_type not in {"text", "table_row"} or not text:
+        return False
+    if re.search(r"[\r\n•;；]|(?:^|\s)\d{1,2}\.\s|[.!?。]\s+\S", text):
+        return False
+    if text.count(":") + text.count("：") > 1:
+        return False
+    return not re.search(r"및|또한|그리고|동시에|별도로|이외|다른\s*조건|전화선|수신\s*모드|연결\s*조건|경우|때에는|이후|이전", text)
+
+
 def _scope_conflict(question, kind, c, group):
     """Only explicit alternate situations, not a generic relevance score."""
     section = c.section or ""
-    if not any(c.document_id == x.document_id for x in group):
+    if not _single_scope_unit(c) or not any(c.document_id == x.document_id for x in group):
         return False
     if kind == "tray_orientation":
         return bool(_OTHER_FEED.search(section) or _TRAY_VARIANT.search(section)
                     or (_OTHER_MEDIA.search(_leaf(c)) and not _PLAIN_MEDIA.search(_leaf(c))))
     if kind == "tad_setup":
-        return bool(_TROUBLE_SECTION.search(section) and _TAD.search(c.text) and _RING.search(c.text))
+        return bool(c.chunk_type == "table_row" and _TROUBLE_SECTION.search(section)
+                    and _TAD.search(c.text) and _RING.search(c.text)
+                    and re.search(r"조정|줄이|낮추|테스트|장애", c.text))
     if kind == "table_reference":
         label, opposite = ((_RECEIVER_LABEL, _TONE_LABEL) if _RECEIVER.search(question)
                            else (_TONE_LABEL, _RECEIVER_LABEL))
@@ -464,12 +481,9 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
             return True
         if c.chunk_id in conflicts:
             return True
-        if c is baseline[0] or c.chunk_type != "text" or _PREREQUISITE.search(c.text):
-            return False
-        # Shared words do not prove equivalent facts. Keep any unique text
-        # source with question-related signals rather than evicting a
-        # different value or condition merely because vocabulary overlaps.
-        return all(not (by_id[c.chunk_id] & ts) for ts in terms)
+        # Even zero lexical overlap does not establish irrelevance:
+        # preserve synonyms, unstated requirements and unique source facts.
+        return False
 
     optional = [c for c in baseline if c.chunk_id not in ids]
     if len(optional) > 10:  # bound subset enumeration even if settings change
