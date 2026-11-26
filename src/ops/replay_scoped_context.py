@@ -8,18 +8,84 @@ This isolates ContextSelection, not subsequent generation, compression or scorin
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from src.common import config
+from src.common import config, usage_audit
 from src.common.model_codes import extract
 from src.generation import integration
 from src.generation.answer import _context, _context_limit, _select_context
-from src.retrieval import runtime
+from src.retrieval import runtime, telemetry
 from src.retrieval.corpus import chunks_fingerprint
 
 
-def replay(row, store):
+
+def mock_dispatch(question, ids, store, models, limit, required, fragments):
+    """Exercise the production answer path with fixed ranks and a fake SDK.
+
+    Never persist the prompt or fabricate provider measurements. The fake
+    response deliberately abstains; it is not an answer quality test.
+    """
+    answer_module = importlib.import_module("src.generation.answer")
+    from src.retrieval import base
+
+    prompts = []
+
+    def fake_create(**kwargs):
+        messages = kwargs["messages"]
+        if len(messages) != 1 or messages[0]["role"] != "user":
+            raise ValueError("unexpected SDK message contract")
+        prompts.append(messages[0]["content"])
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=answer_module.INSUFFICIENT_MARKER),
+                                     finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+        )
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)))
+    client.with_options = lambda **kwargs: client
+    retrieval = SimpleNamespace(candidates=[SimpleNamespace(chunk_id=cid) for cid in ids])
+    detailed = SimpleNamespace(result=retrieval, llm_usage=SimpleNamespace(input_tokens=0, output_tokens=0),
+                               context_decision=SimpleNamespace(context_k=limit))
+    events = []
+    with (patch.object(base, "retrieve", return_value=retrieval),
+          patch.object(base, "retrieve_detailed", return_value=detailed),
+          patch.object(base, "get_chunks", side_effect=store.get_many),
+          patch.object(answer_module, "_context_limit", return_value=limit),
+          patch.object(answer_module, "_client", return_value=client),
+          telemetry.capture() as trace,
+          usage_audit.capture("offline-mock", path=Path("unused"), store=events.extend)):
+        result = answer_module.answer(question, config="B_hybrid")
+    attempts = trace.context_attempts
+    if not prompts or len(prompts) != len(attempts):
+        raise ValueError("mock SDK dispatch was not fully observed")
+    if list(result.retrieved_chunk_ids) != list(ids):
+        raise ValueError("production answer path changed fixed retrieval IDs")
+    checks = []
+    for prompt, attempt in zip(prompts, attempts, strict=True):
+        if hashlib.sha256(prompt.encode("utf-8")).hexdigest() != attempt["prompt_sha256"]:
+            raise ValueError("SDK prompt hash mismatch")
+        # A fragment in the question is not evidence. Verify the exact
+        # original Context text against the observed context hash and prompt.
+        rendered = _context(store.get_many(attempt["chunk_ids"]))
+        exact = (hashlib.sha256(rendered.encode("utf-8")).hexdigest() == attempt["content_sha256"]
+                 and rendered in prompt)
+        checks.append({"phase": attempt["phase"], "chunk_ids": attempt["chunk_ids"],
+                       "policy": attempt["policy"], "compressed": attempt["compressed"],
+                       "prompt_sha256": attempt["prompt_sha256"],
+                       "context_sha256": attempt["content_sha256"],
+                       "exact_original_context_verified": exact,
+                       "required_ids_present": [cid in attempt["chunk_ids"] for cid in required],
+                       "required_fragments_present": [fragment in rendered if exact else None
+                                                      for fragment in fragments]})
+    return checks
+
+
+def replay(row, store, *, check_dispatch=False):
     question = row["question"]
     ids = row.get("ranked_ids", row.get("retrieved_chunk_ids"))
     if (not isinstance(question, str) or not question.strip()
@@ -57,6 +123,9 @@ def replay(row, store):
                 "protected_ids": list(selected.protected_ids),
                 "fingerprint": selected.fingerprint,
             }
+            if check_dispatch:
+                outputs["on" if enabled else "off"]["mock_sdk_attempts"] = mock_dispatch(
+                    question, ids, store, models, limit, required, fragments)
     finally:
         config.GENERATION["day4_scoped_context"] = original_flag
     return {
@@ -73,6 +142,7 @@ def main():
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expected-fingerprint", required=True)
+    parser.add_argument("--mock-dispatch", action="store_true", help="Use fake SDK; verify dispatched input, not answer quality.")
     args = parser.parse_args()
     if runtime.backend() != "chroma":
         raise SystemExit("Use the local Chroma corpus; remote backend not allowed in this replay.")
@@ -84,14 +154,15 @@ def main():
         raise SystemExit("Corpus fingerprint mismatch; no replay performed.")
     integration.load_bundle()  # Verify the existing pin before selecting any source.
     with args.input.open(encoding="utf-8") as src:
-        rows = [replay(json.loads(line), store) for line in src if line.strip()]
+        rows = [replay(json.loads(line), store, check_dispatch=args.mock_dispatch) for line in src if line.strip()]
     if not rows:
         raise SystemExit("Empty replay input.")
     payload = {
         "corpus_count": len(store),
         "corpus_fingerprint": fingerprint,
         "case_count": len(rows),
-        "note": "Fixed ranked IDs, ContextSelection only; no SDK calls, no actual answer or token measurement.",
+        "note": "Fixed ranked IDs; optional fake SDK dispatch; no paid calls, actual answer or token measurement.",
+        "mock_dispatch": args.mock_dispatch,
         "rows": rows,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
