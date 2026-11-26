@@ -43,6 +43,70 @@ def test_context_preserves_explicit_source_for_noncanonical_chunk_id():
     assert "문서: MAN-LASER-CVL2508 / PDF 622쪽" in module._context([c])
 
 
+def test_adf_question_input_calculation_passes_without_correction(monkeypatch):
+    model = "DCP-T830DW"
+    row = chunk("MAN-INKJET-CVT830#p459#08")
+    note = chunk("MAN-INKJET-CVT830#p459#10")
+    for c in (row, note):
+        c.document_id = "MAN-INKJET-CVT830"
+        c.pdf_page = 459
+        c.section = "부록 > 사양 › 문서 크기 사양"
+        c.applicable_models = [model]
+    row.text = f"문서 크기 › ADF 길이 1 ({model}): 148 - 355.6mm"
+    note.text = "1 297mm보다 큰 문서는 한 번에 한 페이지만 급지해야 합니다."
+    patch_retrieval(monkeypatch, [row.chunk_id, note.chunk_id], [row, note])
+    calls = []
+
+    def generate(prompt):
+        calls.append(prompt)
+        cites = f"[{row.chunk_id}] [{note.chunk_id}]"
+        return module.LlmReply(
+            f"{model} ADF 문서 길이 상한 355.6mm에서 질문의 입력 300mm를 빼면 "
+            f"여유는 55.6mm입니다. {cites}\n"
+            f"{model} ADF에서 한 번에 1장만 급지합니다. {cites}", 20, 10,
+        )
+
+    monkeypatch.setattr(module, "_call_llm", generate)
+    result = module.answer(
+        f"{model}에서 길이 300mm 문서를 ADF로 급지할 때 상한까지 여유는 얼마이며 한 번에 몇 장 급지합니까?"
+    )
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("gap", ["", " "])
+def test_usb_cable_question_input_preserves_both_answers_without_correction(monkeypatch, gap):
+    model = "DCP-L2605DW"
+    cable = chunk("QSG-LASER-CVL2480#p1#02")
+    hub = chunk("MAN-LASER-CVL2508#p628#02")
+    for c in (cable, hub):
+        c.applicable_models = [model]
+    cable.text = "USB 케이블 2m 이하의 USB 2.0 케이블(유형 A/B)을 사용하는 것이 좋습니다."
+    hub.text = "타사 USB 허브 장치는 지원되지 않습니다."
+    patch_retrieval(monkeypatch, [cable.chunk_id, hub.chunk_id], [cable, hub])
+    calls = []
+
+    def generate(prompt):
+        calls.append(prompt)
+        return module.LlmReply(
+            f"케이블: 준비한 1.5{gap}m USB 2.0 유형 A/B 케이블은 2m 이하 조건에 맞으므로 "
+            f"승인할 수 있습니다. [{cable.chunk_id}]\n"
+            f"타사 USB 허브: 지원되지 않으므로 승인할 수 없습니다. [{hub.chunk_id}]", 20, 10,
+        )
+
+    monkeypatch.setattr(module, "_call_llm", generate)
+    result = module.answer(
+        f"{model} 설치팀이 1.5 m USB 2.0 유형 A/B 케이블과 타사 USB 허브를 준비했습니다. "
+        "케이블 구매 규격과 허브 사용을 각각 승인할 수 있나요?"
+    )
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+    assert "케이블:" in result.answer and "타사 USB 허브:" in result.answer
+    assert {c.chunk_id for c in result.citations} == {cable.chunk_id, hub.chunk_id}
+
+
 def retrieval(ids):
     return RetrievalResult(
         method="B_hybrid",
