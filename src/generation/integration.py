@@ -114,13 +114,16 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
     # a separate explicitly scoped request, and uses the same pinned corpus.
     if (not compound and config.GENERATION.get("day4_scoped_context") and len(models) == 1
             and set(analysis.requested_models) == set(models) and not analysis.unresolved_mentions
-            and not analysis.compared_families and scoped_evidence.classify(question)):
+            and not analysis.compared_families
+            and not (set(analysis.fallback_reasons) - {"no_intent_matched"})
+            and not (set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"})
+            and scoped_evidence.classify(question)):
         bundle = load_bundle()
         lookup = bundle.lookup
         if any(c.chunk_id not in lookup or c != lookup[c.chunk_id] for c in ranked):
             raise ValueError("ranked chunk differs from pinned evidence bundle")
         group = scoped_evidence.required(question, models[0], ranked, lookup.values())
-        chosen = scoped_evidence.pack(group, ranked, baseline, limit=limit, render=render)
+        chosen = scoped_evidence.pack(group, ranked[:20], baseline, limit=limit, render=render)
         if chosen:
             return ContextSelection(chosen, "scoped_original", scoped_evidence.classify(question),
                                     tuple(c.chunk_id for c in group), fingerprint=bundle.fingerprint)
