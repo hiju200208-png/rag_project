@@ -385,3 +385,40 @@ def test_fast_recheck_off_preserves_single_call(candidate, monkeypatch):
     monkeypatch.setattr(answer, "_client", lambda: sdk)
     assert answer.answer(Q).status == Status.INSUFFICIENT_EVIDENCE
     assert len(sdk.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("provider_error", "expected_status", "failed_stage"),
+    [
+        (RuntimeError("simulated provider 429"), Status.GENERATION_ERROR, "generation"),
+        (TimeoutError("simulated provider timeout"), Status.TIMEOUT, "timeout"),
+    ],
+)
+def test_fast_recheck_provider_failure_remains_error(
+    candidate, monkeypatch, provider_error, expected_status, failed_stage
+):
+    monkeypatch.setitem(config.GENERATION, "day4_fast_recovery", True)
+    monkeypatch.setitem(config.GENERATION, "day4_claim_recovery", False)
+    fake_retrieval(monkeypatch, [chunk(1, "중량: 12 kg")])
+    sdk = MockSDK(["INSUFFICIENT_EVIDENCE"])
+    first_call = sdk.chat.completions.create
+    attempts = 0
+
+    def call(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise provider_error
+        return first_call(**kwargs)
+
+    sdk.chat.completions.create = call
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    with request_budget.capture(seconds=15), telemetry.capture():
+        result = answer.answer(Q)
+
+    assert attempts == 2
+    assert result.status == expected_status
+    assert result.failed_stage == failed_stage
+    assert not answer.is_abstainable_failure(result)
+    assert result.metrics.input_tokens == 10
+    assert result.metrics.output_tokens == 5

@@ -22,6 +22,27 @@ def chunk(cid="MAN-LASER-CVL2508#p622#02"):
     )
 
 
+def test_context_omits_repeated_source_metadata_but_keeps_citation_fields():
+    c = chunk()
+    context = module._context([c])
+
+    assert f"[{c.chunk_id}]" in context
+    assert "문서: MAN-LASER-CVL2508 / PDF 622쪽" not in context
+    assert "절: 제품 사양 > LCD" in context
+    assert "적용 모델: MFC-L2885DW" in context
+    assert c.text in context
+    citation = module._citation(c, 1)
+    assert (citation.chunk_id, citation.document_id, citation.pdf_page) == (
+        c.chunk_id, c.document_id, c.pdf_page
+    )
+
+
+def test_context_preserves_explicit_source_for_noncanonical_chunk_id():
+    c = chunk("legacy-622-02")
+
+    assert "문서: MAN-LASER-CVL2508 / PDF 622쪽" in module._context([c])
+
+
 def retrieval(ids):
     return RetrievalResult(
         method="B_hybrid",
@@ -1002,6 +1023,107 @@ def test_number_with_attached_unit_matches_spaced_source(monkeypatch, answer_val
     result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
 
     assert result.status == Status.ANSWERED
+
+
+@pytest.mark.parametrize(
+    ("answer_value", "source_value"),
+    [("12.0 mm", "12 mm"), ("0.10 W", "0.1 W"), ("1,200.0 dpi", "1200 dpi")],
+)
+def test_equivalent_decimal_value_passes_without_correction(monkeypatch, answer_value, source_value):
+    c = chunk("MAN-LASER-CVL2508#p622#01")
+    c.text = f"인쇄 사양 값: {source_value}"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = []
+
+    def reply(prompt):
+        calls.append(prompt)
+        return module.LlmReply(f"인쇄 사양 값은 {answer_value}입니다. [{c.chunk_id}]", 20, 7)
+
+    monkeypatch.setattr(module, "_call_llm", reply)
+    result = module.answer("MFC-L2885DW의 인쇄 사양 값은 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+
+
+def test_decimal_equivalence_does_not_accept_different_value():
+    c = chunk("MAN-LASER-CVL2508#p622#01")
+    c.text = "인쇄 사양 값: 12 mm"
+
+    assert not module._numeric_pairs_are_supported("인쇄 사양 값은 12.1 mm", [c])
+    assert module._same_number("1.2.3", "1.2.3")
+    assert not module._same_number("1.2.3", "1.2.4")
+
+
+def test_derived_difference_uses_values_for_the_requested_item():
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.text = (
+        "인쇄 속도: DCP-L2605DW 30 ppm / DCP-L2640DW 34 ppm\n"
+        "복사 속도: DCP-L2605DW 20 ppm / DCP-L2640DW 25 ppm"
+    )
+
+    assert module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
+    assert not module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 5 ppm", [c])
+    c.text = "인쇄 속도: DCP-L2605DW 30 ppm\nDCP-L2640DW 34 ppm"
+    assert module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
+
+
+def test_derived_difference_does_not_mix_print_and_copy_values():
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.text = "인쇄 속도: DCP-L2605DW 30 ppm / 복사 속도: DCP-L2640DW 34 ppm"
+
+    assert not module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
+
+
+def test_decrease_wording_accepts_correct_model_values_and_rejects_swaps():
+    normal_hl = chunk("MAN-LASER-CVL2508#p622#07")
+    normal_hl.applicable_models = ["HL-L2464DW"]
+    normal_hl.text = "소비 전력 › 인쇄 (HL-L2464DW): 25 °C에서 약 440 W"
+    normal_mfc = chunk("MAN-LASER-CVL2508#p622#08")
+    normal_mfc.applicable_models = ["MFC-L2885DW"]
+    normal_mfc.text = "소비 전력 › 인쇄 (MFC-L2885DW): 25 °C에서 약 470 W"
+    quiet = chunk("MAN-LASER-CVL2508#p622#09")
+    quiet.applicable_models = ["HL-L2464DW", "MFC-L2885DW"]
+    quiet.text = "소비 전력 › 인쇄 (저소음 모드): 25 °C에서 약 270 W"
+    chunks = [normal_hl, normal_mfc, quiet]
+    models = ["HL-L2464DW", "MFC-L2885DW"]
+    correct = (
+        f"HL-L2464DW: 440 W에서 270 W로 170 W 감소. [{normal_hl.chunk_id}] [{quiet.chunk_id}]\n"
+        f"MFC-L2885DW: 470 W에서 270 W로 200 W 감소. [{normal_mfc.chunk_id}] [{quiet.chunk_id}]"
+    )
+    swapped = (
+        f"HL-L2464DW: 470 W에서 270 W로 200 W 감소. [{normal_hl.chunk_id}] [{quiet.chunk_id}]\n"
+        f"MFC-L2885DW: 440 W에서 270 W로 170 W 감소. [{normal_mfc.chunk_id}] [{quiet.chunk_id}]"
+    )
+    wrong_difference = (
+        f"HL-L2464DW: 440 W에서 270 W로 169 W 감소. [{normal_hl.chunk_id}] [{quiet.chunk_id}]\n"
+        f"MFC-L2885DW: 470 W에서 270 W로 200 W 감소. [{normal_mfc.chunk_id}] [{quiet.chunk_id}]"
+    )
+
+    assert module._claims_are_grounded(correct, models, chunks)
+    assert not module._claims_are_grounded(swapped, models, chunks)
+    assert not module._claims_are_grounded(wrong_difference, models, chunks)
+
+
+def test_derived_difference_passes_answer_pipeline(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = ["DCP-L2605DW", "DCP-L2640DW"]
+    c.text = "인쇄 속도: DCP-L2605DW 30 ppm / DCP-L2640DW 34 ppm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-L2605DW는 30 ppm, DCP-L2640DW는 34 ppm이며 두 모델의 차이는 4 ppm입니다. [{c.chunk_id}]",
+            20, 7,
+        ),
+    )
+
+    result = module.answer("DCP-L2605DW와 DCP-L2640DW의 인쇄 속도 차이는 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
 
 
 @pytest.mark.parametrize(
