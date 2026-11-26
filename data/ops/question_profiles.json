@@ -1,6 +1,6 @@
 {
   "_note": "S7 출제 프로필. 평가 날짜(공지·채점 규칙)와 분리된 '무엇을 검증하는 문항을 만들까'의 정의. 팀 자체 검증 분류이며 공식 Hidden 출제 유형·비율이 아니다. 새 평가 단계가 생기면 profiles에 항목 하나를 추가한다.",
-  "version": "profiles-v2 (2026-11-26, MAXIMUM 추가)",
+  "version": "profiles-v2 (2026-11-26, 신규 자료 안내는 공지에만 표시)",
   "topic_types": [
     "spec",
     "procedure",
@@ -193,32 +193,6 @@
         "STRUCTURE": 30,
         "REASONING": 50
       }
-    },
-    "MAXIMUM": {
-      "label": "MAXIMUM · v3 브로슈어 사양표·측정 조건·출처 구분",
-      "stage_date": "2026-11-27",
-      "kind": "topic",
-      "counts": {
-        "spec": 40,
-        "model_distinction": 15,
-        "condition": 15,
-        "compound": 20,
-        "insufficient_info": 10
-      },
-      "requires_documents": [
-        "BRO-INKJET-T830",
-        "BRO-LASER-L2805"
-      ],
-      "note": "브로슈어가 색인되기 전에는 생성기가 브로슈어 근거 문항을 만들 수 없다 — 그동안 기존 4종 문항만 나오고, 브로슈어 문항은 사용자 제공 자체 100문항으로 측정",
-      "table_rows": true,
-      "similar_models": true,
-      "instructions": [
-        "제품 사양표의 행(항목)과 열(모델)을 정확히 구분해야 답할 수 있게 묻는다 (대상 밖 모델 열과 혼동 유도)",
-        "측정 조건·단위·각주(ESAT·에코 모드·A4/Letter·ISO 기준)를 함께 답해야 하게 묻는다",
-        "자료끼리 값이 다를 수 있는 항목은 질문에 출처('브로슈어 사양표 기준')나 조건을 밝힌다",
-        "설명서 설정·조건과 브로슈어 사양을 함께 써야 하는 질문을 섞는다",
-        "브로슈어가 없는 모델·대상 밖 모델은 근거 없음/범위 밖으로 처리해야 하는 질문을 섞는다"
-      ]
     }
   },
   "legacy": {
