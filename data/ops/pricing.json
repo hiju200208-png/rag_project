@@ -1,0 +1,8 @@
+{
+  "_note": "모델 단가 (1M 토큰당). 공식·계약 단가를 확인한 값만 적는다. null이면 S7은 비용을 '미확인'으로 표시하고 0으로 계산하지 않는다.",
+  "currency": "USD",
+  "models": {
+    "gpt-6-luna": {"input_per_1m": null, "output_per_1m": null, "source": "미확인"},
+    "text-embedding-3-small": {"input_per_1m": null, "output_per_1m": null, "source": "미확인"}
+  }
+}

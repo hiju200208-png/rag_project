@@ -1,0 +1,73 @@
+{
+  "date": "2026-11-24",
+  "stage": "SCALE",
+  "requirements": [
+    {
+      "key": "basic_spec",
+      "text": "기본 기능·사양 값",
+      "area": "검색·생성",
+      "change": "유지"
+    },
+    {
+      "key": "model_distinction",
+      "text": "모델별 정보 구분",
+      "area": "검색·생성",
+      "change": "유지"
+    },
+    {
+      "key": "two_model_compare",
+      "text": "두 모델 비교",
+      "area": "생성",
+      "change": "유지"
+    },
+    {
+      "key": "multi_item",
+      "text": "복수 항목 질문",
+      "area": "생성",
+      "change": "유지"
+    },
+    {
+      "key": "docs",
+      "text": "공식 문서 범위 (4종)",
+      "area": "데이터",
+      "change": "변경"
+    },
+    {
+      "key": "menu_path",
+      "text": "메뉴 경로",
+      "area": "검색·생성",
+      "change": "신규"
+    },
+    {
+      "key": "body_numbers",
+      "text": "본문 수치",
+      "area": "검색",
+      "change": "신규"
+    },
+    {
+      "key": "wider_search",
+      "text": "확대된 검색 범위 (설명서+빠른 설정 가이드)",
+      "area": "검색",
+      "change": "신규"
+    },
+    {
+      "key": "usage_fields",
+      "text": "Usage 필드 필수 (model·embedding_model·cache_hit·토큰 3종)",
+      "area": "API",
+      "change": "신규"
+    },
+    {
+      "key": "reproducibility",
+      "text": "운영 재현성",
+      "area": "운영",
+      "change": "신규"
+    }
+  ],
+  "recommended_mix": {
+    "BASELINE": 30,
+    "SCALE": 70
+  },
+  "tasks": [],
+  "strategies": [],
+  "status": "기록 (과거 일차)"
+}

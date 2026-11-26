@@ -26,3 +26,10 @@ Hidden 문항 원문·공식 평가 요청 내용은 넣지 않습니다.
 
 일별 대표 점수는 S7이 자동으로 고릅니다: 그날 FINALIZED 제출 중 Composite 최고, 같으면 먼저 제출한 것.
 현재: Day-1 1차 70.52(항목 상세 있음) · **2차 91.70(대표, 항목 상세 비공개)** → 확보 7.336점.
+
+## daily_scores.json (2026-11-26 추가)
+
+일차별 최종 성적: `base_score` · `token_adjustment` · `final_score` · `rank`/`teams` · `representative_submission` · `token_efficiency_version` · `token_median` · `leaderboard`(전체 팀) · `corrections`(정정 전·후). 없는 값은 `null` = 미확인.
+- 정정 공지가 있을 때만 `src.ui.s7ops.correct_score`로 해당 날짜·항목을 고치고 전·후를 남긴다.
+- 날짜별 채점 규칙 버전은 `scoring.json`의 `rule_versions`. 새 산식으로 과거 날짜를 다시 계산하지 않는다.
+- results.json 행에 `final_score`가 있으면 누적 성적 계산에 그 값을 쓴다 (Day-3 = 93.01).

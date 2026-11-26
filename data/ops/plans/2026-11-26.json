@@ -1,0 +1,630 @@
+{
+  "date": "2026-11-26",
+  "stage": "REASONING",
+  "status": "분석 완료 (공지 원문 미확보 — 참고 정리본 기준)",
+  "analyzed_at": "2026-11-26",
+  "git_basis": {
+    "main": "125b697 (PR #94 ADF·USB 산술 검증 병합) ← bdb4019 (PR #92 팩스 복합 근거) ← f99eb63 (PR #90 Day-4 통합 후보)",
+    "index": "청크 1,836 · fingerprint eb40072bd2dd (index/manifest.json, 만든 커밋 41b31ce)",
+    "open_prs": [
+      {
+        "pr": 93,
+        "owner": "희주",
+        "title": "fix(data): 문제 해결 장 표를 괘선 기준으로 행 복원 (1,836 → 1,800)",
+        "branch": "claude/data-troubleshoot-table-rows-17cf2b"
+      },
+      {
+        "pr": 70,
+        "owner": "지나",
+        "title": "fix: keep distinct PDF pages in API evidence",
+        "branch": null
+      },
+      {
+        "pr": 47,
+        "owner": "지나",
+        "title": "fix: guard model-specific grounding in generation",
+        "branch": null
+      },
+      {
+        "pr": 22,
+        "owner": "지나",
+        "title": "docs: 프로젝트 상태·기준선·결정·인수인계 체계 추가",
+        "branch": null
+      }
+    ],
+    "flags_note": "main의 Day-4 추론 기능은 모두 환경변수 기본 OFF (src/common/config.py: RAG_DAY4_COMPOUND_CONTEXT · COMPOSED_REASONING · SOURCE_SCOPE · DERIVED_REASONING · CONDITION_REASONING · TYPED_TABLES · CLAIM_RECOVERY · INTEGRATION 등). 운영 서버에서 어떤 조합이 켜져 있는지는 관측하지 않음.",
+    "merged_today": [
+      {
+        "pr": 92,
+        "owner": "나경",
+        "title": "feat(retrieval): 팩스 복합 장애의 상황별 필수 근거 보호",
+        "commit": "bdb4019"
+      },
+      {
+        "pr": 94,
+        "owner": "지나",
+        "title": "fix(generation): ADF·USB 케이블 질문 산술 입력 검증 (#91 후속)",
+        "commit": "125b697"
+      }
+    ],
+    "checked_at": "2026-11-26 17:40 KST"
+  },
+  "requirements": [
+    {
+      "key": "basic_spec",
+      "text": "기본 기능·사양 값",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-1~3 공식 결과 (91.70 · 89.98 · 93.01)"
+      ]
+    },
+    {
+      "key": "model_distinction",
+      "text": "모델별 정보 구분",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/structure_matching.py",
+        "Day-3 1위"
+      ]
+    },
+    {
+      "key": "two_model_compare",
+      "text": "두 모델 비교",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-3 공식 결과"
+      ]
+    },
+    {
+      "key": "multi_item",
+      "text": "복수 항목 질문",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/context_packing.py"
+      ]
+    },
+    {
+      "key": "docs",
+      "text": "공식 문서 범위 (4종)",
+      "area": "데이터",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "index/manifest.json 4종 1,836청크",
+        "브로슈어 제외는 원문 확인 필요"
+      ]
+    },
+    {
+      "key": "menu_path",
+      "text": "메뉴 경로",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/manual_terms.py"
+      ]
+    },
+    {
+      "key": "body_numbers",
+      "text": "본문 수치",
+      "area": "검색",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-2 이후 회귀"
+      ]
+    },
+    {
+      "key": "wider_search",
+      "text": "확대된 검색 범위",
+      "area": "검색",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/qsg_setup_terms.py"
+      ]
+    },
+    {
+      "key": "usage_fields",
+      "text": "Usage 필드 필수",
+      "area": "API",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/evaluation/contract.py",
+        "tests/test_contracts.py"
+      ]
+    },
+    {
+      "key": "reproducibility",
+      "text": "운영 재현성",
+      "area": "운영",
+      "change": "유지",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "src/ops/runtime_manifest.py",
+        "운영 서버 활성 플래그 미관측"
+      ]
+    },
+    {
+      "key": "table_rows",
+      "text": "표의 행·열 관계",
+      "area": "데이터·검색",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "PR #84 · #85 병합",
+        "src/data/table_rows.py"
+      ]
+    },
+    {
+      "key": "model_values",
+      "text": "모델별 사양값",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-3 1위"
+      ]
+    },
+    {
+      "key": "number_unit_condition",
+      "text": "숫자·단위·조건",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/generation/table_reasoning.py"
+      ]
+    },
+    {
+      "key": "footnote_exception",
+      "text": "각주 및 예외",
+      "area": "데이터·생성",
+      "change": "강화",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "PR #88 (구조 레코드 202→219) → #90으로 병합",
+        "data/structure/ 로컬 재생성 필요 (git 제외)",
+        "PR #93 열림: 문제 해결 장 표 행 복원 (청크 1,836→1,800, 재색인 필요)"
+      ]
+    },
+    {
+      "key": "multi_page_table",
+      "text": "여러 페이지에 걸친 표",
+      "area": "데이터",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/data/structure_records.py"
+      ]
+    },
+    {
+      "key": "figure",
+      "text": "그림·도해",
+      "area": "데이터·검색",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/structure_figures.py"
+      ]
+    },
+    {
+      "key": "similar_models",
+      "text": "유사 모델 혼동 방지",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/structure_matching.py"
+      ]
+    },
+    {
+      "key": "evidence_page",
+      "text": "근거 페이지 정확성",
+      "area": "생성·평가",
+      "change": "강화",
+      "git_status": "개선 필요",
+      "evidence": [
+        "PR #70 열림 (distinct PDF pages in API evidence)",
+        "src/generation/grounding_review.py"
+      ]
+    },
+    {
+      "key": "cross_document",
+      "text": "여러 문서 정보 결합",
+      "area": "검색·생성",
+      "change": "신규",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "src/retrieval/fax_context.py (PR #92 병합, bdb4019)",
+        "src/retrieval/compound_context.py (RAG_DAY4_COMPOUND_CONTEXT 기본 OFF)",
+        "src/generation/source_scope_reasoning.py (RAG_DAY4_SOURCE_SCOPE 기본 OFF)"
+      ]
+    },
+    {
+      "key": "multi_step",
+      "text": "다단계 추론",
+      "area": "생성",
+      "change": "신규",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "src/generation/adf_inputs.py · usb_cable_inputs.py (PR #94 병합, 125b697)",
+        "src/generation/composed_reasoning.py · derived_reasoning.py (기본 OFF)"
+      ]
+    },
+    {
+      "key": "conditional_judgment",
+      "text": "조건에 따른 판단",
+      "area": "생성",
+      "change": "신규",
+      "git_status": "부분 구현",
+      "evidence": [
+        "src/generation/decision_reasoning.py (RAG_DAY4_CONDITION_REASONING 기본 OFF)",
+        "조건 판단 전용 자체 문항 없음 → S7 REASONING 문항으로 측정 필요"
+      ]
+    },
+    {
+      "key": "precise_evidence",
+      "text": "정확한 근거 제시 (결론에 필요한 근거 전부)",
+      "area": "생성·평가",
+      "change": "강화",
+      "git_status": "개선 필요",
+      "evidence": [
+        "src/evaluation/metrics.py evidence는 evidence_match=all 문항만 전체 충족을 요구하고 기본은 하나만 맞아도 1.0",
+        "src/retrieval/verified_context.py"
+      ]
+    },
+    {
+      "key": "scoring_rule",
+      "text": "Day-4 채점 산식·토큰 효율 규칙",
+      "area": "평가",
+      "change": "미확인",
+      "git_status": "확인 불가",
+      "evidence": [
+        "공지 원문 미확보"
+      ]
+    },
+    {
+      "key": "submission_rule",
+      "text": "제출 마감·회차",
+      "area": "운영",
+      "change": "미확인",
+      "git_status": "확인 불가",
+      "evidence": [
+        "Day-3 규칙과 같다고 가정하지 않음"
+      ]
+    }
+  ],
+  "why_existing_is_not_enough": [
+    "Day-3까지는 '찾아서 정확히 옮기기'였고, Day-4는 찾은 사실 둘 이상을 연결해 결론을 내야 한다. 근거 하나만 Top5에 들어도 Evidence는 맞지만 결론은 틀릴 수 있다.",
+    "main의 Day-4 추론 기능은 전부 기본 OFF라, 플래그를 켜지 않은 서버는 Day-3 동작 그대로다.",
+    "팀 평가기(metrics.evidence_score)는 gold 중 하나만 맞아도 근거 점수를 준다 → 필수 근거 그룹 누락을 잡지 못한다.",
+    "기존 자체 문항(DEV10·자체29·생성 세트)은 단일 쪽 문항이라 추론 실패를 측정할 문항이 없다."
+  ],
+  "strategies": [
+    {
+      "id": "S1",
+      "title": "Day-4 추론 플래그 조합을 동일 조건 ON/OFF로 비교한 뒤 제출 조합 확정",
+      "reuse": "PR #90 병합분 그대로 (새 엔진 작성 없음)",
+      "accuracy": "높음",
+      "evidence_reliability": "높음",
+      "generalization": "중간",
+      "feasibility": "높음",
+      "regression_risk": "중간 (Day-3 회귀 문항으로 확인)",
+      "latency": "증가 가능",
+      "tokens": "증가 (day4_input_target_tokens 4000 예산)",
+      "cost": "평가 호출 비용 발생 — 승인 필요",
+      "today": "가능",
+      "how": "같은 문항 스냅샷(REASONING 30 + DEV10 + STRUCTURE 회귀 10)·같은 색인·같은 모델로 OFF 1회 / ON 1회. S7 평가 실행에서 조건이 기록된다."
+    },
+    {
+      "id": "S2",
+      "title": "병합된 #92·#94와 열린 #93을 REASONING 문항으로 효과·회귀 검증",
+      "reuse": "팀원 PR",
+      "accuracy": "중간 (특정 유형)",
+      "evidence_reliability": "높음",
+      "generalization": "낮음~중간 (팩스·ADF 국한)",
+      "feasibility": "높음",
+      "regression_risk": "낮음 (기본 OFF 경로)",
+      "latency": "영향 작음",
+      "tokens": "영향 작음",
+      "cost": "Mock 테스트 무료",
+      "today": "가능",
+      "how": "같은 스냅샷으로 병합 전 커밋(f99eb63)과 현재 main(125b697)을 비교하고, #93은 재색인 뒤 별도 기준선으로 본다. 특정 문항 과적합이 아닌지 생성 문항(holdout)으로 확인."
+    },
+    {
+      "id": "S3",
+      "title": "필수 근거 그룹 기준 내부 진단 지표 추가 (공식 산식 변경 아님)",
+      "reuse": "S7 결과 분석 (evidence_groups 필드)",
+      "accuracy": "간접",
+      "evidence_reliability": "높음",
+      "generalization": "높음",
+      "feasibility": "높음",
+      "regression_risk": "없음 (진단 표시만)",
+      "latency": "-",
+      "tokens": "-",
+      "cost": "없음",
+      "today": "가능 (이번 S7 작업에 포함)",
+      "how": "REASONING 문항에 evidence_groups를 넣고, 결과 분석에서 그룹별 충족률을 따로 표시. 공용 metrics.py는 팀 합의 전 변경하지 않음."
+    },
+    {
+      "id": "S4",
+      "title": "새 추론 엔진·Agent 다단계 호출 추가",
+      "reuse": "없음",
+      "accuracy": "불확실",
+      "evidence_reliability": "불확실",
+      "generalization": "불확실",
+      "feasibility": "낮음",
+      "regression_risk": "높음",
+      "latency": "크게 증가",
+      "tokens": "크게 증가",
+      "cost": "높음",
+      "today": "불가",
+      "how": "채택하지 않음 — 이미 구현된 #90 기능 검증이 우선"
+    }
+  ],
+  "recommended_mix": {
+    "BASELINE": 5,
+    "SCALE": 10,
+    "STRUCTURE": 15,
+    "REASONING": 70
+  },
+  "mix_rationale": "Day-4 신규 역량(REASONING)을 70%로 측정하고, Day-3 1위 유지를 위해 STRUCTURE 15%, 메뉴 경로·가이드 결합 회귀를 위해 SCALE 10%, 기본 사양 5%. 공식 비율 아님.",
+  "question_plan": {
+    "verify_today": [
+      "여러 문서 결합",
+      "다단계 추론",
+      "조건 판단",
+      "필수 근거 전부 인용"
+    ],
+    "new_types": [
+      "R01~R12 추론 역량 (data/ops/question_profiles.json)"
+    ],
+    "keep_types": "기존 8개 주제 유형 유지 (regression)",
+    "complexity_rule": "REASONING 문항은 필수 사실 2개 이상 · 추론 단계 2 이상 · 근거 그룹 수는 유형별 하한 (cross_document·multi_page·constraint·multi_hop은 2개 이상)",
+    "evidence_structure": "evidence_groups = 결론에 꼭 필요한 근거 그룹 (그룹마다 문서·쪽·사실). gold_evidence는 기존 채점기 호환용",
+    "recommended_size": "REASONING 30문항 먼저 생성·검수 → 품질 확인 후 100",
+    "regression_scope": "공개 DEV10 + STRUCTURE 10 + 기존 Integrated 세트 일부"
+  },
+  "tasks": [
+    {
+      "id": "D4-N1",
+      "owner": "나경",
+      "priority": "P0",
+      "title": "PR #92 팩스 복합 근거 (병합됨) — REASONING 문항으로 효과·회귀 확인",
+      "purpose": "문서·쪽이 다른 근거를 Context에서 잃지 않게",
+      "target": "cross_document · precise_evidence",
+      "notice_basis": "여러 문서 정보 결합 · 정확한 근거",
+      "code": [
+        "src/retrieval/fax_context.py",
+        "src/retrieval/compound_context.py",
+        "src/generation/integration.py"
+      ],
+      "prs": [
+        92
+      ],
+      "state": "PR 병합 (bdb4019) · 동일 조건 효과 검증 대기",
+      "how": "S7 결과 분석에서 '필수 근거 누락·Context Packing 탈락' 문항만 재시험 (같은 스냅샷)",
+      "depends_on": [
+        "D4-K1"
+      ],
+      "co": [
+        "D4-J2"
+      ],
+      "followups": [
+        "D4-T1"
+      ],
+      "verify": "같은 문항·조건 OFF/ON 비교에서 필수 근거 그룹 충족률 상승 · Day-3 회귀 손실 0",
+      "done_when": "같은 스냅샷 OFF/ON 비교 결과 기록 (회귀 손실 0)"
+    },
+    {
+      "id": "D4-N2",
+      "owner": "나경",
+      "priority": "P0",
+      "title": "S7 REASONING 문항 생성·평가 실행 안전화 (이번 작업)",
+      "purpose": "Day-4 역량을 측정할 문항과 안전한 실행 경로",
+      "target": "자체 검증 체계",
+      "notice_basis": "Day-4 전체",
+      "code": [
+        "src/ui/qgen.py",
+        "src/ui/qgen_reasoning.py",
+        "src/ui/page_workspace.py",
+        "src/ui/s7ops.py"
+      ],
+      "prs": [],
+      "state": "로컬 구현 (ui/s7-ops-workspace)",
+      "how": "출제 프로필 분리 · 복수 근거 검증 · 불변 스냅샷 · Preflight 차단",
+      "depends_on": [],
+      "co": [
+        "D4-K1"
+      ],
+      "followups": [
+        "D4-K1",
+        "D4-T1"
+      ],
+      "verify": "pytest + S7 브라우저 QA",
+      "done_when": "PR 생성 승인 후 리뷰"
+    },
+    {
+      "id": "D4-J1",
+      "owner": "지나",
+      "priority": "P0",
+      "title": "PR #94 ADF·USB 산술 검증 (병합됨) — 수치 계산 문항으로 효과 확인",
+      "purpose": "질문 속 수치와 인용 각주를 묶은 산술 검증",
+      "target": "multi_step · numerical",
+      "notice_basis": "다단계 추론",
+      "code": [
+        "src/generation/adf_inputs.py",
+        "src/generation/usb_cable_inputs.py",
+        "src/generation/answer.py"
+      ],
+      "prs": [
+        91,
+        94
+      ],
+      "state": "PR #94 병합 (125b697)",
+      "how": "REASONING numerical·multi_hop 문항으로 OFF/ON",
+      "depends_on": [
+        "D4-K1"
+      ],
+      "co": [],
+      "followups": [
+        "D4-T1"
+      ],
+      "verify": "산술 오류 0 · 근거 없는 단정 0",
+      "done_when": "numerical·multi_hop 문항 OFF/ON 결과 기록"
+    },
+    {
+      "id": "D4-J2",
+      "owner": "지나",
+      "priority": "P0",
+      "title": "조건·예외 판단 플래그(CONDITION_REASONING·TYPED_TABLES) 동일 조건 비교",
+      "purpose": "조건에 따라 결론이 바뀌는 문항의 오답 감소",
+      "target": "conditional_judgment",
+      "notice_basis": "조건에 따른 판단",
+      "code": [
+        "src/generation/decision_reasoning.py",
+        "src/generation/table_reasoning.py"
+      ],
+      "prs": [
+        90
+      ],
+      "state": "병합됨 · 기본 OFF",
+      "how": "S7 REASONING conditional·exception·false_premise 문항으로 비교",
+      "depends_on": [
+        "D4-K1"
+      ],
+      "co": [
+        "D4-N1"
+      ],
+      "followups": [
+        "D4-T1"
+      ],
+      "verify": "조건 판단 오류 감소 · 토큰 증가량 기록",
+      "done_when": "켤 플래그 목록 확정"
+    },
+    {
+      "id": "D4-H1",
+      "owner": "희주",
+      "priority": "P0",
+      "title": "PR #93 표 행 복원(1,836→1,800) 리뷰·재색인 판단 + 운영 서버 데이터·플래그 확인",
+      "purpose": "제출 서버가 검증한 조건과 같은지",
+      "target": "reproducibility · footnote_exception",
+      "notice_basis": "운영 재현성",
+      "code": [
+        "src/data/table_rows.py",
+        "src/data/parse_pdf.py",
+        "src/ops/prepare_server.py",
+        "src/ops/runtime_manifest.py"
+      ],
+      "prs": [
+        93,
+        90
+      ],
+      "state": "PR #93 열림 · 재색인 비용 확인 필요",
+      "how": "#93 병합 시 색인 fingerprint가 바뀌므로 OFF/ON 비교 전후 색인을 같게 맞춘다. /health · runtime manifest · index fingerprint 대조",
+      "depends_on": [],
+      "co": [
+        "D4-T1"
+      ],
+      "followups": [
+        "D4-T1"
+      ],
+      "verify": "S7 평가 실행 Preflight PASS",
+      "done_when": "서버 커밋·색인 지문이 제출 후보와 일치"
+    },
+    {
+      "id": "D4-K1",
+      "owner": "강",
+      "priority": "P0",
+      "title": "REASONING 자체 문항 30 검수 (필수 근거 그룹·결론)",
+      "purpose": "검증용 문항의 정답·근거 신뢰성",
+      "target": "자체 평가셋",
+      "notice_basis": "정확한 근거 제시",
+      "code": [
+        "results/scratch/sets/ (로컬)",
+        "src/ui/qgen_reasoning.py"
+      ],
+      "prs": [],
+      "state": "문항 생성 대기 (생성 API 승인 필요)",
+      "how": "S7 문항 관리 > 검수에서 원문 대조 후 review_status=approved",
+      "depends_on": [
+        "D4-N2"
+      ],
+      "co": [
+        "D4-N2"
+      ],
+      "followups": [
+        "D4-N1",
+        "D4-J1",
+        "D4-J2"
+      ],
+      "verify": "검수 완료 30문항 · 복잡도 하한 충족",
+      "done_when": "approved 30문항 스냅샷"
+    },
+    {
+      "id": "D4-K2",
+      "owner": "강",
+      "priority": "P1",
+      "title": "부당 거부 문항 Evidence 분모 제외 규칙 — 공지와 차이 팀 합의",
+      "purpose": "자체 점수와 공식 점수 차이 원인 정리",
+      "target": "평가기",
+      "notice_basis": "채점 기준 (Day-4 원문 미확인)",
+      "code": [
+        "src/evaluation/metrics.py (score_item: 정답형 거부 시 Evidence 분모 제외)"
+      ],
+      "prs": [],
+      "state": "합의 필요",
+      "how": "metrics 변경 없이 S7에 평가기 버전·산식 표시 → 합의 후 별도 PR",
+      "depends_on": [],
+      "co": [],
+      "followups": [],
+      "verify": "과거 실행 재채점 결과를 당시 점수와 분리 표시",
+      "done_when": "팀 합의 기록"
+    },
+    {
+      "id": "D4-T1",
+      "owner": "팀",
+      "priority": "P0",
+      "title": "제출 조합(커밋·플래그·색인) 확정과 리허설",
+      "purpose": "Day-4 제출",
+      "target": "전체",
+      "notice_basis": "제출 조건 (원문 확인 필요)",
+      "code": [
+        "src/evaluation/go_no_go.py",
+        "src/ops/check_endpoint.py"
+      ],
+      "prs": [],
+      "state": "대기",
+      "how": "S7 평가 실행 > 제출 리허설 (사전 테스트 실패 시 자동 중단)",
+      "depends_on": [
+        "D4-N1",
+        "D4-J1",
+        "D4-J2",
+        "D4-H1"
+      ],
+      "co": [
+        "D4-H1"
+      ],
+      "followups": [],
+      "verify": "GO 판정 · 공식 포털 사전 테스트는 사용자 직접",
+      "done_when": "제출 완료"
+    }
+  ],
+  "next_actions": [
+    "공지 원문을 받으면 data/notices/2026-11-26.json 값 대조 → notice_status official",
+    "PR #93 (청크 1,836→1,800) 병합 여부 결정 — 병합하면 재색인 후 비교 기준을 새 색인으로 통일",
+    "REASONING 30문항 생성 (생성 API 비용 승인 필요) → 강 님 검수",
+    "같은 스냅샷·같은 색인으로 Day-4 플래그 OFF/ON 비교 (평가 API 비용 승인 필요)",
+    "제출 조합(커밋 125b697 이후·플래그·색인) 확정 → 리허설"
+  ]
+}

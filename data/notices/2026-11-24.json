@@ -1,6 +1,7 @@
 {
   "date": "2026-11-24",
   "label": "Day-2",
+  "notice_status": "official",
   "dataset": "BROTHER10-PUBLIC-v2",
   "source": "운영진 공지 (11/23 Day-2 추가 자료, 공지 #712 정정) · #621",
   "documents": {
@@ -50,6 +51,7 @@
     "instructions": [
       "설명서 2종과 빠른 설정 가이드 2종을 모두 출제 범위로 쓴다",
       "설명서 메뉴 경로·본문 수치를 고르게 묻는다"
-    ]
+    ],
+    "profile": "SCALE"
   }
 }

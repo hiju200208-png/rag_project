@@ -242,3 +242,149 @@ def steps(labels: list[str], current: int) -> str:
         cls = "done" if i < current else ("now" if i == current else "todo")
         rows.append(f'<div class="ts-step {cls}">{e(label)}</div>')
     return f'<div class="ts-steps">{"".join(rows)}</div>'
+
+
+
+# S7 6개 메뉴 (2026-11-26): 기존 S7 톤 유지 — 카드·라운드·그라데이션 최소, 좁은 폭(700px~)에서도 줄바꿈으로 버티는 레이아웃
+S7_CSS += f"""
+<style>
+/* 상단 설정 한 줄 · 메뉴 */
+.st-key-s7head {{ gap:12px; margin-top:6px; flex-wrap:wrap; }}
+.st-key-s7menu {{ margin:8px 0 14px; }}
+.st-key-s7menu [data-testid="stButtonGroup"] button {{ min-height:42px; }}
+.st-key-s7menu [data-testid="stButtonGroup"] button p {{ font-size:15px; font-weight:600; }}
+.ts-cond {{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+/* 버튼형 선택은 단일·복수 모두 같은 사각형 (pill 모양 쓰지 않음) */
+[data-testid="stButtonGroup"] button {{ border-radius:0; }}
+[data-testid="stButtonGroup"] button:first-child {{ border-radius:6px 0 0 6px; }}
+[data-testid="stButtonGroup"] button:last-child {{ border-radius:0 6px 6px 0; }}
+[data-testid="stButtonGroup"] button p {{ font-size:14px; }}
+.stButton button, .stDownloadButton button {{ min-height:40px; border-radius:6px; }}
+.stButton button:disabled {{ background:#f3f3f0 !important; color:#9a9a94 !important; border-color:{LINE} !important; cursor:not-allowed; }}
+/* 섹션 제목 */
+.ts-sec {{ font-size:16px; font-weight:700; margin:22px 0 8px; }}
+.ts-sec small {{ font-size:13px; font-weight:400; margin-left:6px; }}
+.s7-muted {{ color:#80807a; font-size:13px; font-weight:400; }}
+.s7-note {{ color:#6d6d67; font-size:13px; margin-top:10px; line-height:1.55; }}
+/* 오늘 요약 */
+.s7-today {{ border:1px solid {LINE}; border-left:4px solid {DARK}; border-radius:6px; padding:14px 18px; margin:0 0 6px; }}
+.s7-today-h {{ font-size:19px; font-weight:700; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }}
+.s7-today-h small {{ font-size:13px; color:#777; font-weight:400; }}
+/* 지표 그리드: 칸 폭이 모자라면 다음 줄로 (값이 잘리지 않음) */
+.s7-stats {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); border:1px solid {LINE};
+  border-radius:6px; overflow:hidden; margin:4px 0 10px; }}
+.s7-stats.flat {{ border:none; border-top:1px solid #ecece7; border-radius:0; margin:12px 0 0; }}
+.s7-stat {{ padding:10px 14px; border-right:1px solid #ecece7; border-bottom:1px solid #ecece7; min-width:0; }}
+.s7-stats.flat .s7-stat {{ padding:10px 14px 2px 0; border:none; }}
+.s7-stat span {{ display:block; color:#80807a; font-size:12px; margin-bottom:3px; }}
+.s7-stat b {{ display:block; font-size:16px; font-weight:700; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }}
+.s7-stat small {{ display:block; color:#80807a; font-size:12px; margin-top:2px; overflow-wrap:anywhere; line-height:1.45; }}
+/* 목록 · 문서 */
+.s7-list {{ margin:0 0 4px 18px; padding:0; font-size:14px; line-height:1.75; }}
+.s7-doc {{ display:flex; justify-content:space-between; gap:10px; font-size:14px; padding:7px 0; border-bottom:1px solid #f0f0ec; }}
+.s7-doc span {{ color:#777; font-size:13px; white-space:nowrap; }}
+.s7-doc.del b {{ color:#9a9a94; text-decoration:line-through; }}
+/* 텍스트 표 (칸 안에서 줄바꿈) */
+.s7-tablewrap {{ border:1px solid {LINE}; border-radius:6px; overflow-x:auto; margin:4px 0 6px; }}
+.s7-table {{ width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; line-height:1.5; }}
+.s7-table th {{ background:#f7f7f4; color:#55554f; font-weight:600; text-align:left; padding:8px 10px;
+  border-bottom:1px solid {LINE}; font-size:12px; }}
+.s7-table td {{ padding:9px 10px; border-bottom:1px solid #f0f0ec; vertical-align:top; overflow-wrap:anywhere; }}
+.s7-table tr:last-child td {{ border-bottom:none; }}
+.s7-table .num {{ text-align:right; font-variant-numeric:tabular-nums; }}
+.s7-table td .s7-muted {{ font-size:12px; margin-top:2px; }}
+.s7-ev {{ font-family:ui-monospace, Consolas, monospace; font-size:12px; color:#44443f; line-height:1.5; }}
+.s7-ev + .s7-ev {{ margin-top:2px; }}
+.s7-chips {{ display:flex; flex-wrap:wrap; gap:4px 10px; margin-top:4px; }}
+.s7-chips span {{ font-size:12px; color:#66665f; }}
+/* 상태 태그: 모양 하나, 색만 의미별 */
+.s7-tag {{ display:inline-block; font-size:12px; font-weight:600; padding:1px 7px; border-radius:4px; line-height:1.6;
+  white-space:nowrap; background:#f0f0ec; color:#55554f; }}
+.s7-tag.new {{ background:#e8f1fb; color:#1b5d99; }}
+.s7-tag.up {{ background:#fff4e0; color:#8a5300; }}
+.s7-tag.down, .s7-tag.keep {{ background:#f0f0ec; color:#66665f; }}
+.s7-tag.del {{ background:#f6e9e9; color:#8a2b2b; }}
+.s7-tag.unk {{ background:#efedf6; color:#574a85; }}
+.s7-tag.ok {{ background:#e6f4ea; color:#1e6b30; }}
+.s7-tag.warn {{ background:#fff4e0; color:#8a5300; }}
+.s7-tag.part {{ background:#fdeee3; color:#9a4a12; }}
+.s7-tag.bad {{ background:#fdecea; color:#8a1c1c; }}
+/* 역할 배분: 사람별 한 줄 (좁은 카드 5개 대신) */
+.s7-roles {{ border:1px solid {LINE}; border-radius:6px; }}
+.s7-role {{ display:grid; grid-template-columns:96px 1fr; gap:12px; padding:10px 14px; border-top:1px solid #f0f0ec; font-size:14px; }}
+.s7-role:first-child {{ border-top:none; }}
+.s7-role.me {{ background:#fafaf7; box-shadow:inset 3px 0 0 {DARK}; }}
+.s7-role > b {{ font-size:14px; padding-top:1px; }}
+.s7-role-t {{ display:flex; gap:8px; line-height:1.5; }}
+.s7-role-t + .s7-role-t {{ margin-top:6px; }}
+.s7-role-t small {{ display:block; color:#80807a; font-size:12px; }}
+.s7-pri {{ flex:none; display:inline-block; min-width:26px; font-size:12px; font-weight:700; color:{DARK}; padding-top:1px; }}
+/* 키-값 */
+.s7-kv {{ display:grid; grid-template-columns:auto 1fr; gap:6px 16px; font-size:14px; margin:6px 0 4px; line-height:1.5; }}
+.s7-kv.col {{ grid-template-columns:112px 1fr; }}
+.s7-kv > span {{ color:#80807a; font-size:13px; }}
+.s7-kv > div, .s7-kv > b {{ overflow-wrap:anywhere; font-weight:500; }}
+/* 다음 작업 */
+.s7-steps {{ margin:0; padding:0 0 0 0; list-style:none; counter-reset:s; border:1px solid {LINE}; border-radius:6px; }}
+.s7-steps li {{ counter-increment:s; display:flex; gap:10px; padding:9px 14px; font-size:14px; border-top:1px solid #f0f0ec; line-height:1.5; }}
+.s7-steps li:first-child {{ border-top:none; }}
+.s7-steps li::before {{ content:counter(s); flex:none; width:20px; height:20px; border-radius:4px; background:{SOFT};
+  font-size:12px; font-weight:700; text-align:center; line-height:20px; }}
+/* 공식 성적 제출 상세 · 업무 카드 */
+.s7-sub {{ display:flex; justify-content:space-between; align-items:baseline; font-size:14px; padding:7px 0;
+  border-bottom:1px solid #f0f0ec; font-variant-numeric:tabular-nums; }}
+.s7-sub small {{ color:#999; margin-left:8px; }}
+.s7-sub.total {{ font-weight:700; font-size:16px; border-bottom:none; }}
+.s7-task-h {{ display:flex; gap:8px; align-items:baseline; font-size:15px; margin-bottom:6px; flex-wrap:wrap; }}
+.ts-badge.warn {{ background:#fff7e6; color:#7a4b00; }}
+.ts-excerpt mark {{ background:#fff1b8; padding:0 1px; }}
+[data-testid="stMetricValue"] {{ font-variant-numeric:tabular-nums; }}
+/* 표 위 필터 칸이 좁아 칩이 잘리지 않게 */
+[data-testid="stMultiSelect"] [data-baseweb="tag"] {{ max-width:none; }}
+</style>
+"""
+S7_CSS += """
+<style>
+.s7-plan { display:flex; flex-wrap:wrap; gap:6px 14px; }
+.s7-plan span { font-size:13px; white-space:nowrap; }
+.s7-plan em { font-style:normal; display:inline-block; min-width:22px; text-align:right; margin-right:5px; font-weight:700;
+  font-variant-numeric:tabular-nums; }
+.s7-plan small { color:#9a9a94; font-size:11px; }
+</style>
+"""
+S7_CSS += """
+<style>
+.s7-stats { grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); }
+.s7-stats.flat { grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); }
+.s7-ev { font-family:inherit; font-size:12.5px; color:#4a4a45; }
+</style>
+"""
+S7_CSS += """
+<style>
+.s7-empty { border:1px dashed #d4d4cd; border-radius:6px; padding:18px; text-align:center; color:#80807a; font-size:14px; margin:4px 0 8px; }
+</style>
+"""
+S7_CSS += """
+<style>
+.s7-sub span small { color:#9a9a94; font-size:12px; margin:0 10px 0 0; font-weight:400; }
+</style>
+"""
+S7_CSS += """
+<style>
+.ts-task, .ts-plan, .s7-kv, .s7-role-t { overflow-wrap:anywhere; }
+</style>
+"""
+S7_CSS += """
+<style>
+@media (max-width: 760px) {
+  .s7-stats { grid-template-columns:repeat(2, minmax(0, 1fr)) !important; }
+  .s7-role { grid-template-columns:1fr; gap:4px; }
+}
+</style>
+"""
+S7_CSS += """
+<style>
+.ts-step { color:#1f2023; font-size:15px; font-weight:700; margin:22px 0 6px; }
+.ts-step small { color:#80807a; }
+</style>
+"""

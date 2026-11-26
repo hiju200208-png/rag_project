@@ -1,0 +1,122 @@
+{
+  "date": "2026-11-25",
+  "stage": "STRUCTURE",
+  "requirements": [
+    {
+      "key": "basic_spec",
+      "text": "기본 기능·사양 값",
+      "area": "검색·생성",
+      "change": "유지"
+    },
+    {
+      "key": "model_distinction",
+      "text": "모델별 정보 구분",
+      "area": "검색·생성",
+      "change": "유지"
+    },
+    {
+      "key": "two_model_compare",
+      "text": "두 모델 비교",
+      "area": "생성",
+      "change": "유지"
+    },
+    {
+      "key": "multi_item",
+      "text": "복수 항목 질문",
+      "area": "생성",
+      "change": "유지"
+    },
+    {
+      "key": "docs",
+      "text": "공식 문서 범위 (4종)",
+      "area": "데이터",
+      "change": "유지"
+    },
+    {
+      "key": "menu_path",
+      "text": "메뉴 경로",
+      "area": "검색·생성",
+      "change": "유지"
+    },
+    {
+      "key": "body_numbers",
+      "text": "본문 수치",
+      "area": "검색",
+      "change": "유지"
+    },
+    {
+      "key": "wider_search",
+      "text": "확대된 검색 범위 (설명서+빠른 설정 가이드)",
+      "area": "검색",
+      "change": "유지"
+    },
+    {
+      "key": "usage_fields",
+      "text": "Usage 필드 필수 (model·embedding_model·cache_hit·토큰 3종)",
+      "area": "API",
+      "change": "유지"
+    },
+    {
+      "key": "reproducibility",
+      "text": "운영 재현성",
+      "area": "운영",
+      "change": "유지"
+    },
+    {
+      "key": "table_rows",
+      "text": "표의 행·열 관계",
+      "area": "데이터·검색",
+      "change": "신규"
+    },
+    {
+      "key": "model_values",
+      "text": "모델별 사양값",
+      "area": "검색·생성",
+      "change": "강화"
+    },
+    {
+      "key": "number_unit_condition",
+      "text": "숫자·단위·조건",
+      "area": "생성",
+      "change": "신규"
+    },
+    {
+      "key": "footnote_exception",
+      "text": "각주 및 예외",
+      "area": "데이터·생성",
+      "change": "신규"
+    },
+    {
+      "key": "multi_page_table",
+      "text": "여러 페이지에 걸친 표",
+      "area": "데이터",
+      "change": "신규"
+    },
+    {
+      "key": "figure",
+      "text": "그림·도해",
+      "area": "데이터·검색",
+      "change": "신규"
+    },
+    {
+      "key": "similar_models",
+      "text": "유사 모델 혼동 방지",
+      "area": "검색·생성",
+      "change": "신규"
+    },
+    {
+      "key": "evidence_page",
+      "text": "근거 페이지 정확성",
+      "area": "생성·평가",
+      "change": "신규"
+    }
+  ],
+  "recommended_mix": {
+    "BASELINE": 10,
+    "SCALE": 20,
+    "STRUCTURE": 70
+  },
+  "tasks": [],
+  "strategies": [],
+  "status": "기록 (과거 일차)"
+}
