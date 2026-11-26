@@ -302,6 +302,14 @@ def test_shared_line_responder_distinguishes_setup_from_reception_failure():
     assert se.classify(setup + " 그런데 팩스를 받지 못합니다.") != "tad_setup"
 
 
+def test_error_block_eviction_requires_a_message_on_every_row():
+    block = chunk("errors", "오류 메시지 › 원인: 조치\n[덮개 열림] › 원인: 닫기\n[용지 없음] › 원인: 보충",
+                  kind="table_row")
+    assert se._error_row_labels(block) == {"덮개열림", "용지없음"}
+    block.text += "\n앞 행과 별개일 수 있는 주석"
+    assert not se._error_row_labels(block)
+
+
 def test_table_group_uses_parser_layout_and_replaces_only_wrong_operation(monkeypatch):
     monkeypatch.setattr(se, "tokenize", lambda s: s.split())
     q = "수동 모드에서 송수화기를 드는 대신 어떤 버튼을 누르나요?"

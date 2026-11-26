@@ -368,6 +368,21 @@ def _completed_action(question):
     return re.search(r"(교체|설치|보충)\s*(?:했(?:는데|지만|고|습니다|어요)|하였(?:는데|지만|고|습니다)|완료(?:했|한)|한\s*(?:후|뒤)(?:에도|에도 불구하고))", question)
 
 
+def _error_row_labels(chunk):
+    """Read complete error-table blocks only; unlabelled continuations are ambiguous."""
+    lines = chunk.text.strip().splitlines()
+    if chunk.chunk_type != "table_row" or not lines or not re.fullmatch(
+            r"오류\s*메시지\s*›\s*원인\s*:\s*조치", lines[0]):
+        return set()
+    labels = set()
+    for line in lines[1:]:
+        match = re.match(r"^\[([^\]]+)\]\s*›", line.strip())
+        if not match:
+            return set()
+        labels.add(_norm(match[1]))
+    return labels
+
+
 def _single_scope_unit(c):
     """Do not discard a merged row, procedure, or multi-condition paragraph.
 
@@ -584,6 +599,21 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
     def candidate_removable(c, kept):
         if removable(c, kept):
             return True
+        # For a completed repair, a neighbouring block of the same error
+        # table can be displaced if every row is about a different message.
+        # Keep the top hit, safety instructions and every clause's lexical
+        # coverage (checked by the caller after selecting the replacement).
+        if (kind == "cause_procedure" and c is not baseline[0] and _completed_action(question)
+                and c.document_id == group[0].document_id and c.section == group[0].section
+                and not re.search(r"경고|주의|위험|금지|반드시|마십시오|하지\s*마", c.text)
+                and not _PREREQUISITE.search(c.text)):
+            requested = re.findall(r"\[([^\]]+)\]", question)
+            labels = _error_row_labels(c)
+            if (len(requested) == 1 and labels and _norm(requested[0]) in _error_row_labels(group[0])
+                    and all(label not in _norm(question) for label in labels)
+                    and all(not getattr(req, "item", None) for req in requirements)
+                    and not re.search(r"보증|속도|용량|무게|통화|팩스|급지|호환", question)):
+                return True
         if not same_domain or c is baseline[0] or c.chunk_type != "text":
             return False
         if kind == "cause_procedure" and not _completed_action(question):
