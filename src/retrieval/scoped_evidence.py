@@ -29,7 +29,10 @@ _GENERIC = {"설정", "방법", "절차", "원인", "관련", "정보", "내용"
 
 def classify(question: str) -> str | None:
     """Trigger only explicit concepts; never infer a device or operating mode."""
-    if _NEGATIVE.search(question):
+    # "Instead of lifting the handset" is an explicit alternative action,
+    # not an exclusion of the requested operation.
+    polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:드는\s*것\s*)?대신", "송수화기", question)
+    if _NEGATIVE.search(polarity):
         return None
     if (_TRAY.search(question) and _ORIENTATION.search(question)
             and not _OTHER_FEED.search(question) and not _OTHER_MEDIA.search(question)):
@@ -158,13 +161,22 @@ def required(question, model, ranked, corpus):
     # a retrieved cause row. The target must be a real section heading and
     # share a non-generic question term. No guessed neighbouring pages.
     qterms = _terms(question)
+    after_event = re.search(r"(교체|설치|보충)\s*(?:한|했|하였|하고|해|된)?\s*(?:후|뒤|는데|지만|도|더라도)", question)
+    requested_actions = set(re.findall(
+        r"(재설정|초기화|리셋|교체|청소)\s*(?:하는\s*)?(?:방법|절차|하려면|하는\s*법)", question))
     groups = {}
     for anchor in anchors:
         if anchor.chunk_type not in {"table_row", "text"}:
             continue
         if not re.search(r"원인|경우|때문|않|실패|문제", anchor.text):
             continue
-        for ref in _REFERENCE.findall(anchor.text):
+        for match in _REFERENCE.finditer(anchor.text):
+            ref = match.group(1)
+            if after_event:
+                event = re.escape(after_event.group(1))
+                preceding = anchor.text[max(0, match.start() - 240):match.start()]
+                if not re.search(event + r"\s*(?:한|했|하였|하고|해|된)?\s*(?:후|뒤|는데|지만|도|더라도)", preceding):
+                    continue
             targets = {(c.document_id, _leaf(c)) for c in pool
                        if c.document_id == anchor.document_id and c.chunk_type == "procedure"
                        and _norm(ref).startswith(_norm(_leaf(c))) and _leaf(c)
@@ -174,8 +186,7 @@ def required(question, model, ranked, corpus):
             if len(targets) != 1:
                 continue
             doc, title = next(iter(targets))
-            explicit_actions = set(re.findall(r"재설정|초기화|리셋|교체|청소", question))
-            if explicit_actions and not any(action in title for action in explicit_actions):
+            if requested_actions and not any(action in title for action in requested_actions):
                 continue
             steps = _procedure_group(pool, doc, title)
             if steps and anchor.chunk_id not in {s.chunk_id for s in steps}:
