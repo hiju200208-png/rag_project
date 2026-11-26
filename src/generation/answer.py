@@ -9,6 +9,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
 from src.common import usage_audit
@@ -214,9 +215,16 @@ def _select_context(chunks, limit: int) -> list:
 def _context(chunks) -> str:
     blocks = []
     for chunk in chunks:
+        # The canonical chunk ID already contains the document and PDF page.
+        # Keep the explicit line for legacy/mismatched IDs so provenance is
+        # never lost when a nonstandard chunk reaches generation.
+        has_source_in_id = chunk.chunk_id.startswith(
+            f"{chunk.document_id}#p{chunk.pdf_page}#"
+        )
+        source_line = "" if has_source_in_id else f"문서: {chunk.document_id} / PDF {chunk.pdf_page}쪽\n"
         blocks.append(
             f"[{chunk.chunk_id}]\n"
-            f"문서: {chunk.document_id} / PDF {chunk.pdf_page}쪽\n"
+            f"{source_line}"
             f"절: {chunk.section or '-'}\n"
             f"적용 모델: {', '.join(chunk.applicable_models)}\n"
             f"본문: {chunk.text}"
@@ -579,6 +587,16 @@ def _normalize_unit(unit: str | None) -> str:
     return "페이지" if normalized == "쪽" else normalized
 
 
+def _same_number(left: str, right: str) -> bool:
+    """Allow equivalent decimal notation without allowing rounded or partial matches."""
+    if left == right:
+        return True  # Preserve exact version-like strings even if Decimal cannot parse them.
+    try:
+        return Decimal(left) == Decimal(right)
+    except InvalidOperation:
+        return False
+
+
 ANSWER_CLAUSE_SEPARATORS = "/|;•\n\r,"
 # 근거(청크) 쪽은 쉼표로 자르지 않는다: 사양 행 "(DCP-L2605DW, …, MFC-L2805DW): 256 MB"처럼 괄호 안 모델 목록의 쉼표가
 # 항목명("메모리 용량 › 표준")을 값에서 떼어 내 정답도 항목 불일치로 거부됐다 (11/23 비교 질문 CP01·CP10)
@@ -710,7 +728,7 @@ def _numeric_pairs_are_supported(claim: str, chunks, *, model: str | None = None
             numeric_token_sets = _numeric_clause_token_sets(cited_text)
             best_label_score = max((len(answer_tokens & tokens) for tokens in numeric_token_sets), default=0)
             for value_match in NUMBER_RE.finditer(cited_text):
-                if value_match.group("number") != number:
+                if not _same_number(value_match.group("number"), number):
                     continue
                 cited_unit = _normalize_unit(value_match.group("unit"))
                 # 근거 값에 단위가 없으면(크기 표 "* : 410"처럼 단위를 따로 적은 표) 숫자만 맞추고, 다른 단위가 적혀 있으면 거부

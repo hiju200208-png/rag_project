@@ -22,6 +22,27 @@ def chunk(cid="MAN-LASER-CVL2508#p622#02"):
     )
 
 
+def test_context_omits_repeated_source_metadata_but_keeps_citation_fields():
+    c = chunk()
+    context = module._context([c])
+
+    assert f"[{c.chunk_id}]" in context
+    assert "문서: MAN-LASER-CVL2508 / PDF 622쪽" not in context
+    assert "절: 제품 사양 > LCD" in context
+    assert "적용 모델: MFC-L2885DW" in context
+    assert c.text in context
+    citation = module._citation(c, 1)
+    assert (citation.chunk_id, citation.document_id, citation.pdf_page) == (
+        c.chunk_id, c.document_id, c.pdf_page
+    )
+
+
+def test_context_preserves_explicit_source_for_noncanonical_chunk_id():
+    c = chunk("legacy-622-02")
+
+    assert "문서: MAN-LASER-CVL2508 / PDF 622쪽" in module._context([c])
+
+
 def retrieval(ids):
     return RetrievalResult(
         method="B_hybrid",
@@ -1002,6 +1023,37 @@ def test_number_with_attached_unit_matches_spaced_source(monkeypatch, answer_val
     result = module.answer("MFC-L2885DW의 본체 사양 값은 얼마입니까?")
 
     assert result.status == Status.ANSWERED
+
+
+@pytest.mark.parametrize(
+    ("answer_value", "source_value"),
+    [("12.0 mm", "12 mm"), ("0.10 W", "0.1 W"), ("1,200.0 dpi", "1200 dpi")],
+)
+def test_equivalent_decimal_value_passes_without_correction(monkeypatch, answer_value, source_value):
+    c = chunk("MAN-LASER-CVL2508#p622#01")
+    c.text = f"인쇄 사양 값: {source_value}"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = []
+
+    def reply(prompt):
+        calls.append(prompt)
+        return module.LlmReply(f"인쇄 사양 값은 {answer_value}입니다. [{c.chunk_id}]", 20, 7)
+
+    monkeypatch.setattr(module, "_call_llm", reply)
+    result = module.answer("MFC-L2885DW의 인쇄 사양 값은 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+
+
+def test_decimal_equivalence_does_not_accept_different_value():
+    c = chunk("MAN-LASER-CVL2508#p622#01")
+    c.text = "인쇄 사양 값: 12 mm"
+
+    assert not module._numeric_pairs_are_supported("인쇄 사양 값은 12.1 mm", [c])
+    assert module._same_number("1.2.3", "1.2.3")
+    assert not module._same_number("1.2.3", "1.2.4")
 
 
 @pytest.mark.parametrize(
