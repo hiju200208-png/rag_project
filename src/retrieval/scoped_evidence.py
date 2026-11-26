@@ -57,16 +57,21 @@ def classify(question: str) -> str | None:
     polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*것\s*)?대신|들지\s*않고)", "송수화기", question)
     if _NEGATIVE.search(polarity):
         return None
+    kinds = []
     if (_TRAY.search(question) and _ORIENTATION.search(question)
             and not _OTHER_FEED.search(question) and not _OTHER_MEDIA.search(question)
             and not _TRAY_VARIANT.search(question)):
-        return "tray_orientation"
+        kinds.append("tray_orientation")
     if _REMOTE_CODE.search(question) and _CHANGE.search(question) and not _REMOTE_ACCESS.search(question):
-        return "code_change"
+        kinds.append("code_change")
     if re.search(r"버튼|누르|눌러|키(?:를|는|가|로|\s|$)", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
-        return "table_reference"
+        kinds.append("table_reference")
     if _TAD.search(question) and _RING.search(question) and _SETUP.search(question) and not _FAULT.search(question):
-        return "tad_setup"
+        kinds.append("tad_setup")
+    if len(kinds) > 1:
+        return None  # independent domains are not certified by one group
+    if kinds:
+        return kinds[0]
     if _CAUSE.search(question) and _ACTION.search(question):
         return "cause_procedure"
     return None
@@ -321,13 +326,17 @@ def required(question, model, ranked, corpus):
 
 def _question_terms(text):
     # Candidate relevance signal only; never a factual coverage certificate.
-    return _terms(text) - {"어떤", "무엇", "해야", "알려", "주세요", "경우", "가능", "설명",
-                           "공식", "매뉴얼", "사용자", "프린터", "여부", "적용", "각각"}
+    return {t for t in _terms(text) if not re.fullmatch(r"(?:mfc|dcp|hl)[a-z0-9]+", t, re.I)} - {
+        "어떤", "무엇", "해야", "알려", "주세요", "경우", "가능", "설명",
+        "공식", "매뉴얼", "사용자", "프린터", "여부", "적용", "각각"
+    }
 
 
-def _scope_conflict(question, kind, c):
+def _scope_conflict(question, kind, c, group):
     """Only explicit alternate situations, not a generic relevance score."""
     section = c.section or ""
+    if not any(c.document_id == x.document_id for x in group):
+        return False
     if kind == "tray_orientation":
         return bool(_OTHER_FEED.search(section) or _TRAY_VARIANT.search(section)
                     or (_OTHER_MEDIA.search(_leaf(c)) and not _PLAIN_MEDIA.search(_leaf(c))))
@@ -338,7 +347,8 @@ def _scope_conflict(question, kind, c):
         # must not take the target operation's only available slot.
         label, opposite = ((_RECEIVER_LABEL, _TONE_LABEL) if _RECEIVER.search(question)
                            else (_TONE_LABEL, _RECEIVER_LABEL))
-        return bool(_label_matches(c, opposite, label))
+        return bool(any(c.section == x.section and c.pdf_page == x.pdf_page for x in group)
+                    and _label_matches(c, opposite, label))
     return False
 
 
@@ -393,7 +403,20 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
     candidates = {c.chunk_id: c for c in (*baseline, *group)}
     by_id = {cid: _question_terms(c.text) | _question_terms(c.section or "")
              for cid, c in candidates.items()}
-    conflicts = {c.chunk_id for c in baseline if same_domain and _scope_conflict(question, kind, c)}
+    # Explicit independent typed items prevent scope-based eviction even
+    # when the parser kept two questions in one clause.
+    item_pattern = {
+        "tray_orientation": r"용지함|인쇄면|방향|function:print",
+        "code_change": r"원격|코드|function:fax",
+        "table_reference": r"송수화기|수화기|버튼|수신|function:fax",
+        "tad_setup": r"외부|TAD|응답기|벨울림|벨소리|function:fax",
+        "cause_procedure": r"$^",
+    }[kind]
+    same_domain = same_domain and all(
+        not getattr(req, "item", None) or re.fullmatch(item_pattern, req.item, re.I)
+        for req in requirements
+    )
+    conflicts = {c.chunk_id for c in baseline if same_domain and _scope_conflict(question, kind, c, group)}
     relevant = [c for c in baseline if c.chunk_id not in conflicts]
     old_signals = [set().union(*(by_id[c.chunk_id] & ts for c in relevant)) for ts in terms]
     # Preserve the leading result unless it is demonstrably the other
@@ -406,12 +429,10 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
             return True
         if c is baseline[0] or c.chunk_type != "text" or _PREREQUISITE.search(c.text):
             return False
-        # A text chunk with a distinct question term is retained unless
-        # that term is present in a retained compatible source.
-        return all(not (by_id[c.chunk_id] & ts) or any(
-            (by_id[c.chunk_id] & ts) <= by_id[x.chunk_id]
-            and x.document_id == c.document_id and x.section == c.section
-            and x.chunk_id not in conflicts for x in kept) for ts in terms)
+        # Shared words do not prove equivalent facts. Keep any unique text
+        # source with question-related signals rather than evicting a
+        # different value or condition merely because vocabulary overlaps.
+        return all(not (by_id[c.chunk_id] & ts) for ts in terms)
 
     optional = [c for c in baseline if c.chunk_id not in ids]
     if len(optional) > 10:  # bound subset enumeration even if settings change
