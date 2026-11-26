@@ -1076,6 +1076,26 @@ def test_derived_difference_does_not_mix_print_and_copy_values():
     assert not module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
 
 
+def test_derived_difference_passes_answer_pipeline(monkeypatch):
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.applicable_models = ["DCP-L2605DW", "DCP-L2640DW"]
+    c.text = "인쇄 속도: DCP-L2605DW 30 ppm / DCP-L2640DW 34 ppm"
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setattr(
+        module,
+        "_call_llm",
+        lambda prompt: module.LlmReply(
+            f"DCP-L2605DW는 30 ppm, DCP-L2640DW는 34 ppm이며 두 모델의 차이는 4 ppm입니다. [{c.chunk_id}]",
+            20, 7,
+        ),
+    )
+
+    result = module.answer("DCP-L2605DW와 DCP-L2640DW의 인쇄 속도 차이는 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+
+
 @pytest.mark.parametrize(
     ("wrong_value", "chunk_value"),
     [("920W", "470 W"), ("280W", "270 W"), ("20mm", "207.4 mm"), ("401페이지", "400페이지")],
