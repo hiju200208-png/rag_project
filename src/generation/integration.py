@@ -1,11 +1,13 @@
 """Opt-in Day 4 runtime integration, separate from the legacy baseline.
 
-No evaluation labels, answer cache, network or automatic approval of source links.
+No evaluation labels, answer cache or automatic approval of source links.
+Supabase uses the existing validated runtime store, with no additional LLM calls.
 The reviewed relation artifact must be pinned independently before enabling packing.
 """
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -35,31 +37,58 @@ def packing_requested() -> bool:
         "verified_context_records", "verified_context_review", "verified_context_fingerprint"))
 
 
-@lru_cache(maxsize=2)
-def _bundle(records_path: str, review_path: str, fingerprint: str):
+def _source_hashes(*, allow_missing: bool = False) -> dict[str, str]:
+    """For a slim server, only a previously verified, independently pinned
+    evidence bundle may use metadata hashes for PDFs not shipped at runtime.
+    Any PDF present locally must still match its official hash.
+    """
     from src.data.verify_sources import sha256
+
+    hashes = {}
+    for doc in config.metadata()["documents"]:
+        path = config.ROOT / doc["local_file"]
+        expected = doc["sha256"]
+        if allow_missing and not path.exists():
+            actual = expected
+        else:
+            actual = sha256(path)
+        if actual != expected:
+            raise ValueError("official PDF hash mismatch")
+        if doc["document_id"] in hashes:
+            raise ValueError("duplicate source document ID")
+        hashes[doc["document_id"]] = actual
+    return hashes
+
+
+@lru_cache(maxsize=2)
+def _bundle(records_path: str, review_path: str, fingerprint: str,
+            backend: str, remote_pinned: bool):
     from src.retrieval import runtime
 
     if not all((records_path, review_path, fingerprint)):
         raise ValueError("all three verified Context settings are required")
-    if runtime.backend() != "chroma":
-        raise ValueError("verified context requires a local, pinned corpus")
-    hashes = {}
-    for doc in config.metadata()["documents"]:
-        actual = sha256(config.ROOT / doc["local_file"])
-        if actual != doc["sha256"]:
-            raise ValueError("official PDF hash mismatch")
-        hashes[doc["document_id"]] = actual
+    if backend != runtime.backend():
+        raise ValueError("verified Context backend changed")
+    if backend == "supabase" and not remote_pinned:
+        raise ValueError("Supabase verified Context requires explicit pinned-bundle approval")
+    if backend not in {"chroma", "supabase"}:
+        raise ValueError("unsupported verified Context backend")
+    hashes = _source_hashes(allow_missing=backend == "supabase" and remote_pinned)
     structure = json.loads(Path(records_path).read_text(encoding="utf-8"))
     review = json.loads(Path(review_path).read_text(encoding="utf-8"))
+    # Supabase runtime.store() validates index metadata against the actual corpus.
+    # prepare_bundle independently checks the full source/evidence fingerprint.
     return prepare_bundle(runtime.store().all(), structure, review, hashes,
                           expected_fingerprint=fingerprint)
 
 
 def load_bundle():
+    from src.retrieval import runtime
+
     settings = config.GENERATION
     return _bundle(settings["verified_context_records"], settings["verified_context_review"],
-                   settings["verified_context_fingerprint"])
+                   settings["verified_context_fingerprint"], runtime.backend(),
+                   os.environ.get("RAG_DAY4_REMOTE_PINNED") == "1")
 
 
 def select(question: str, ranked, baseline, *, limit: int, render, models) -> ContextSelection:
