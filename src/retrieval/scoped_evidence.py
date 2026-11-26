@@ -36,7 +36,7 @@ def classify(question: str) -> str | None:
         return "tray_orientation"
     if _REMOTE_CODE.search(question) and _CHANGE.search(question) and not _REMOTE_ACCESS.search(question):
         return "code_change"
-    if re.search(r"버튼|(?:누르|눌러)|키", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
+    if re.search(r"버튼|누르|눌러|키(?:를|는|가|로|\s|$)", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
         return "table_reference"
     if _CAUSE.search(question) and _ACTION.search(question):
         return "cause_procedure"
@@ -79,6 +79,10 @@ def _procedure_group(pool, document_id, title):
     ordered = _ordered(found)
     if any(b.pdf_page - (a.pdf_page_end or a.pdf_page) > 1 for a, b in zip(ordered, ordered[1:])):
         return ()
+    numbers = [int(n) for c in ordered
+               for n in re.findall(r"(?:^|\s)(\d{1,2})\.\s", c.text)]
+    if not numbers or numbers != list(range(1, len(numbers) + 1)):
+        return ()
     return tuple(ordered)
 
 
@@ -113,6 +117,9 @@ def required(question, model, ranked, corpus):
                 and c.chunk_type == "text"]
         if len(info) > 1:
             return ()
+        if (re.search(r"자리|형식|문자|숫자|구성", question)
+                and not any(re.search(r"자리|숫자|문자", c.text) for c in (*info, *steps))):
+            return ()
         return tuple(_ordered([*info, *steps]))
     if kind == "table_reference":
         cue = _RECEIVER if _RECEIVER.search(question) else _TONE
@@ -120,7 +127,12 @@ def required(question, model, ranked, corpus):
         for anchor in anchors:
             if anchor.chunk_type not in {"text", "procedure"} or not cue.search(anchor.text):
                 continue
-            if len(_TABLE_REF.findall(anchor.text)) != 1:
+            refs = list(_TABLE_REF.finditer(anchor.text))
+            if len(refs) != 1:
+                continue
+            before = re.split(r"[.!?]\s+|\n", anchor.text[:refs[0].start()])[-1]
+            opposite = _TONE if cue is _RECEIVER else _RECEIVER
+            if not cue.search(before) or opposite.search(before):
                 continue
             # Follow only the contiguous table immediately after this text.
             # Keep other-model rows for boundary detection, never for packing.
