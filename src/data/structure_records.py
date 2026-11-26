@@ -160,6 +160,34 @@ def _drop_markers(line: str) -> str:
     return MARKER_BEFORE_COLON.sub("", line)
 
 
+def _line_key(line: str) -> str:
+    """칸 대응용 청크 줄 글자: 위첨자 자리와 칸 사이 콜론을 뺀다.
+    원문에서 칸 이름과 값이 한 줄이면 PDF 칸 글자에 콜론이 없다 (레이저 626쪽 "첫 복사본 출력 시간23 °C 에서 10초 미만"
+    ↔ 청크 "첫 복사본 출력 시간 1: 23 °C 에서 10초 미만")."""
+    return _norm(_drop_markers(line)).replace(":", "")
+
+
+SPLIT_ROW_LABEL = re.compile(r"\s*\((?:DCP|MFC|HL)-[A-Z0-9]+(?:\s*,\s*(?:DCP|MFC|HL)-[A-Z0-9]+)*\)\s*$")
+
+
+def _split_row(cand: list[tuple]) -> bool:
+    """원문 칸 하나가 청크에서 모델군별 줄 여러 개로 나뉘었는지 (잉크젯 459쪽 "ADF 길이 1" → T730 줄 · T830 줄).
+    줄마다 이름 끝에 모델 목록 괄호가 있고, 그 괄호를 뺀 이름이 모두 같고, 모델이 겹치지 않을 때만 인정한다."""
+    if len(cand) < 2:
+        return False
+    labels, seen = set(), set()
+    for chunk, _li, line in cand:
+        label = _drop_markers(line).partition(":")[0]
+        if not SPLIT_ROW_LABEL.search(label):
+            return False
+        labels.add(_norm(SPLIT_ROW_LABEL.sub("", label)))
+        models = set(chunk["applicable_models"])
+        if models & seen:
+            return False
+        seen |= models
+    return len(labels) == 1
+
+
 def _item_path(section: str, line: str) -> tuple[str, ...]:
     label = line.partition(":")[0]
     parts = [p.strip() for p in label.split("›") if p.strip()]
@@ -242,9 +270,16 @@ def link_document(doc_id: str, pages: dict[int, PageData],
         seen: dict[str, int] = defaultdict(int)
         for m in page.marked:
             key = _norm(m["cell"])
-            cand = [(c, li, line) for c in by_page.get((doc_id, pno), []) if c["chunk_type"] == "table_row"
-                    for li, line in enumerate(_row_lines(c)) if key and key in _norm(_drop_markers(line))]
-            assign[(pno, m["y"], m["x"])] = (cand, seen[key], len(cand) == total[key])
+            rows = [(c, li, line) for c in by_page.get((doc_id, pno), []) if c["chunk_type"] == "table_row"
+                    for li, line in enumerate(_row_lines(c))]
+            cand = [r for r in rows if key and key in _norm(_drop_markers(r[2]))]
+            if not cand and total[key] == 1:
+                # 칸 이름과 값이 한 줄인 칸만: 콜론을 뺀 글자로 다시 찾는다 (넓히면 다른 칸 후보가 섞여 순서 대응이 깨짐)
+                cand = [r for r in rows if key and key in _line_key(r[2])]
+            if total[key] == 1 and _split_row(cand):
+                assign[(pno, m["y"], m["x"])] = (cand, -1, True)  # -1 = 나뉜 줄 전부에 연결
+            else:
+                assign[(pno, m["y"], m["x"])] = (cand, seen[key], len(cand) == total[key])
             seen[key] += 1
 
     records: list[dict] = []
@@ -266,63 +301,63 @@ def link_document(doc_id: str, pages: dict[int, PageData],
             notes = {n["n"]: n for n in block}
             scope_id = f"{doc_id}#p{fpage}#fn{k + 1}"
             foot_chunks = [c for c in by_page.get((doc_id, fpage), []) if c["chunk_type"] != "table_row"]
-            chunk, li, line = cand[idx]
-            row_id = f"{chunk['chunk_id']}/L{li + 1}"
-            path = _item_path(chunk["section"], line)
-            problems = [p for p in [relation_problem] if p]
-            if not unique:
-                problems.append("cell_count_differs_between_pdf_and_chunk")
-            if len(_norm(m["cell"])) <= 2:  # "예" 같은 칸: 행렬표에서 어느 열의 표시인지 특정할 수 없음
-                problems.append("generic_cell_text")
-            links = []
-            for n in sorted(set(m["markers"])):
-                note = notes.get(n)
-                if note is None:
-                    problems.append(f"fn{n}_not_in_block")
-                    continue
-                if counts[n] > 1:
-                    problems.append(f"fn{n}_duplicate_number")
-                    continue
-                if len(_norm(note["text"])) < 4:
-                    problems.append(f"fn{n}_text_empty")
-                    continue
-                owners = [c for c in foot_chunks if _norm(note["text"]) in _norm(c["text"])]
-                if len(owners) != 1:
-                    if not owners and len(MODEL_LIST_IN_NOTE.findall(note["text"])) >= 2:
-                        # 모델군별 조건이 한 각주에 둘 이상 (잉크젯 459쪽 각주 3): 청크가 모델군별로 갈라져 있어 하나로 확정 못 함
-                        problems.append(f"fn{n}_model_split_across_chunks")
-                    else:
-                        problems.append(f"fn{n}_chunk_{'missing' if not owners else 'ambiguous'}")
-                    continue
-                named = MODEL_CODE_RE.findall(note["text"])
-                if named and ONLY_RE.search(note["text"]):
-                    fmodels = [x for x in chunk["applicable_models"] if x in named]
-                    if not fmodels:
-                        problems.append(f"fn{n}_model_only_no_overlap")
+            for chunk, li, line in (cand if idx == -1 else [cand[idx]]):
+                row_id = f"{chunk['chunk_id']}/L{li + 1}"
+                path = _item_path(chunk["section"], line)
+                problems = [p for p in [relation_problem] if p]
+                if not unique:
+                    problems.append("cell_count_differs_between_pdf_and_chunk")
+                if len(_norm(m["cell"])) <= 2:  # "예" 같은 칸: 행렬표에서 어느 열의 표시인지 특정할 수 없음
+                    problems.append("generic_cell_text")
+                links = []
+                for n in sorted(set(m["markers"])):
+                    note = notes.get(n)
+                    if note is None:
+                        problems.append(f"fn{n}_not_in_block")
                         continue
-                else:
-                    fmodels = list(chunk["applicable_models"])
-                if set(fmodels) - set(owners[0]["applicable_models"]):
-                    # 각주 본문이 든 청크의 적용 모델이 행 모델을 다 포함하지 않음 (공통 각주가 다른 모델군 청크에 섞임, G02 사례 5)
-                    problems.append(f"fn{n}_footnote_chunk_models_differ")
-                    continue
-                fid = f"{row_id}/fn{n}"
-                links.append(fid)
+                    if counts[n] > 1:
+                        problems.append(f"fn{n}_duplicate_number")
+                        continue
+                    if len(_norm(note["text"])) < 4:
+                        problems.append(f"fn{n}_text_empty")
+                        continue
+                    owners = [c for c in foot_chunks if _norm(note["text"]) in _norm(c["text"])]
+                    if len(owners) != 1:
+                        if not owners and len(MODEL_LIST_IN_NOTE.findall(note["text"])) >= 2:
+                            # 모델군별 조건이 한 각주에 둘 이상 (잉크젯 459쪽 각주 3): 청크가 모델군별로 갈라져 있어 하나로 확정 못 함
+                            problems.append(f"fn{n}_model_split_across_chunks")
+                        else:
+                            problems.append(f"fn{n}_chunk_{'missing' if not owners else 'ambiguous'}")
+                        continue
+                    named = MODEL_CODE_RE.findall(note["text"])
+                    if named and ONLY_RE.search(note["text"]):
+                        fmodels = [x for x in chunk["applicable_models"] if x in named]
+                        if not fmodels:
+                            problems.append(f"fn{n}_model_only_no_overlap")
+                            continue
+                    else:
+                        fmodels = list(chunk["applicable_models"])
+                    if set(fmodels) - set(owners[0]["applicable_models"]):
+                        # 각주 본문이 든 청크의 적용 모델이 행 모델을 다 포함하지 않음 (공통 각주가 다른 모델군 청크에 섞임, G02 사례 5)
+                        problems.append(f"fn{n}_footnote_chunk_models_differ")
+                        continue
+                    fid = f"{row_id}/fn{n}"
+                    links.append(fid)
+                    records.append({
+                        "record_id": fid, "parent_chunk_id": owners[0]["chunk_id"], "document_id": doc_id,
+                        "content_type": "footnote", "applicable_models": fmodels,
+                        "item_path": [*path, f"각주 {n}"], "source_pages": [fpage], "scope_id": scope_id,
+                        "linked_record_ids": [], "verified": True,
+                        "audit": {"footnote_no": n, "footnote_text": note["text"], "y": round(note["y"], 1)},
+                    })
                 records.append({
-                    "record_id": fid, "parent_chunk_id": owners[0]["chunk_id"], "document_id": doc_id,
-                    "content_type": "footnote", "applicable_models": fmodels,
-                    "item_path": [*path, f"각주 {n}"], "source_pages": [fpage], "scope_id": scope_id,
-                    "linked_record_ids": [], "verified": True,
-                    "audit": {"footnote_no": n, "footnote_text": note["text"], "y": round(note["y"], 1)},
+                    "record_id": row_id, "parent_chunk_id": chunk["chunk_id"], "document_id": doc_id,
+                    "content_type": "table_row", "applicable_models": list(chunk["applicable_models"]),
+                    "item_path": list(path), "source_pages": [pno], "scope_id": scope_id,
+                    "linked_record_ids": links, "verified": not problems,
+                    "audit": {"pdf_cell": m["cell"], "markers": m["markers"], "y": round(m["y"], 1),
+                              "chunk_line": line, "problems": problems},
                 })
-            records.append({
-                "record_id": row_id, "parent_chunk_id": chunk["chunk_id"], "document_id": doc_id,
-                "content_type": "table_row", "applicable_models": list(chunk["applicable_models"]),
-                "item_path": list(path), "source_pages": [pno], "scope_id": scope_id,
-                "linked_record_ids": links, "verified": not problems,
-                "audit": {"pdf_cell": m["cell"], "markers": m["markers"], "y": round(m["y"], 1),
-                          "chunk_line": line, "problems": problems},
-            })
     return _merge_rows(records), skipped
 
 
