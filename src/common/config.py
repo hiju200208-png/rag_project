@@ -140,6 +140,7 @@ GENERATION = {
     "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
     # Local experiment only. Defaults preserve the validated baseline.
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
+    "day4_scoped_context": os.environ.get("RAG_DAY4_SCOPED_CONTEXT") == "1",
     "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",
     "pr86_scope_rules": os.environ.get("RAG_PR86_SCOPE_RULES") == "1",
     "day4_source_scope": os.environ.get("RAG_DAY4_SOURCE_SCOPE") == "1",
