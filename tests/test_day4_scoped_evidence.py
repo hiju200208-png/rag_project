@@ -396,3 +396,95 @@ def test_mock_dispatch_checks_exact_sdk_context(monkeypatch):
     with pytest.raises(ValueError, match="original Context hash"):
         mock_dispatch("가상 질문", [source.chunk_id], store, [MODEL], 1,
                       [source.chunk_id], ["가상 원문 근거"])
+
+
+def test_code_change_replaces_only_explicit_other_code_scope(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "원격 활성화 코드 변경 방법은?"
+    wrong = chunk("wrong", "원격 액세스 코드 설정 안내 " * 40, "원격 액세스 코드 변경")
+    target = chunk("target", "1. 원격 활성화 코드를 입력.", "원격 코드 변경", "procedure")
+    other = chunk("keep", "다른 원문 정보")
+    group = se.required(q, MODEL, [wrong, other], [wrong, other, target])
+    assert ids(group) == ["target"]
+    assert set(ids(se.pack(group, [wrong, other], [wrong, other], limit=2,
+                           render=render, question=q))) == {"target", "keep"}
+    wrong.text += "\n원격 활성화 코드 관련 조건"
+    assert not se.pack(group, [wrong, other], [wrong, other], limit=2, render=render, question=q)
+
+
+def test_completed_operation_not_next_action(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체한 후 오류 원인과 초기화 방법은?"
+    anchor = chunk("anchor", "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    step = chunk("step", "1. 가상 초기화.", "급지 장치 초기화", "procedure", page=2)
+    prior = chunk("prior", "급지 장치 교체 안내 " * 40, "급지 장치 교체 방법")
+    group = se.required(q, MODEL, [anchor, prior], [anchor, prior, step])
+    assert ids(group) == ["anchor", "step"]
+    assert set(ids(se.pack(group, [anchor, prior], [anchor, prior], limit=2,
+                           render=render, question=q))) == {"anchor", "step"}
+    prior.text += "\n교체 후 주의사항"
+    assert not se.pack(group, [anchor, prior], [anchor, prior], limit=2, render=render, question=q)
+
+
+def test_verbatim_expansion_must_preserve_source_and_complete_text():
+    old = chunk("old", "가상 원문 조건", "가상 절")
+    expanded = chunk("new", "가상 추가 안내\n가상 원문 조건\n가상 마무리", "가상 절")
+    assert se._covers_original(old, expanded)
+    expanded.pdf_page = 2
+    assert not se._covers_original(old, expanded)
+    expanded.pdf_page = 1
+    expanded.applicable_models = [OTHER]
+    assert not se._covers_original(old, expanded)
+    expanded.applicable_models = [MODEL]
+    expanded.text = "가상 원문 조건이 아닌 내용"
+    assert not se._covers_original(old, expanded)
+
+
+def test_production_baseline_and_mock_sdk_replay(monkeypatch):
+    from src.common import config
+    from src.common.schemas import Chunk
+    from src.generation import integration
+    from src.generation.answer import _select_context
+    from src.ops.replay_scoped_context import replay
+    from src.retrieval.corpus import ChunkStore
+
+    def source(cid, text, section, kind="text"):
+        return Chunk(chunk_id=cid, document_id="synthetic", applicable_models=[MODEL],
+                     source_url="https://example.test/manual.pdf", title="가상 설명서", pdf_page=1,
+                     version="test", collected_at="2026-01-01", text=text, section=section,
+                     chunk_type=kind)
+
+    wrong = source("wrong", "원격 액세스 코드 설정 안내 " * 40, "원격 액세스 코드 변경")
+    duplicate = source("duplicate", wrong.text, wrong.section)
+    keep = source("keep", "가상 별도 원문", "별도 절")
+    target = source("target", "1. 원격 활성화 코드를 입력.", "원격 코드 변경", "procedure")
+    ranked = [wrong, duplicate, keep, target]
+    store = ChunkStore(ranked)
+    assert ids(_select_context(ranked, 2)) == ["wrong", "keep"]
+    for key in tuple(config.GENERATION):
+        if key.startswith(("day4_", "pr86_")) and isinstance(config.GENERATION[key], bool):
+            monkeypatch.setitem(config.GENERATION, key, False)
+    monkeypatch.setitem(config.GENERATION, "day4_integration", True)
+    monkeypatch.setitem(config.GENERATION, "verified_context_records", "synthetic")
+    monkeypatch.setitem(config.GENERATION, "prompt_version", "v2")
+    monkeypatch.setattr(integration, "analyze", lambda _: NS(
+        requested_models=(MODEL,), unresolved_mentions={}, compared_families=(),
+        fallback_required=True, fallback_reasons=("no_intent_matched",), relation_types=(),
+        requirements=()))
+    monkeypatch.setattr(integration, "context_requirements", lambda _: ())
+    monkeypatch.setattr(integration, "load_bundle", lambda: NS(
+        lookup={c.chunk_id: c for c in ranked}, fingerprint="synthetic"))
+    result = replay({"question": MODEL + "의 원격 활성화 코드 변경 방법은?",
+                     "ranked_ids": ids(ranked), "context_limit": 2,
+                     "required_chunk_ids": ["target"], "required_text_fragments": ["원격 활성화 코드를 입력"]},
+                    store, check_dispatch=True)
+    assert result["off"]["missing_required_ids"] == ["target"]
+    assert result["on"]["missing_required_ids"] == []
+    assert result["on"]["context_bytes"] <= result["off"]["context_bytes"]
+    assert result["required_original_ranks"] == {"target": 4}
+    initial = result["on"]["mock_sdk"]["attempts"][0]
+    assert initial["phase"] == "initial"
+    assert initial["exact_original_context_verified"]
+    assert initial["required_ids_present"] == [True]
+    assert initial["required_fragments_present"] == [True]
