@@ -11,7 +11,8 @@ from src.retrieval.tokenizer import tokenize
 
 _ACTION = re.compile(r"변경|바꾸|재설정|초기화|리셋|교체|청소|설정|조작|절차|방법|어떻게")
 _CAUSE = re.compile(r"원인|이유|왜|때문|무엇이 문제")
-_REFERENCE = re.compile(r"관련\s*(?:정보|내용)\s*[:：]\s*([^:\n\r•]+)")
+_REFERENCE = re.compile(
+    r"관련\s*(?:정보|내용)\s*[:：]\s*(.+?)(?=\s*(?:uu\s*)?관련\s*(?:정보|내용)\s*[:：]|[\r\n•]|$)")
 _NEGATIVE = re.compile(r"아니라|아닌|말고|대신|제외|하지\s*않|없이")
 _ORIENTATION = re.compile(r"인쇄\s*(?:면|할\s*면)|어느\s*면|어떤\s*면")
 _TRAY = re.compile(r"용지함")
@@ -133,7 +134,7 @@ def required(question, model, ranked, corpus):
             refs = list(_TABLE_REF.finditer(anchor.text))
             if len(refs) != 1:
                 continue
-            before = re.split(r"[.!?]\s+|\n", anchor.text[:refs[0].start()])[-1]
+            before = re.split(r"[.!?]\s+", anchor.text[:refs[0].start()])[-1]
             opposite = _TONE if cue is _RECEIVER else _RECEIVER
             if not cue.search(before) or opposite.search(before):
                 continue
