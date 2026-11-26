@@ -1056,6 +1056,26 @@ def test_decimal_equivalence_does_not_accept_different_value():
     assert not module._same_number("1.2.3", "1.2.4")
 
 
+def test_derived_difference_uses_values_for_the_requested_item():
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.text = (
+        "인쇄 속도: DCP-L2605DW 30 ppm / DCP-L2640DW 34 ppm\n"
+        "복사 속도: DCP-L2605DW 20 ppm / DCP-L2640DW 25 ppm"
+    )
+
+    assert module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
+    assert not module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 5 ppm", [c])
+    c.text = "인쇄 속도: DCP-L2605DW 30 ppm\nDCP-L2640DW 34 ppm"
+    assert module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
+
+
+def test_derived_difference_does_not_mix_print_and_copy_values():
+    c = chunk("MAN-LASER-CVL2508#p627#01")
+    c.text = "인쇄 속도: DCP-L2605DW 30 ppm / 복사 속도: DCP-L2640DW 34 ppm"
+
+    assert not module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
+
+
 @pytest.mark.parametrize(
     ("wrong_value", "chunk_value"),
     [("920W", "470 W"), ("280W", "270 W"), ("20mm", "207.4 mm"), ("401페이지", "400페이지")],

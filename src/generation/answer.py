@@ -760,6 +760,10 @@ def _as_float(text: str) -> float | None:
 DERIVED_VALUE_MARKERS = ("차이", "더 ", "더많", "더 많", "더 적", "더 무겁", "더 가볍", "더 크", "더 작", "더 빠르", "더 느리",
                          "많습니다", "적습니다", "무겁습니다", "가볍습니다", "빠릅니다", "느립니다", "큽니다", "작습니다",
                          "깁니다", "짧습니다", "넓습니다", "좁습니다", "높습니다", "낮습니다", "더 큽", "더 깁", "합계", "합쳐", "총 ")
+DERIVED_NON_LABEL_TOKENS = {
+    "ppm", "ipm", "dpi", "mm", "cm", "kg", "kw", "db", "mb", "gb", "bps",
+    "페이지", "시간", "차이", "합계",
+}
 
 
 def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], clause: str) -> bool:
@@ -773,15 +777,38 @@ def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], cla
     target = _as_float(number)
     if target is None or target == 0:
         return False
-    values = []
+    claim_tokens = _word_tokens(clause) - DERIVED_NON_LABEL_TOKENS
+    candidates = []
     for cited_text in cited_texts:
-        for m in NUMBER_RE.finditer(cited_text):
-            cited_unit = _normalize_unit(m.group("unit"))
-            if unit and cited_unit and cited_unit != unit:
-                continue
-            v = _as_float(m.group("number"))
-            if v is not None and v != 0:
-                values.append(v)
+        row_label_tokens: set[str] = set()
+        for row in cited_text.splitlines():
+            for source_clause in _split_top_level(row, "/|;•"):
+                source_tokens = (_word_tokens(MODEL_CODE_RE.sub("", source_clause))
+                                 - DERIVED_NON_LABEL_TOKENS)
+                if source_tokens:
+                    row_label_tokens = source_tokens
+                # A table row can state the item once, then list model values
+                # across slash-separated cells without repeating that item.
+                label_score = len(claim_tokens & row_label_tokens)
+                for m in NUMBER_RE.finditer(source_clause):
+                    cited_unit = _normalize_unit(m.group("unit"))
+                    if unit and cited_unit and cited_unit != unit:
+                        continue
+                    v = _as_float(m.group("number"))
+                    if v is not None and v != 0:
+                        candidates.append((v, label_score, bool(unit and cited_unit == unit)))
+    if not candidates:
+        return False
+    # A difference must use values for the requested item. If a citation
+    # contains both print and copy speeds, do not mix their same-unit values.
+    best_label_score = max(score for _, score, _ in candidates)
+    if best_label_score:
+        candidates = [entry for entry in candidates if entry[1] == best_label_score]
+    # Prefer values explicitly carrying the answer's unit over unrelated
+    # unlabelled numbers such as footnote markers.
+    if any(has_unit for _, _, has_unit in candidates):
+        candidates = [entry for entry in candidates if entry[2]]
+    values = [value for value, _, _ in candidates]
     for i, a in enumerate(values):
         for b in values[i + 1:]:
             if abs(abs(a - b) - target) < 1e-6 or abs((a + b) - target) < 1e-6:
