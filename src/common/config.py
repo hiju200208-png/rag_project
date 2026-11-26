@@ -131,24 +131,37 @@ MODEL_FILTER = True  # 질문의 모델 코드 → applicable_models 필터
 AGENT_RETRIEVAL_CONFIG = "B_hybrid"
 
 # --- 생성 (황지나) ---  API 키는 OpenAI만 사용 가능
+
+
+def _flag(name: str, default: bool) -> bool:
+    """환경변수 플래그. 값이 없으면 default, "1"이면 켜고 그 밖의 값("0" 등)이면 끈다."""
+    value = os.environ.get(name)
+    return default if value is None else value == "1"
+
+
+# Day-4 REASONING 기본 조합 (2026-11-26 로컬 사전 평가, 612bbdd · results/scratch/day4-pretest-20261126-140645):
+# day4-reasoning30 OFF 61.53 (보류 15/30) → ON 92.13 (보류 2/30), SDK 토큰 116,938 → 70,449, P95 9.3s → 7.6s.
+# Day-3 회귀: integrated30 91.88 → 94.39 · advanced30 90.41 → 97.14 (손실 0, False Answer 0).
+# Day-4 공식 1차(62.41 · Abstention 80%)가 OFF 결과와 같은 양상이라 운영 서버가 env 누락 시에도 이 조합으로 뜨게 기본값을 켠다.
+# 끌 때: RAG_DAY4_INTEGRATION=0 등. 근거 번들(verified context)은 파일·지문 3종이 모두 맞아야 하므로 env로만 켠다.
+_DAY4_DEFAULT = True
 GENERATION = {
     "provider": "openai",
     "model": "gpt-6-luna",
     "prompt_version": "v2" if os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1" else "v1",
-    # Local experiment only. Defaults preserve the validated baseline.
-    "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
-    "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",
+    "day4_compound_context": _flag("RAG_DAY4_COMPOUND_CONTEXT", _DAY4_DEFAULT),
+    "day4_composed_reasoning": _flag("RAG_DAY4_COMPOSED_REASONING", _DAY4_DEFAULT),
     "pr86_scope_rules": os.environ.get("RAG_PR86_SCOPE_RULES") == "1",
-    "day4_source_scope": os.environ.get("RAG_DAY4_SOURCE_SCOPE") == "1",
-    "day4_compact_verified": os.environ.get("RAG_DAY4_COMPACT_VERIFIED") == "1",
+    "day4_source_scope": _flag("RAG_DAY4_SOURCE_SCOPE", _DAY4_DEFAULT),
+    "day4_compact_verified": _flag("RAG_DAY4_COMPACT_VERIFIED", _DAY4_DEFAULT),
     "day4_input_target_tokens": 4000,  # local estimate, not provider token count
-    "day4_integration": os.environ.get("RAG_DAY4_INTEGRATION") == "1",
-    "day4_claim_recovery": os.environ.get("RAG_DAY4_CLAIM_RECOVERY") == "1",
-    "day4_fast_recovery": os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1",
-    "day4_derived_reasoning": os.environ.get("RAG_DAY4_DERIVED_REASONING") == "1",
-    "day4_condition_reasoning": os.environ.get("RAG_DAY4_CONDITION_REASONING") == "1",
-    "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",
-    "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",
+    "day4_integration": _flag("RAG_DAY4_INTEGRATION", _DAY4_DEFAULT),
+    "day4_claim_recovery": _flag("RAG_DAY4_CLAIM_RECOVERY", _DAY4_DEFAULT),
+    "day4_fast_recovery": os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1",  # 사전 평가에서 OFF
+    "day4_derived_reasoning": _flag("RAG_DAY4_DERIVED_REASONING", _DAY4_DEFAULT),
+    "day4_condition_reasoning": _flag("RAG_DAY4_CONDITION_REASONING", _DAY4_DEFAULT),
+    "day4_typed_tables": _flag("RAG_DAY4_TYPED_TABLES", _DAY4_DEFAULT),
+    "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",  # 사전 평가에서 OFF
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
     "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),
     "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),
