@@ -28,6 +28,8 @@ def render(cs):
     ("수동 급지 슬롯의 인쇄면 방향은?", None),
     ("용지함과 다용도 용지함의 인쇄면 차이는?", None),
     ("용지함에 봉투 인쇄면 방향은?", None),
+    ("용지함에 인화지 인쇄면 방향은?", None),
+    ("2번 용지함의 인쇄면 방향은?", None),
     ("원격 비활성화 코드 변경 방법은?", "code_change"),
     ("원격 액세스 코드 변경 방법은?", None),
     ("송수화기 대신 누르는 버튼은?", "table_reference"),
@@ -41,10 +43,12 @@ def test_explicit_scope(query, kind):
 
 def test_tray_requires_correct_section_and_model():
     q = "일반 용지함의 인쇄면 방향은?"
-    correct = chunk("a", "인쇄면이 한 방향을 향하도록 적재.", "용지 적재 > 용지함에 낱장 용지 넣기")
+    correct = chunk("a", "인쇄면이 한 방향을 향하도록 적재.", "용지 적재 > 용지함에 낱장 용지 또는 Photo 2L 용지 넣기")
     wrong = chunk("b", "인쇄면 방향 안내.", "용지 적재 > 수동 공급 슬롯에 용지 적재")
     other = chunk("c", correct.text, correct.section, models=[OTHER])
-    assert ids(se.required(q, MODEL, [wrong], [wrong, correct, other])) == ["a"]
+    photo = chunk("photo", correct.text, "용지함에 인화지 넣기")
+    tray2 = chunk("tray2", correct.text, "용지함 2에 낱장 용지 넣기")
+    assert ids(se.required(q, MODEL, [wrong], [wrong, correct, other, photo, tray2])) == ["a"]
     duplicate = chunk("d", correct.text, correct.section)
     assert not se.required(q, MODEL, [wrong], [wrong, correct, duplicate])
 
@@ -64,15 +68,23 @@ def test_code_change_keeps_format_and_complete_steps():
 def test_table_uses_immediate_model_row_not_following_table():
     q = "송수화기를 들 때 어떤 버튼을 누르나요?"
     scope = [MODEL, OTHER]
-    anchor = chunk("01", "송수화기 사용 시 테이블의 버튼을 선택.", models=scope)
-    wrong_model = chunk("02", "다른 모델의 가상 조작", kind="table_row", models=[OTHER])
-    right = chunk("03", "가상 조작 A", kind="table_row")
-    boundary = chunk("04", "팩스 톤일 때 테이블의 버튼을 선택.", models=scope)
-    later = chunk("05", "가상 조작 B", kind="table_row")
-    assert ids(se.required(q, MODEL, [anchor, boundary], [anchor, wrong_model, right, boundary, later])) == ["01", "03"]
+    def row(n, text, **kw):
+        return chunk(f"synthetic#p1#{n:02d}", text, **kw)
+    anchor = row(1, "수동 모드에서 송수화기 사용 시 테이블의 버튼을 선택.", models=scope)
+    wrong_model = row(2, "송수화기를 드는 다른 방법: 가상 조작 X", kind="table_row", models=[OTHER])
+    right = row(3, "송수화기를 드는 다른 방법: 가상 조작 A", kind="table_row")
+    boundary = row(4, "팩스 톤일 때 테이블의 버튼을 선택.", models=scope)
+    later = row(5, "팩스를 수신하려면: 가상 조작 B", kind="table_row")
+    pool = [anchor, wrong_model, right, boundary, later]
+    assert ids(se.required(q, MODEL, [anchor, boundary], pool)) == ids([anchor, right])
     assert not se.required(q, MODEL, [anchor], [anchor, wrong_model, boundary, later])
+    assert not se.required(q, MODEL, [anchor], [anchor, right])
+    assert not se.required("외부 TAD에서 " + q, MODEL, [anchor], pool)
+    right.text = "팩스를 수신하려면: 가상 조작 B"
+    assert not se.required(q, MODEL, [anchor], pool)
+    right.text = "송수화기를 드는 다른 방법: 가상 조작 A"
     right.applicable_models = scope
-    assert not se.required(q, MODEL, [anchor], [anchor, wrong_model, right, boundary, later])
+    assert not se.required(q, MODEL, [anchor], pool)
 
 
 def test_related_heading_requires_literal_source_link(monkeypatch):
@@ -87,27 +99,21 @@ def test_related_heading_requires_literal_source_link(monkeypatch):
     assert not se.required(q, MODEL, [anchor], [anchor, procedure])
 
 
-def test_tail_recovery_and_byte_budget(monkeypatch):
-    baseline = [chunk(f"b{i:02}", "가상 설명 " * 50) for i in range(20)]
+def test_direct_sources_and_byte_budget():
+    ranked = [chunk(f"b{i:02}", "가상 설명 " * 50) for i in range(20)]
     target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
-    corpus = baseline + [target]
-    lookup = {c.chunk_id: c for c in corpus}
-    store = NS(get=lookup.__getitem__, all=lambda: corpus)
-    hits = [(c.chunk_id, 1 / (i + 1)) for i, c in enumerate(baseline)]
-    q = "용지함에 종이를 넣을 때 인쇄면 방향은?"
-    updated = se.recover(q, MODEL, hits, store, 20)
-    assert updated[:19] == hits[:19]
-    assert updated[-1] == ("target", 0.0)
-    assert len(updated) == 20
-    assert se.recover(q, MODEL, hits[:5], store, 5) == hits[:5]
-    ranked = [lookup[cid] for cid, _ in updated]
-    chosen = se.pack((target,), ranked, baseline[:5], limit=5, render=render)
+    original = tuple(ranked)
+    chosen = se.pack((target,), ranked, ranked[:5], limit=5, render=render)
+    assert tuple(ranked) == original
+    assert "target" not in ids(ranked)
     assert "target" in ids(chosen)
     assert len(chosen) <= 5
-    assert len(render(chosen).encode()) <= len(render(baseline[:5]).encode())
-    assert ids(chosen) == [c.chunk_id for c in ranked if c in chosen]
-    assert not se.pack((target,), baseline, baseline[:5], limit=5, render=render)
+    assert len(render(chosen).encode()) <= len(render(ranked[:5]).encode())
+    assert ids(chosen) == [c.chunk_id for c in ranked if c in chosen] + ["target"]
     assert not se.pack((target,), ranked, [chunk("b00", "")], limit=5, render=render)
+    assert not se.pack(tuple(chunk(f"external{i}", "가상") for i in range(4)),
+                       ranked, ranked[:5], limit=5, render=render)
+    assert not se.pack((ranked[0],), ranked, ranked[:5], limit=5, render=render)
 
 
 def test_integration_flag_and_invalid_pin(monkeypatch):
@@ -117,8 +123,8 @@ def test_integration_flag_and_invalid_pin(monkeypatch):
     q = MODEL + "의 용지함 인쇄면 방향은?"
     target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
     baseline = [chunk(f"b{i}", "가상 설명 " * 50) for i in range(5)]
-    ranked = baseline + [target]
-    bundle = NS(lookup={c.chunk_id: c for c in ranked}, fingerprint="synthetic")
+    ranked = baseline[:]
+    bundle = NS(lookup={c.chunk_id: c for c in (*ranked, target)}, fingerprint="synthetic")
     monkeypatch.setattr(integration, "analyze", lambda _: NS(
         requested_models=(MODEL,), unresolved_mentions={}, compared_families=(),
         fallback_required=True, fallback_reasons=("no_intent_matched",), relation_types=()))
@@ -133,6 +139,7 @@ def test_integration_flag_and_invalid_pin(monkeypatch):
     result = integration.select(q, ranked, baseline, limit=5, render=render, models=[MODEL])
     assert result.policy == "scoped_original"
     assert result.protected_ids == ("target",)
+    assert "target" not in ids(ranked) and "target" in ids(result.chunks)
     def invalid():
         raise ValueError("pin mismatch")
     monkeypatch.setattr(integration, "load_bundle", invalid)
@@ -144,8 +151,55 @@ def test_historical_replacement_is_not_requested_action(monkeypatch):
     monkeypatch.setattr(se, "tokenize", lambda s: s.split())
     q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
     anchor = chunk("a", "오류 원인: 가상 문제. 관련 정보: 급지 장치 교체\n"
-                   "급지 장치 교체한 후에도 오류가 표시되는 경우 가상 조치. 관련 정보: 급지 장치 초기화",
+                   "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
                    kind="table_row")
     replace = chunk("b", "1. 가상 교체.", "유지보수 > 급지 장치 교체", "procedure", page=2)
     reset = chunk("c", "1. 가상 조작.", "유지보수 > 급지 장치 초기화", "procedure", page=3)
     assert ids(se.required(q, MODEL, [anchor], [anchor, replace, reset])) == ["a", "c"]
+
+
+def test_condition_cannot_leak_across_references(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "교체한 후에도 오류가 발생. 관련 정보: 다른 장치 확인\n"
+                   "급지 장치 오류 원인: 초기화 필요. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    reset = chunk("c", "1. 가상 조작.", "유지보수 > 급지 장치 초기화", "procedure", page=3)
+    assert not se.required(q, MODEL, [anchor], [anchor, reset])
+
+
+def test_separate_safety_prerequisite_is_preserved(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    heading = "유지보수 > 급지 장치 초기화"
+    guard = chunk("b", "교체하지 않을 경우 초기화하지 마십시오.", heading, page=3)
+    reset = chunk("c", "1. 가상 조작.", heading, "procedure", page=3)
+    assert ids(se.required(q, MODEL, [anchor], [anchor, guard, reset])) == ["a", "b", "c"]
+    assert not se.required("급지 장치 오류 원인과 초기화 절차는?", MODEL, [anchor], [anchor, guard, reset])
+
+
+def test_telemetry_separates_direct_sources_from_hybrid():
+    import hashlib
+    from src.common.schemas import Chunk
+    from src.retrieval import telemetry
+
+    target = Chunk(chunk_id="synthetic#p1#01", document_id="synthetic", applicable_models=[MODEL],
+                   source_url="https://example.test/manual.pdf", title="가상 설명서", pdf_page=1,
+                   version="test", collected_at="2026-01-01", text="가상 안내")
+    provenance = {"chunk_id": target.chunk_id, "document_id": target.document_id,
+                  "pdf_page": target.pdf_page,
+                  "sha256": hashlib.sha256(target.model_dump_json().encode()).hexdigest()}
+    ranked = ["baseline"]
+    with telemetry.capture() as trace:
+        telemetry.record_context(ranked, [target], target.text, method="B_hybrid", limit=1,
+                                 policy="scoped_original", direct_sources=(provenance,),
+                                 structure_evidence_fingerprint="synthetic")
+        assert trace.context["top20"] == ranked
+        assert trace.context["chunk_ids"] == [target.chunk_id]
+        assert trace.context["direct_sources"] == [provenance]
+        assert trace.context["structure_evidence_fingerprint"] == "synthetic"
+        with pytest.raises(ValueError, match="invalid direct source provenance"):
+            telemetry.record_context(ranked, [target], target.text, method="B_hybrid", limit=1,
+                                     policy="scoped_original", direct_sources=(provenance,))
