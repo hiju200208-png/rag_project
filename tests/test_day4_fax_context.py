@@ -112,3 +112,82 @@ def test_integration_opt_in_and_fallback(monkeypatch):
     assert missing.policy == 'baseline' and missing.chunks == tuple(base)
     monkeypatch.setitem(config.GENERATION, 'day4_integration', False)
     assert integration.select(q, ranked, base, limit=5, render=render, models=[model]).chunks == tuple(base)
+
+
+# Fixed candidate pool: change only the symptom's direction or polarity.
+_DIRECTION_CASES = [
+    ('우리 기기가 보낸 팩스에 검은 세로줄이 보인다고 수신자가 알려왔다.', True),
+    ('상대방이 보낸 팩스를 받아 보니 검은 세로줄이 보인다.', False),
+    ('우리 기기가 전송한 팩스에는 검은 세로줄은 나타나지 않는다.', False),
+    ('상대방이 송신한 팩스에 검은 세로줄이 보인다.', False),
+    ('팩스를 수신해 보니 검은 세로줄이 보인다.', False),
+    ('상대방이 검은 세로줄을 발견했다.', False),
+    ('우리 기기가 보낸 팩스에는 검은색 세로줄이 보이지 않는다.', False),
+    ('우리 기기가 전송한 팩스에 검은 세로줄이 안 보인다.', False),
+    ('우리 기기가 전송한 팩스에 검은 세로줄은 없다.', False),
+    ('우리 기기가 전송한 팩스에는 검은 세로줄이 전혀 생기지 않는다.', False),
+    ('우리 기기가 전송한 팩스에는 검은 세로줄이 나타난다.', True),
+    ('우리가 팩스를 보냈고 수신자가 검은색 세로줄을 보고했다.', True),
+    ('우리 기기가 발신한 팩스는 백지다.', True),
+    ('우리 기기가 전송한 팩스의 품질이 좋지 않다.', True),
+]
+
+
+@pytest.mark.parametrize(('first', 'protect'), _DIRECTION_CASES)
+def test_direction_polarity_fixed_candidates(first, protect):
+    question = first + ' 별도 건은 VoIP로 발신 실패다. 각각 조치는?'
+    a, b, distractor = pool()
+    blank = chunk('blank', '송신된 팩스가 백지 상태입니다')
+    quality = chunk('quality', '송신된 팩스의 품질이 좋지 않습니다')
+    ranked = [distractor, a, *[chunk(f'noise{i}', '다른 항목', '가상 정보 ' * 80) for i in range(9)], b, blank, quality]
+    base = ranked[:5]
+    req = classify(question)
+    pair = ranked_pair(req, MODEL, ranked)
+
+    def render(cs):
+        return '\n'.join(c.chunk_id + ': ' + c.text for c in cs)
+
+    if not protect:
+        assert req is None and not pair
+        assert not pack_ranked_pair(pair, ranked, base, limit=5, render=render)
+        return
+    expected = 'blank' if '백지' in first else 'quality' if '품질' in first else 'line'
+    assert req is not None and req[2] is True
+    assert {c.chunk_id for c in pair} == {expected, 'send'}
+    selected = pack_ranked_pair(pair, ranked, base, limit=5, render=render)
+    assert {expected, 'send'} <= {c.chunk_id for c in selected}
+    assert len(render(selected).encode()) <= len(render(base).encode())
+
+
+@pytest.mark.parametrize(('first', 'protect'), _DIRECTION_CASES[:3])
+def test_integration_direction_polarity(monkeypatch, first, protect):
+    from src.common import config
+    from src.generation import integration
+
+    model = 'MFC-T930DW'
+    a = chunk('send', '팩스를 송신할 수 없습니다', 'VoIP 가상 조치', applicable_models=[model])
+    b = chunk('line', '팩스 송신 시 검은색 세로줄이 나타납니다', applicable_models=[model])
+    noise = [chunk(f'noise{i}', '다른 항목', '가상 안내 ' * 90, applicable_models=[model]) for i in range(10)]
+    ranked = [noise[0], a, *noise[1:], b]
+    base = ranked[:5]
+    bundle = SimpleNamespace(lookup={c.chunk_id: c for c in ranked}, fingerprint='synthetic-pin',
+                             records=(), reviewed_root_ids=())
+    # Provide the metadata used by the generic packing fallback for synthetic chunks.
+    for c in ranked:
+        c.pdf_page = 1
+        c.pdf_page_end = None
+    monkeypatch.setitem(config.GENERATION, 'day4_integration', True)
+    monkeypatch.setitem(config.GENERATION, 'verified_context_records', 'dummy')
+    monkeypatch.setitem(config.GENERATION, 'day4_compound_context', True)
+    monkeypatch.setattr(integration, 'load_bundle', lambda: bundle)
+
+    def render(cs):
+        return '\n'.join(c.chunk_id + ': ' + c.text for c in cs)
+
+    result = integration.select(model + ': ' + first + ' 별도 건은 VoIP로 발신 실패다. 각각 조치는?',
+                                ranked, base, limit=5, render=render, models=[model])
+    if protect:
+        assert result.policy == 'compound_ranked' and set(result.protected_ids) == {'line', 'send'}
+        assert len(render(result.chunks).encode()) <= len(render(base).encode())
+    else:
+        assert result.policy == 'baseline' and result.chunks == tuple(base) and not result.protected_ids
