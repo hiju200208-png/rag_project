@@ -6,6 +6,7 @@ RetrievalError / GenerationError / 시간 초과를 상태로 바꾸는 곳은 �
 from __future__ import annotations
 
 import os
+import hashlib
 from contextvars import ContextVar
 import re
 import time
@@ -18,7 +19,7 @@ from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 from src.retrieval import telemetry
-from src.generation import atomic_review, integration
+from src.generation import atomic_review, claim_recovery, integration
 from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
@@ -931,6 +932,25 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise RetrievalError(f"verified Context configuration invalid: {type(exc).__name__}") from exc
             chunks = list(selection.chunks)
+        recovery_plan = None
+        if claim_recovery.enabled():
+            if selection.protected_ids:
+                # Never replace a separately reviewed row/footnote group with a
+                # scalar-only plan: the condition and its source are mandatory.
+                telemetry.record_claim_recovery({"phase": "planning", "reason": "protected_structure"})
+            else:
+                recovery_plan = claim_recovery.certify(question, requested_models, ranked[:20], chunks)
+                chosen, packing_reason = claim_recovery.select(recovery_plan, ranked[:20], chunks,
+                                                              limit=context_limit, render=_context)
+                if packing_reason == "packed":
+                    selection = integration.ContextSelection(chosen, "atomic_requirements", packing_reason)
+                    chunks = list(chosen)
+                telemetry.record_claim_recovery({"phase": "planning", "reason": recovery_plan.reason,
+                    "requirement_count": len(recovery_plan.keys), "source_ids": list(recovery_plan.ids),
+                    "requirements": [{"model": m, "item": item,
+                                      "source_id": recovery_plan.rows[i].chunk_id if recovery_plan.complete else None}
+                                     for i, (m, item) in enumerate(recovery_plan.keys)],
+                    "packing": packing_reason})
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -951,6 +971,28 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                  structural_additions=selection.additions,
                                  structure_evidence_fingerprint=selection.fingerprint)
 
+        def repair_text(text: str, phase: str) -> str:
+            if recovery_plan is None:
+                return text
+            repair = claim_recovery.recover(recovery_plan, text, chunks, requested_models)
+            reason = repair.reason
+            if reason == "candidate_repaired":
+                # Independent source checks do not bypass the existing
+                # grounding contract. A failed check preserves baseline.
+                if (_cited_chunks(repair.text, chunks)
+                        and _claims_are_grounded(repair.text, requested_models, chunks)):
+                    text = repair.text
+                    reason = "repaired"
+                else:
+                    reason = "legacy_grounding_rejected"
+            telemetry.record_claim_recovery({"phase": phase, "reason": reason,
+                "supported_lines": repair.supported, "missing_items": repair.missing,
+                "replaced_lines": repair.replaced,
+                "candidate_items": [{"model": m, "item": item, "state": state}
+                                    for m, item, state in repair.items],
+                "final_reply_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+            return text
+
         def generate(payload: str, phase: str) -> LlmReply:
             with usage_audit.phase(phase):
                 response = _invoke_llm(payload, phase=phase, context_text=context_text,
@@ -959,6 +1001,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if integration.enabled():
                     telemetry.record_generation_draft(phase, response.text, normalized,
                                                       insufficient=_is_insufficient(normalized))
+                normalized = repair_text(normalized, phase)
                 return LlmReply(normalized, response.input_tokens, response.output_tokens)
         try:
             reply = generate(prompt, "initial")
@@ -1148,6 +1191,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             corrected_evidence = _cited_chunks(subset, chunks)
         reply = corrected
         evidence_chunks = corrected_evidence
+    if recovery_plan is not None and recovery_plan.complete:
+        # The legacy partial/subset path may have removed a supported line.
+        # Recheck the final accepted draft without another SDK call.
+        final_text = repair_text(reply.text, "final")
+        reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
     evidence_chunks = _cited_chunks(reply.text, chunks)
     if integration.enabled():
         telemetry.record_protected_evidence(selection.protected_ids,

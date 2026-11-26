@@ -56,6 +56,7 @@ class RequestTrace:
     protected_evidence: dict | None = None
     atomic_review: dict | None = None
     generation_drafts: list[dict] = field(default_factory=list)
+    claim_recovery: list[dict] = field(default_factory=list)
 
     def snapshot(self) -> dict:
         result = {"version": 1, "searches": [s.snapshot() for s in self.searches]}
@@ -70,6 +71,8 @@ class RequestTrace:
             result["protected_evidence"] = self.protected_evidence
         if self.generation_drafts:
             result["generation_drafts"] = self.generation_drafts.copy()
+        if self.claim_recovery:
+            result["claim_recovery"] = self.claim_recovery.copy()
         if self.atomic_review is not None:
             result["atomic_review"] = self.atomic_review
         return result
@@ -185,6 +188,12 @@ def record_generation_draft(phase: str, raw: str, normalized: str, *, insufficie
             "raw_reply_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
             "normalized_reply_sha256": hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
             "insufficient_marker": insufficient})
+
+
+def record_claim_recovery(result: dict) -> None:
+    trace = _REQUEST.get()
+    if trace is not None:
+        trace.claim_recovery.append(dict(result))
 
 
 def record_atomic_review(result: dict) -> None:

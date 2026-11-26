@@ -175,3 +175,176 @@ def test_grader_citation_digits_not_facts_and_thousands_equivalent():
     assert answer_score("모르겠습니다. [MAN-LASER-CVL2508#p622#02]", ["622"]) == 0
     assert answer_score("2,400 dpi입니다.", ["2400 dpi"]) == 1
     assert answer_score("[설정]을 누릅니다.", ["[설정]"]) == 1
+
+
+@pytest.fixture
+def scalar_candidate(candidate, monkeypatch):
+    monkeypatch.setitem(config.GENERATION, "day4_claim_recovery", True)
+
+
+def scalar_chunk(n, text, *, models=None, section="부록 > 사양 › 일반 사양"):
+    return chunk(n, text).model_copy(update={"section": section, "applicable_models": models or [MODEL]})
+
+
+def test_scalar_recovery_preserves_verified_line_and_fills_missing_without_call(scalar_candidate, monkeypatch):
+    weight = scalar_chunk(1, "중량: 12 kg")
+    voltage = scalar_chunk(2, "전압: 220 V")
+    original = f"중량: 12 kg [{weight.chunk_id}]"
+    fake_retrieval(monkeypatch, [weight, voltage])
+    sdk = MockSDK([original])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    with telemetry.capture() as trace:
+        result = answer.answer(f"{MODEL}의 중량과 전압은 얼마인가요?")
+        snap = trace.snapshot()
+    assert result.status == Status.ANSWERED and len(sdk.calls) == 1
+    assert result.answer.startswith(original + "\n") and "220 V" in result.answer
+    assert [c.chunk_id for c in result.citations] == [weight.chunk_id, voltage.chunk_id]
+    assert result.metrics.input_tokens == 10 and result.metrics.output_tokens == 5
+    assert snap["claim_recovery"][1]["reason"] == "repaired"
+    assert [r["state"] for r in snap["claim_recovery"][1]["candidate_items"]] == ["preserved", "source_added"]
+
+
+def test_scalar_recovery_rescues_exact_refusal_only_with_full_coverage(scalar_candidate, monkeypatch):
+    weight = scalar_chunk(1, "중량(비품 포함): 12 kg")
+    fake_retrieval(monkeypatch, [weight])
+    sdk = MockSDK(["INSUFFICIENT_EVIDENCE", "INSUFFICIENT_EVIDENCE"])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    result = answer.answer(Q)
+    assert result.status == Status.ANSWERED and "비품 포함" in result.answer
+    assert result.citations[0].chunk_id == weight.chunk_id
+    result = answer.answer(f"{MODEL} 중량과 전압은 얼마인가요?")
+    assert result.status == Status.INSUFFICIENT_EVIDENCE and len(sdk.calls) == 2
+
+
+def test_scalar_recovery_corrects_wrong_direct_item_and_citation(scalar_candidate, monkeypatch):
+    a = scalar_chunk(1, "중량: 12 kg")
+    b = scalar_chunk(2, "전압: 220 V")
+    fake_retrieval(monkeypatch, [a, b])
+    sdk = MockSDK([f"중량: 220 kg [{b.chunk_id}]\n전압: 220 V [{b.chunk_id}]"])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    result = answer.answer(f"{MODEL}의 중량과 전압은 얼마인가요?")
+    assert result.status == Status.ANSWERED and len(sdk.calls) == 1
+    assert "중량: 12 kg" in result.answer and "220 kg" not in result.answer
+    assert [c.chunk_id for c in result.citations] == [a.chunk_id, b.chunk_id]
+
+
+def test_scalar_recovery_packs_ranked_source_before_generation(scalar_candidate, monkeypatch):
+    from src.generation import claim_recovery
+    other = [chunk(i, f"설치 관련 다른 설명 {i} " * 40, kind="text") for i in range(1, 6)]
+    c = scalar_chunk(6, "중량: 12 kg")
+    fake_retrieval(monkeypatch, [*other, c])
+    sdk = MockSDK(["INSUFFICIENT_EVIDENCE"])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    with telemetry.capture() as trace:
+        result = answer.answer(Q)
+        snap = trace.snapshot()
+    assert result.status == Status.ANSWERED and len(sdk.calls) == 1
+    assert c.chunk_id in snap["context"]["chunk_ids"] and c.chunk_id in sdk.calls[0]["messages"][0]["content"]
+    assert snap["context"]["top20"][-1] == c.chunk_id and snap["context"]["policy"] == "atomic_requirements"
+    assert len(answer._context([c]).encode()) <= len(answer._context(other).encode())
+    plan = claim_recovery.certify(Q, [MODEL], [*other, c], other)
+    picked, _ = claim_recovery.select(plan, [*other, c], other, limit=5, render=answer._context)
+    assert len(answer._context(picked).encode()) <= len(answer._context(other).encode())
+
+
+def test_scalar_recovery_multi_model_preserves_scope_and_qualifier(scalar_candidate):
+    from src.generation import claim_recovery
+    m2 = "DCP-L2640DW"
+    a = scalar_chunk(1, f"중량(비품 포함) ({MODEL}): 12 kg")
+    b = scalar_chunk(2, f"중량(비품 포함) ({m2}): 11 kg", models=[m2])
+    q = f"{MODEL}와 {m2}의 중량은 각각 얼마인가요?"
+    plan = claim_recovery.certify(q, [MODEL, m2], [a, b], [a, b])
+    original = f"{MODEL} 중량(비품 포함): 12 kg [{a.chunk_id}]"
+    result = claim_recovery.recover(plan, original, [a, b], [MODEL, m2])
+    assert result.reason == "candidate_repaired" and result.text.startswith(original + "\n")
+    assert f"{m2} 중량(비품 포함): 11 kg [{b.chunk_id}]" in result.text
+    assert answer._claims_are_grounded(result.text, [MODEL, m2], [a, b])
+
+
+@pytest.mark.parametrize("text", ["중량: 12–13 kg", "중량: 약 12 kg 1", "중량 (보관 시): 12 kg",
+                                 "중량: 12 kg\n조건에 따라 다름", "중량: 12 V"])
+def test_scalar_recovery_never_infers_unparsed_source(scalar_candidate, text):
+    from src.generation import claim_recovery
+    c = scalar_chunk(1, text)
+    plan = claim_recovery.certify(Q, [MODEL], [c], [c])
+    assert not plan.complete
+    assert claim_recovery.recover(plan, "INSUFFICIENT_EVIDENCE", [c], [MODEL]).text == "INSUFFICIENT_EVIDENCE"
+
+
+@pytest.mark.parametrize("q", [f"{MODEL}의 저소음 인쇄 소비 전력은 얼마인가요?",
+                               f"{MODEL} 중량과 설치 방법을 알려 주세요.",
+                               f"{MODEL} 중량과 전압의 차이는 얼마인가요?",
+                               f"{MODEL}은 중량 12 kg 이상인가요?",
+                               f"{MODEL} 중량은 얼마인가요? 그리고 설치 방법은?"])
+def test_scalar_recovery_requires_entire_question_to_be_resolved(scalar_candidate, q):
+    from src.generation import claim_recovery
+    c = scalar_chunk(1, "중량: 12 kg")
+    assert not claim_recovery.certify(q, [MODEL], [c], [c]).complete
+
+
+def test_scalar_recovery_conflicting_rows_model_scope_and_non_spec_sections(scalar_candidate):
+    from src.generation import claim_recovery
+    a = scalar_chunk(1, "중량: 12 kg")
+    b = scalar_chunk(2, "중량: 13 kg")
+    assert not claim_recovery.certify(Q, [MODEL], [a, b], [a]).complete
+    bad = scalar_chunk(3, "중량 (DCP-L2640DW): 12 kg")
+    assert not claim_recovery.certify(Q, [MODEL], [bad], [bad]).complete
+    accessory = scalar_chunk(4, "중량: 12 kg", section="소모품 사양")
+    assert not claim_recovery.certify(Q, [MODEL], [accessory], [accessory]).complete
+    wrong_page = a.model_copy(update={"pdf_page_end": 2})
+    assert not claim_recovery.certify(Q, [MODEL], [wrong_page], [wrong_page]).complete
+
+
+def test_scalar_recovery_keeps_unknown_drafts_and_protects_approximation(scalar_candidate):
+    from src.generation import claim_recovery
+    a = scalar_chunk(1, "중량: 약 12 kg")
+    plan = claim_recovery.certify(Q, [MODEL], [a], [a])
+    for text in (f"중량: 12 kg [{a.chunk_id}]\n설치 절차는 다음과 같습니다.",
+                 f"중량: 12 kg [MAN-SYNTHETIC#p1#99]",
+                 f"중량(비품 포함): 12 kg [{a.chunk_id}]",
+                 f"중량: 12 kg [{a.chunk_id}]\n중량: 13 kg [{a.chunk_id}]"):
+        assert claim_recovery.recover(plan, text, [a], [MODEL]).text == text
+    result = claim_recovery.recover(plan, f"중량: 12 kg [{a.chunk_id}]", [a], [MODEL])
+    assert "약 12 kg" in result.text and result.replaced == 1
+    changed = a.model_copy(update={"text": "중량: 13 kg"})
+    assert claim_recovery.recover(plan, "INSUFFICIENT_EVIDENCE", [changed], [MODEL]).reason == "selected_source_changed"
+
+
+def test_scalar_recovery_disabled_by_default(candidate, monkeypatch):
+    monkeypatch.setitem(config.GENERATION, "day4_claim_recovery", False)
+    a = scalar_chunk(1, "중량: 12 kg")
+    fake_retrieval(monkeypatch, [a])
+    sdk = MockSDK(["INSUFFICIENT_EVIDENCE"])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    with telemetry.capture() as trace:
+        result = answer.answer(Q)
+        assert "claim_recovery" not in trace.snapshot()
+    assert result.status == Status.INSUFFICIENT_EVIDENCE and len(sdk.calls) == 1
+
+
+def test_scalar_recovery_correct_draft_unchanged_and_audited(scalar_candidate, monkeypatch, tmp_path):
+    a = scalar_chunk(1, "중량: 12 kg")
+    original = f"중량: 12 kg [{a.chunk_id}]"
+    fake_retrieval(monkeypatch, [a])
+    sdk = MockSDK([original])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    events = []
+    with (request_budget.capture(seconds=15), telemetry.capture() as trace,
+          usage_audit.capture("request", path=tmp_path / "audit", store=events.extend) as audit):
+        result = answer.answer(Q)
+        audit.reconcile(result.metrics.input_tokens, result.metrics.output_tokens)
+        invocation = audit.invocation_id
+        snap = trace.snapshot()
+    assert result.answer == original and len(sdk.calls) == 1
+    assert snap["claim_recovery"][1]["reason"] == "already_complete"
+    assert verify_dispatch_links(snap, events, invocation)["state"] == "verified"
+
+
+def test_scalar_recovery_budget_or_missing_context_keeps_baseline(scalar_candidate):
+    from src.generation import claim_recovery
+    a = scalar_chunk(1, "중량: 12 kg")
+    filler = chunk(2, "x", kind="text")
+    plan = claim_recovery.certify(Q, [MODEL], [filler, a], [filler])
+    selected, reason = claim_recovery.select(plan, [filler, a], [filler], limit=1, render=answer._context)
+    assert selected == (filler,) and reason == "context_budget"
+    assert claim_recovery.recover(plan, "INSUFFICIENT_EVIDENCE", selected, [MODEL]).reason == "source_outside_context"

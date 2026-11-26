@@ -110,7 +110,7 @@ def snapshot() -> dict:
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             issues.append(f"index_check_failed:{type(exc).__name__}")
     settings = _settings(method, backend, prompt_hash)
-    from src.generation import integration
+    from src.generation import claim_recovery, integration
 
     packing = integration.packing_requested()
     if packing:
@@ -137,6 +137,7 @@ def snapshot() -> dict:
         "prompt_file_sha256": disk_prompt_hash,
         "active": {"packing": packing, "generation_dispatch": integration.enabled(),
                    "grounding_review": False, "atomic_review_shadow": integration.enabled(),
+                   "scalar_claim_recovery": claim_recovery.enabled(),
                    "rerank": method == "C_rerank",
                    "query_decomposition": config.RETRIEVAL[base].get("query_decomposition", False),
                    "adaptive_retrieval": config.RETRIEVAL[base].get("adaptive_retrieval", False)},
