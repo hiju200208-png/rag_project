@@ -40,13 +40,21 @@ def load_questions(path: Path, only: set[str] | None = None) -> list[dict]:
         qs = json.load(f)
     if not isinstance(qs, list) or not qs:
         sys.exit(f"[실패] {path}에 문항이 없습니다. 공개 DEV 문항을 먼저 넣어 주세요 (data/questions.example.json 참고).")
+    seen = set()
     for q in qs:
-        missing = REQUIRED_KEYS - q.keys()
+        missing = REQUIRED_KEYS - q.keys() if isinstance(q, dict) else REQUIRED_KEYS
         if missing:
-            sys.exit(f"[실패] {q.get('query_id', '?')}: 필수 키 없음 {sorted(missing)}")
+            sys.exit(f"[실패] 필수 문항 키 없음 {sorted(missing)}")
+        if any(not isinstance(q[key], str) or not q[key].strip() for key in REQUIRED_KEYS):
+            sys.exit("[실패] 문항 ID 또는 질문이 비어 있습니다")
+        if q["query_id"] in seen:
+            sys.exit(f"[실패] 중복 문항 ID: {q['query_id']}")
+        seen.add(q["query_id"])
         if q.get("answerable", True) and not q.get("gold_evidence"):
             print(f"[경고] {q['query_id']}: 정답형인데 gold_evidence가 없어 근거·Hit@5를 채점할 수 없습니다")
     if only:
+        if only - seen:
+            sys.exit(f"[실패] 없는 문항 ID: {sorted(only - seen)}")
         qs = [q for q in qs if q["query_id"] in only]
     return qs
 
@@ -75,6 +83,23 @@ def server_commit(endpoint: str) -> str | None:
         return None
     commit = body.get("commit")
     return str(commit) if commit else None
+
+
+def verify_server_runtime(endpoint: str, config: str, llm: str | None) -> dict | None:
+    status, body, _ = get_health(endpoint, HEALTH_TIMEOUT_S, manifest=True)
+    manifest = body.get("runtime_manifest") if status == 200 and isinstance(body, dict) else None
+    if (not isinstance(manifest, dict) or manifest.get("version") != 1
+            or manifest.get("issues") != [] or manifest.get("tracked_dirty") is not False
+            or manifest.get("retrieval_config") != config
+            or not _same_commit(manifest.get("git_sha"), body.get("commit"))):
+        return None
+    settings = manifest.get("settings")
+    if not isinstance(settings, dict) or llm and llm != settings.get("model"):
+        return None
+    if not all(manifest.get(key) for key in ("corpus_fingerprint", "corpus_count", "evidence_fingerprint",
+                                              "index_fingerprint", "pdf_sha256")):
+        return None
+    return manifest
 
 
 def _same_commit(a: str | None, b: str | None) -> bool:
@@ -124,8 +149,15 @@ def run_one(endpoint: str, q: dict, run_id: str, config: str) -> dict:
 
 
 def attach_scores(rows: list[dict], questions: dict[str, dict]) -> None:
+    ids = [r.get("query_id") for r in rows]
+    if any(not isinstance(qid, str) or qid not in questions for qid in ids):
+        raise ValueError("log contains a missing or unknown query_id")
+    if len(set(ids)) != len(ids):
+        raise ValueError("log contains duplicate query_id values")
     for r in rows:
-        r["scores"] = metrics.score_item(questions[r["query_id"]], r)
+        question = questions[r["query_id"]]
+        r["answerable"] = question.get("answerable", True)
+        r["scores"] = metrics.score_item(question, r)
 
 
 def _line(r: dict) -> str:
@@ -160,11 +192,14 @@ def print_summary(sm: dict) -> None:
     print(f"  Evidence Accuracy         : {_fmt(sm['evidence_accuracy'])}  (n={sm['evidence_n']})")
     print(f"  Hit@5 (참고)              : {_fmt(sm['hit_at_5'])}  (n={sm['hit_n']})")
     print(f"  Abstention Accuracy       : {_fmt(sm['abstention_accuracy'])}  · 부당 거부 {sm['unjust_refusals']}건")
+    print(f"  Correct Abstention        : {_fmt(sm['correct_abstention_rate'])}  (n={sm['correct_abstention_n']})")
+    print(f"  내부 Evidence Accuracy    : {_fmt(sm['internal_evidence_accuracy'])}")
     print(f"  Success / Timeout         : {_fmt(sm['success_rate'])} / {_fmt(sm['timeout_rate'])}")
     print(f"  오류 {sm['errors']} · 계약위반 {sm['contract_fails']} · 타임아웃 {sm['timeouts']} · 재시도 {sm['retries']}")
     print(f"  Latency ms                : mean {lat['mean']} · p50 {_fmt(lat['p50'], False)} · "
           f"p95 {_fmt(lat['p95'], False)} · max {lat['max']}")
     print(f"  Tokens / 문항             : {_fmt(sm['tokens_per_item'], pct=False)}")
+    print(f"  API Usage                 : {sm['usage_counts']}")
 
 
 def save(rows: list[dict], summary: dict, meta: dict) -> Path:
@@ -190,10 +225,13 @@ def save(rows: list[dict], summary: dict, meta: dict) -> Path:
 
 
 def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None,
-        questions_path: Path | None = None) -> tuple[list, dict, Path]:
+        questions_path: Path | None = None, *, verify_runtime: bool = False) -> tuple[list, dict, Path]:
     run_id = make_run_id(config, llm, note)
     print(f"[실행] {run_id}  →  {endpoint}  ({len(questions)}문항, 문항당 60초·조건부 재시도 1회)")
-    commit_start = server_commit(endpoint)
+    runtime_start = verify_server_runtime(endpoint, config, llm) if verify_runtime else None
+    if verify_runtime and runtime_start is None:
+        sys.exit("[HOLD] Server manifest unavailable, inconsistent or configuration mismatch")
+    commit_start = runtime_start["git_sha"] if runtime_start else server_commit(endpoint)
     print(f"[서버] /health commit (시작): {commit_start or '확인 실패'}")
     qmap = {q["query_id"]: q for q in questions}
     rows = []
@@ -202,7 +240,8 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
         r["scores"] = metrics.score_item(q, r)
         rows.append(r)
         print(_line(r), flush=True)
-    commit_end = server_commit(endpoint)
+    runtime_end = verify_server_runtime(endpoint, config, llm) if verify_runtime else None
+    commit_end = runtime_end["git_sha"] if runtime_end else server_commit(endpoint)
     local_commit = git_commit()
     notes = commit_condition_notes(local_commit, commit_start, commit_end)
     summary = metrics.summarize(rows)
@@ -216,6 +255,16 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
             "condition_notes": notes,
             "started_at": datetime.now(KST).isoformat(timespec="seconds"),
             "questions": sorted(qmap)}
+    if verify_runtime:
+        stable = runtime_start == runtime_end
+        meta.update(runtime_verification="verified" if stable else "inconsistent",
+                    runtime_start=runtime_start, runtime_end=runtime_end)
+        if stable:
+            meta.update({key: runtime_start[key] for key in (
+                "corpus_count", "corpus_fingerprint", "evidence_fingerprint", "index_fingerprint", "settings",
+            )})
+        else:
+            notes.append("server runtime changed or could not be rechecked")
     path = save(rows, summary, meta)
     print_summary(summary)
     print(f"  서버 commit               : 시작 {commit_start or '?'} · 끝 {commit_end or '?'} · 작업 폴더 {local_commit or '?'}")
@@ -246,6 +295,7 @@ def main() -> None:
     p.add_argument("--config", default="unknown", help="검색 구성 이름 (A_vector / B_hybrid / C_rerank)")
     p.add_argument("--llm", default=None, help="생성 모델 이름 (run_id에 기록)")
     p.add_argument("--note", default=None, help="옵션 표시 (예: cache, rewrite)")
+    p.add_argument("--verify-runtime", action="store_true", help="Require stable server runtime manifest")
     p.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
     p.add_argument("--only", default=None, help="쉼표로 구분한 query_id")
     p.add_argument("--rescore", type=Path, default=None, help="저장된 로그를 questions.json 기준으로 다시 채점")
@@ -257,7 +307,8 @@ def main() -> None:
     if not a.endpoint:
         p.error("--endpoint가 필요합니다")
     only = set(a.only.split(",")) if a.only else None
-    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note, questions_path=a.questions)
+    run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note,
+        questions_path=a.questions, verify_runtime=a.verify_runtime)
 
 
 if __name__ == "__main__":

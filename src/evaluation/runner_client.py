@@ -122,9 +122,10 @@ def invoke(base_url: str, question: str, request_id: str, budget_s: float = TIME
     return InvokeOutcome("ok", body=body, **common)
 
 
-def get_health(base_url: str, timeout: float) -> tuple[int | None, dict | None, str | None]:
+def get_health(base_url: str, timeout: float, *, manifest: bool = False) -> tuple[int | None, dict | None, str | None]:
     """GET /health. (상태코드, JSON 본문 또는 None, 오류)"""
-    req = urllib.request.Request(base_url.rstrip("/") + "/health", headers={"User-Agent": USER_AGENT})
+    suffix = "/health?manifest=true" if manifest else "/health"
+    req = urllib.request.Request(base_url.rstrip("/") + suffix, headers={"User-Agent": USER_AGENT})
     try:
         with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(MAX_BYTES)

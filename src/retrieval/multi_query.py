@@ -228,10 +228,24 @@ def apply(decomp: DecompositionPlan, groups: list[list[str]], lists: list[Hits],
 
     가중치: 원래 목록 1.0, 하위 질의 목록들은 합이 sub_total_weight(기본 SUB_TOTAL_WEIGHT)가 되게 똑같이 나눈다.
     """
+    from src.common import usage_audit
+    from src.retrieval import telemetry
+
     total = SUB_TOTAL_WEIGHT if sub_total_weight is None else sub_total_weight
+    # The callback binds the same index, method, settings and embedding source
+    # for this invocation. Keep model order and query text exact.
+    results: dict[tuple[str, tuple[str, ...]], Hits] = {}
     out = []
     for group, hits in zip(groups, lists, strict=True):
-        extra = [search(sq.text, list(sq.models)) for sq in subqueries_for(decomp, group)]
+        extra = []
+        for sq in subqueries_for(decomp, group):
+            key = (sq.text, sq.models)
+            if key not in results:
+                with usage_audit.phase("additional_search_embedding"):
+                    results[key] = telemetry.observe("additional_search", search, sq.text, list(sq.models))
+            else:
+                telemetry.search_reuse()
+            extra.append(results[key])
         if not extra:
             out.append(hits)
             continue

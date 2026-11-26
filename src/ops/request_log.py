@@ -65,6 +65,7 @@ def build_record(*, question: str, request_id: str | None, commit: str, http_sta
         "retry_count": m.retry_count,
         "requested_models": list(result.requested_models),
         "evidence": [[c.document_id, c.pdf_page] for c in result.citations[:5]],
+        "evidence_chunk_ids": [c.chunk_id for c in result.citations[:5]],
         "retrieved_chunk_ids": list(result.retrieved_chunk_ids[:20]),
         **({"retrieval_trace": retrieval_trace} if retrieval_trace is not None else {}),
         **({"usage_audit_id": usage_audit_id} if usage_audit_id is not None else {}),

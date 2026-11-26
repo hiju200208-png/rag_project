@@ -6,6 +6,8 @@ RetrievalError / GenerationError / 시간 초과를 상태로 바꾸는 곳은 �
 from __future__ import annotations
 
 import os
+import hashlib
+from contextvars import ContextVar
 import re
 import time
 from dataclasses import dataclass
@@ -16,6 +18,10 @@ from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RE
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
+from src.retrieval import telemetry
+from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
+from src.generation import context_budget, source_scope_reasoning, composed_reasoning
+from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
@@ -136,6 +142,55 @@ def _provider_error_context(exc: Exception) -> str:
     return f" ({', '.join(parts)})" if parts else ""
 
 
+_DISPATCH: ContextVar[dict | None] = ContextVar("generation_dispatch", default=None)
+
+
+def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: str) -> LlmReply:
+    if not integration.enabled():
+        return _call_llm(prompt)
+    token = _DISPATCH.set({"phase": phase, "rendered_context": context_text,
+                           "chunk_ids": [c.chunk_id for c in chunks], "policy": policy})
+    actual = None
+    try:
+        reply = _call_llm(prompt)
+        actual = reply.input_tokens
+        return reply
+    except IncompleteGenerationError as exc:
+        actual = exc.input_tokens
+        raise
+    finally:
+        if GENERATION.get("day4_compact_verified"):
+            telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
+                target=GENERATION["day4_input_target_tokens"], phase=phase, actual=actual))
+        _DISPATCH.reset(token)
+
+
+def _is_insufficient(text: str) -> bool:
+    # Selected from #86: recognize the exact marker as a standalone line, not
+    # a substring or a marker inside a citation. Legacy path remains unchanged.
+    if integration.enabled():
+        return any(line.strip() == INSUFFICIENT_MARKER for line in text.splitlines())
+    return text.strip() == INSUFFICIENT_MARKER
+
+
+def _normalize_citation_layout(text: str, chunks, models) -> str:
+    """Selected #86 format-only repair: validate all claims again afterward."""
+    if not integration.enabled():
+        return text
+    known = {c.chunk_id for c in chunks}
+    out = []
+    for line in text.splitlines():
+        ids = INLINE_CITATION_RE.findall(line)
+        if (ids and all(cid in known for cid in ids)
+                and not INLINE_CITATION_RE.sub("", line).strip()
+                and out and out[-1].strip() and not _is_heading_line(out[-1], models)
+                and not INLINE_CITATION_RE.search(out[-1]) and not _is_insufficient(out[-1])):
+            out[-1] = out[-1].rstrip() + " " + line.strip()
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
 def _call_llm(prompt: str, client=None) -> LlmReply:
     """공식 생성 모델을 한 번 호출하고 SDK가 준 usage만 반환한다."""
     client = client or _client()
@@ -145,12 +200,20 @@ def _call_llm(prompt: str, client=None) -> LlmReply:
     if GENERATION.get("max_completion_tokens"):
         kwargs["max_completion_tokens"] = int(GENERATION["max_completion_tokens"])
     try:
-        response = usage_audit.call(
-            "generation", client.chat.completions.create,
-            model=GENERATION["model"],
-            messages=[{"role": "user", "content": prompt}],
-            **kwargs,
-        )
+        observed = _DISPATCH.get()
+        if observed is not None:
+            response = dispatch_chat(client, **observed, rendered_prompt=prompt,
+                                     compressed=False, reserve_s=1.0, minimum_s=1.0,
+                                     model=GENERATION["model"], **kwargs)
+        else:
+            response = usage_audit.call(
+                "generation", client.chat.completions.create,
+                model=GENERATION["model"],
+                messages=[{"role": "user", "content": prompt}],
+                **kwargs,
+            )
+    except GenerationBudgetExhausted:
+        raise
     except Exception as exc:
         details = _provider_error_context(exc)
         if type(exc).__name__ in {
@@ -805,6 +868,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             requested_models=outside,
         )
 
+    # #86 candidate: opt-in only; validated Day-4 configuration leaves it off.
+    if GENERATION.get("pr86_scope_rules", False):
+        from src.generation.scope_rules import check
+
+        decision = check(question)
+        if decision is not None:
+            result = _base_result(status=Status.INSUFFICIENT_EVIDENCE,
+                                  answer_text=decision.message, requested_models=requested_models)
+            result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            return result
+
     from src.retrieval.base import get_chunks, retrieve, retrieve_detailed
 
     # 비교 질문은 max_context_chunks_comparison, 검색(B05)이 더 넓게 정하면 그쪽을 따른다
@@ -869,15 +943,226 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     try:
-        chunks = _select_context(get_chunks(ids[:max(CONTEXT_POOL, context_limit)]), context_limit)
+        ranked = get_chunks(ids[:max(CONTEXT_POOL, context_limit)])
+        chunks = _select_context(ranked, context_limit)
+        selection = integration.ContextSelection(tuple(chunks))
+        if integration.enabled():
+            try:
+                selection = telemetry.observe("verified_context", integration.select, question, ranked, chunks,
+                                              limit=context_limit, render=_context, models=requested_models)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise RetrievalError(f"verified Context configuration invalid: {type(exc).__name__}") from exc
+            chunks = list(selection.chunks)
+        table_plan = None
+        decision_plan = False
+        derived_plan = None
+        if (integration.enabled() and not selection.protected_ids
+                and GENERATION.get("day4_typed_tables") and table_reasoning.parse_request(question, requested_models)):
+            from src.retrieval import runtime
+            store = runtime.store()
+            candidate = table_reasoning.certify(question, requested_models, store.all(), ranked_ids=ids)
+            if candidate:
+                direct = store.get_many(candidate.ids)
+                if (len(direct) <= min(context_limit, 5)
+                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and _claims_are_grounded(candidate.text, requested_models, direct)):
+                    old_ids = tuple(ids)
+                    chunks = direct
+                    table_plan = candidate
+                    selection = integration.ContextSelection(tuple(chunks), "typed_table", "all_fields_certified")
+                    telemetry.record_claim_recovery({"phase": "table_planning", "reason": "certified",
+                        "original_ranked_ids": list(old_ids), "source_ids": list(candidate.ids),
+                        "fields": list(candidate.request.fields), "trays": list(candidate.request.trays)})
+        if (integration.enabled() and table_plan is None and not selection.protected_ids
+                and GENERATION.get("day4_condition_reasoning") and decision_reasoning.parse_request(question, requested_models)):
+            from src.retrieval import runtime
+            store = runtime.store()
+            candidate = decision_reasoning.certify(question, requested_models, store.all(), ranked_ids=ids)
+            if candidate:
+                direct = store.get_many(candidate.ids)
+                if (len(direct) <= min(context_limit, 5)
+                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and _claims_are_grounded(candidate.text, requested_models, direct)):
+                    original_ids = tuple(ids)
+                    chunks = direct
+                    table_plan = candidate
+                    decision_plan = True
+                    selection = integration.ContextSelection(tuple(chunks), "typed_condition", "source_certified")
+                    telemetry.record_claim_recovery({"phase": "condition_planning", "reason": "certified",
+                        "original_ranked_ids": list(original_ids), "source_ids": list(candidate.ids),
+                        "fields": list(candidate.request.fields)})
+        if (integration.enabled() and table_plan is None and not selection.protected_ids
+                and GENERATION.get("day4_derived_reasoning")
+                and derived_reasoning.parse_request(question, requested_models)):
+            from src.retrieval import runtime
+            store = runtime.store()
+            candidate = derived_reasoning.certify(question, requested_models, store.all(), ranked_ids=ids)
+            if candidate:
+                direct = store.get_many(candidate.ids)
+                if (len(direct) <= min(context_limit, 5)
+                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and derived_reasoning.verify_exact(candidate, question, requested_models, direct, ranked_ids=ids)):
+                    original_ids = tuple(ids)
+                    chunks = direct
+                    derived_plan = candidate
+                    selection = integration.ContextSelection(tuple(chunks), "typed_derived", "source_certified")
+                    telemetry.record_claim_recovery({"phase": "derived_planning", "reason": candidate.request.kind,
+                        "original_ranked_ids": list(original_ids), "source_ids": list(candidate.ids),
+                        "fields": list(candidate.request.fields)})
+        if (integration.enabled() and table_plan is None and derived_plan is None and selection.policy == "baseline"
+                and not selection.protected_ids and GENERATION.get("day4_lexical_coverage")):
+            from src.retrieval import runtime, lexical_coverage
+            old_ids = tuple(ids)
+            candidate = telemetry.observe("local_coverage", lexical_coverage.from_runtime(runtime.store(), runtime.bm25()).select,
+                question, requested_models, ids, chunks, render=_context, limit=context_limit)
+            if candidate.added and set(c.chunk_id for c in candidate.chunks) <= set(ids[:20]):
+                chunks = list(candidate.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "local_lexical_coverage", "coverage_gain")
+                telemetry.record_claim_recovery({"phase": "local_coverage", "reason": "candidate",
+                    "original_ranked_ids": list(old_ids), "source_ids": list(candidate.added),
+                    "gained_count": len(candidate.gained)})
+        source_plan = None
+        if (integration.enabled() and table_plan is None and derived_plan is None
+                and not selection.protected_ids and GENERATION.get("day4_source_scope")
+                and source_scope_reasoning.intent(question, requested_models)):
+            from src.retrieval import runtime
+            candidate = source_scope_reasoning.certify(question, requested_models, runtime.store().all(), ranked_ids=ids)
+            if candidate and len(candidate.chunks) <= min(5, context_limit) and len(_context(candidate.chunks).encode("utf-8")) <= len(_context(chunks).encode("utf-8")):
+                source_plan = candidate
+                chunks = list(candidate.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "source_scope", candidate.kind)
+                telemetry.record_claim_recovery({"phase":"source_scope", "reason":candidate.kind,
+                    "source_ids":list(candidate.ids), "projection_sha256":[hashlib.sha256(c.text.encode()).hexdigest() for c in chunks]})
+        composed_plan = None
+        if (integration.enabled() and table_plan is None and derived_plan is None and source_plan is None
+                and selection.policy == "baseline" and not selection.protected_ids
+                and GENERATION.get("day4_composed_reasoning")):
+            from src.retrieval import runtime
+            candidate = composed_reasoning.certify(question, requested_models, runtime.store().all(), ranked_ids=ids)
+            if (candidate and len(candidate.chunks) <= min(5, context_limit)
+                    and len(_context(candidate.chunks).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                    and composed_reasoning.verify_exact(candidate, question, requested_models, candidate.chunks, ranked_ids=ids)):
+                composed_plan = candidate
+                chunks = list(candidate.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "composed_reasoning", candidate.kind)
+                telemetry.record_claim_recovery({"phase":"composition", "reason":candidate.kind,
+                    "source_ids":list(candidate.ids)})
+        recovery_plan = None
+        if claim_recovery.enabled() and table_plan is None and derived_plan is None and source_plan is None and composed_plan is None:
+            if selection.protected_ids:
+                # Never replace a separately reviewed row/footnote group with a
+                # scalar-only plan: the condition and its source are mandatory.
+                telemetry.record_claim_recovery({"phase": "planning", "reason": "protected_structure"})
+            else:
+                recovery_plan = claim_recovery.certify(question, requested_models, ranked[:20], chunks)
+                chosen, packing_reason = claim_recovery.select(recovery_plan, ranked[:20], chunks,
+                                                              limit=context_limit, render=_context)
+                if packing_reason == "packed":
+                    selection = integration.ContextSelection(chosen, "atomic_requirements", packing_reason)
+                    chunks = list(chosen)
+                telemetry.record_claim_recovery({"phase": "planning", "reason": recovery_plan.reason,
+                    "requirement_count": len(recovery_plan.keys), "source_ids": list(recovery_plan.ids),
+                    "requirements": [{"model": m, "item": item,
+                                      "source_id": recovery_plan.rows[i].chunk_id if recovery_plan.complete else None}
+                                     for i, (m, item) in enumerate(recovery_plan.keys)],
+                    "packing": packing_reason})
+        if integration.enabled() and GENERATION.get("day4_compact_verified"):
+            # Only exact duplicate source copies can be removed here. Never
+            # discard a different source, condition, or a certified plan's row.
+            if (table_plan is None and derived_plan is None and recovery_plan is None
+                    and source_plan is None and composed_plan is None and not selection.protected_ids):
+                chunks = list(context_budget.deduplicate(chunks))
+        context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,
-            context=_context(chunks),
+            context=context_text,
         )
+        if selection.protected_ids:
+            # Only linked, source-reviewed groups may receive this guidance.
+            # A linked footnote is not an independent answer; cite it only for
+            # the condition or exception it actually proves.
+            protected = ", ".join(f"[{cid}]" for cid in selection.protected_ids)
+            prompt += ("\n\n<근거 관계>\n" + protected +
+                       "는 검토된 연결 근거입니다. 질문에 해당하는 표의 값과 연결된 측정 조건·예외를 "
+                       "함께 확인하고, 사용한 각 사실의 직접 출처를 각각 인용하세요. "
+                       "답에 관련 없는 내용이나 입증하지 못하는 조건은 추가하지 마세요.\n</근거 관계>")
+        # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
+        # the actual generation context separate even when their IDs differ.
+        direct_sources = ()
+        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning"}:
+            direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
+                                    "pdf_page": c.pdf_page,
+                                    "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}
+                                   for c in chunks if c.chunk_id not in ids[:20])
+        telemetry.record_context(ids, chunks, context_text, method=config, limit=context_limit,
+                                 policy=selection.policy, fallback_reason=selection.reason,
+                                 structural_additions=selection.additions,
+                                 structure_evidence_fingerprint=selection.fingerprint,
+                                 direct_sources=direct_sources)
+        if integration.enabled() and GENERATION.get("day4_compact_verified"):
+            telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
+                target=GENERATION["day4_input_target_tokens"]))
+
+        def repair_text(text: str, phase: str) -> str:
+            if composed_plan is not None and composed_reasoning.verify_exact(composed_plan, question, requested_models, chunks, ranked_ids=ids):
+                telemetry.record_claim_recovery({"phase":phase,"reason":"composition_certified","source_ids":list(composed_plan.ids)})
+                return composed_plan.text
+            if source_plan is not None and source_scope_reasoning.verify_exact(source_plan, question, requested_models, chunks, ranked_ids=ids):
+                telemetry.record_claim_recovery({"phase":phase, "reason":"source_scope_certified", "source_ids":list(source_plan.ids)})
+                return source_plan.text
+            if derived_plan is not None and derived_reasoning.verify_exact(
+                    derived_plan, question, requested_models, chunks, ranked_ids=ids):
+                telemetry.record_claim_recovery({"phase": phase, "reason": "typed_derived_certified",
+                    "source_ids": list(derived_plan.ids), "fields": list(derived_plan.request.fields)})
+                return derived_plan.text
+            if table_plan is not None:
+                # Fully consumed request and independently certified literal
+                # facts. The official generator was still called; use the
+                # exact source result only if the original verifier agrees.
+                certifier = decision_reasoning if decision_plan else table_reasoning
+                certified = certifier.certify(question, requested_models, chunks, ranked_ids=ids)
+                if (certified == table_plan and _claims_are_grounded(certified.text, requested_models, chunks)
+                        and set(certified.ids) == {c.chunk_id for c in _cited_chunks(certified.text, chunks)}):
+                    telemetry.record_claim_recovery({"phase": phase, "reason": "typed_condition_certified" if decision_plan else "typed_table_certified",
+                        "source_ids": list(certified.ids), "fields": list(certified.request.fields)})
+                    return certified.text
+            if recovery_plan is None:
+                return text
+            repair = claim_recovery.recover(recovery_plan, text, chunks, requested_models)
+            reason = repair.reason
+            if reason == "candidate_repaired":
+                # Independent source checks do not bypass the existing
+                # grounding contract. A failed check preserves baseline.
+                if (_cited_chunks(repair.text, chunks)
+                        and _claims_are_grounded(repair.text, requested_models, chunks)):
+                    text = repair.text
+                    reason = "repaired"
+                else:
+                    reason = "legacy_grounding_rejected"
+            telemetry.record_claim_recovery({"phase": phase, "reason": reason,
+                "supported_lines": repair.supported, "missing_items": repair.missing,
+                "replaced_lines": repair.replaced,
+                "candidate_items": [{"model": m, "item": item, "state": state}
+                                    for m, item, state in repair.items],
+                "final_reply_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
+            return text
+
+        def generate(payload: str, phase: str) -> LlmReply:
+            with usage_audit.phase(phase):
+                response = _invoke_llm(payload, phase=phase, context_text=context_text,
+                                       chunks=chunks, policy=selection.policy)
+                normalized = _normalize_citation_layout(response.text, chunks, requested_models)
+                if integration.enabled():
+                    telemetry.record_generation_draft(phase, response.text, normalized,
+                                                      insufficient=_is_insufficient(normalized))
+                normalized = repair_text(normalized, phase)
+                if (integration.enabled() and GENERATION.get("day4_derived_reasoning")
+                        and derived_reasoning.pure_unknown(normalized)):
+                    normalized = INSUFFICIENT_MARKER
+                return LlmReply(normalized, response.input_tokens, response.output_tokens)
         try:
-            with usage_audit.phase("initial"):
-                reply = _call_llm(prompt)
+            reply = generate(prompt, "initial")
         except IncompleteGenerationError as exc:
             empty_input_tokens += exc.input_tokens
             empty_output_tokens += exc.output_tokens
@@ -885,8 +1170,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 return incomplete_result(exc, "빈 답변 후 재생성을 시작할 시간이 부족합니다")
             retry_count = 1
             try:
-                with usage_audit.phase("empty_retry"):
-                    reply = _call_llm(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}")
+                reply = generate(f"{prompt}\n\n{EMPTY_RETRY_INSTRUCTION}", "empty_retry")
+            except GenerationBudgetExhausted:
+                retry_count -= 1
+                return incomplete_result(exc, "빈 답변 후 재생성 호출 예산 부족")
             except IncompleteGenerationError as retry_exc:
                 empty_input_tokens += retry_exc.input_tokens
                 empty_output_tokens += retry_exc.output_tokens
@@ -954,13 +1241,78 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
-    if reply.text.strip() == INSUFFICIENT_MARKER:
-        return insufficient_result()
+    def fast_recheck_enabled() -> bool:
+        return (integration.enabled() and GENERATION.get("day4_fast_recovery", False)
+                and retry_count == 0 and time.perf_counter() - started < 22.0)
+
+    def expanded_context():
+        # Keep every original source, including verified row/footnote groups.
+        # Only add existing ranked evidence; no new retrieval or embeddings.
+        limit = max(len(chunks), 12 if len(requested_models) >= 2 else 8)
+        wider = list(chunks)
+        seen = {c.chunk_id for c in wider}
+        for c in ranked[:20]:
+            if len(wider) >= limit:
+                break
+            if c.chunk_id not in seen:
+                wider.append(c)
+                seen.add(c.chunk_id)
+        rendered = _context(wider)
+        # Bound added input without discarding selected evidence.
+        while len(wider) > len(chunks) and len(rendered.encode("utf-8")) > 2 * len(context_text.encode("utf-8")):
+            wider.pop()
+            rendered = _context(wider)
+        return wider, rendered
+
+    def expanded_prompt(rendered):
+        original = _prompt(GENERATION["prompt_version"]).format(
+            models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
+            question=question, context=context_text)
+        if not prompt.startswith(original):
+            raise ValueError("unexpected prompt provenance")
+        return _prompt(GENERATION["prompt_version"]).format(
+            models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
+            question=question, context=rendered) + prompt[len(original):]
+
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
     )
-    if cleaned_reply is None:
-        return insufficient_result()
+    if _is_insufficient(reply.text) or cleaned_reply is None:
+        if not fast_recheck_enabled():
+            return insufficient_result()
+        wider, wider_text = expanded_context()
+        recheck_prompt = expanded_prompt(wider_text) + (
+            "\n\n<재확인>질문의 각 모델·항목·조건을 하나씩 확인하라. "
+            "표 행의 모델 범위, 각주, 절차 순서, 도해 설명을 확인하라. "
+            "모든 확인된 사실마다 직접 출처 [chunk_id]를 붙여라. "
+            "확인되지 않은 사실을 추측하거나 다른 항목의 값으로 대체하지 마라. "
+            "핵심 근거가 없으면 INSUFFICIENT_EVIDENCE만 출력하라.</재확인>")
+        retry_count += 1
+        try:
+            checked = _invoke_llm(recheck_prompt, phase="abstain_recheck", context_text=wider_text,
+                                  chunks=wider, policy="bounded_recheck")
+        except GenerationBudgetExhausted:
+            retry_count -= 1
+            return insufficient_result()
+        except IncompleteGenerationError as exc:
+            input_tokens += exc.input_tokens
+            output_tokens += exc.output_tokens
+            return insufficient_result()
+        except (TimeoutError, GenerationError):
+            return insufficient_result()
+        input_tokens += checked.input_tokens
+        output_tokens += checked.output_tokens
+        normalized = _normalize_citation_layout(checked.text, wider, requested_models)
+        telemetry.record_generation_draft("abstain_recheck", checked.text, normalized,
+                                          insufficient=_is_insufficient(normalized))
+        cleaned, checked_models = _without_missing_value_lines(question, normalized, requested_models)
+        if (_is_insufficient(normalized) or not cleaned or not _cited_chunks(cleaned, wider)
+                or not _claims_are_grounded(cleaned, checked_models, wider)):
+            return insufficient_result()
+        reply = LlmReply(cleaned, checked.input_tokens, checked.output_tokens)
+        cleaned_reply, grounding_models = cleaned, checked_models
+        chunks, context_text, prompt = wider, wider_text, recheck_prompt
+        recovery_plan = None  # old scalar certification covered a different Context
     if cleaned_reply != reply.text:
         reply = LlmReply(
             text=cleaned_reply,
@@ -968,8 +1320,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             output_tokens=reply.output_tokens,
         )
 
+    def grounded(text, models, evidence):
+        if composed_plan is not None and text == composed_plan.text and tuple(models)==tuple(requested_models):
+            return composed_reasoning.verify_exact(composed_plan, question, requested_models, evidence, ranked_ids=ids)
+        if source_plan is not None and text == source_plan.text and tuple(models)==tuple(requested_models):
+            return source_scope_reasoning.verify_exact(source_plan, question, requested_models, evidence, ranked_ids=ids)
+        if (derived_plan is not None and text == derived_plan.text
+                and tuple(models) == tuple(requested_models)):
+            return derived_reasoning.verify_exact(derived_plan, question, requested_models, evidence, ranked_ids=ids)
+        return _claims_are_grounded(text, models, evidence)
+
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    first_failed = not evidence_chunks or not _claims_are_grounded(
+    first_failed = not evidence_chunks or not grounded(
         reply.text, grounding_models, chunks
     )
     if first_failed:
@@ -986,14 +1348,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
         first_failed = False
     if first_failed:
+        if fast_recheck_enabled():
+            wider, wider_text = expanded_context()
+            if len(wider) > len(chunks):
+                prompt = expanded_prompt(wider_text)
+                chunks, context_text = wider, wider_text
+                selection = integration.ContextSelection(tuple(wider), "bounded_recheck", selection.reason,
+                    selection.protected_ids, selection.additions, selection.fingerprint)
+                recovery_plan = None
         retry_count += 1
         correction_prompt = (
             f"{prompt}\n\n"
             + GROUNDING_RETRY_INSTRUCTION.format(invalid_answer=reply.text)
         )
         try:
-            with usage_audit.phase("grounding_retry"):
-                corrected = _call_llm(correction_prompt)
+            corrected = generate(correction_prompt, "grounding_retry")
         except IncompleteGenerationError as exc:
             # 교정 답이 비면 첫 답에서 근거를 통과한 줄로 부분 답변, 없으면 근거 검증 실패(→ API 보류)
             input_tokens += exc.input_tokens
@@ -1002,6 +1371,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if not subset:
                 return grounding_error_result("교정 답변이 비어 있고 첫 답변도 근거 검증을 통과하지 못했습니다")
             corrected = LlmReply(text=subset, input_tokens=0, output_tokens=0)
+        except GenerationBudgetExhausted:
+            retry_count -= 1
+            subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+            if not subset:
+                return grounding_error_result("교정 호출 예산 부족")
+            corrected = LlmReply(subset, 0, 0)
         except TimeoutError as exc:
             return AgentResult(
                 status=Status.TIMEOUT,
@@ -1024,8 +1399,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             )
         input_tokens += corrected.input_tokens
         output_tokens += corrected.output_tokens
-        if corrected.text.strip() == INSUFFICIENT_MARKER:
-            return insufficient_result()
+        if _is_insufficient(corrected.text):
+            # #86 recovery idea, but retain only the independently rechecked
+            # original subset; never relax the existing grounding threshold.
+            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+                      if integration.enabled() else None)
+            if not subset:
+                return insufficient_result()
+            corrected = LlmReply(subset, corrected.input_tokens, corrected.output_tokens)
         cleaned_corrected, corrected_models = _without_missing_value_lines(
             question, corrected.text, requested_models
         )
@@ -1038,7 +1419,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 output_tokens=corrected.output_tokens,
             )
         corrected_evidence = _cited_chunks(corrected.text, chunks)
-        if not corrected_evidence or not _claims_are_grounded(
+        if not corrected_evidence or not grounded(
             corrected.text, corrected_models, chunks
         ):
             # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
@@ -1051,7 +1432,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             corrected_evidence = _cited_chunks(subset, chunks)
         reply = corrected
         evidence_chunks = corrected_evidence
+    if recovery_plan is not None and recovery_plan.complete:
+        # The legacy partial/subset path may have removed a supported line.
+        # Recheck the final accepted draft without another SDK call.
+        final_text = repair_text(reply.text, "final")
+        reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
     evidence_chunks = _cited_chunks(reply.text, chunks)
+    if integration.enabled():
+        telemetry.record_protected_evidence(selection.protected_ids,
+                                            [c.chunk_id for c in evidence_chunks[:5]])
+        telemetry.record_atomic_review(atomic_review.review(question, reply.text, chunks, requested_models))
 
     metrics = current_metrics()
     evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
