@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "corpus_fingerprint": "eb40072bd2ddb418dbad11e8040b979a07bc012d88e047f252cc37d3d6cfd397",
+  "relations": [
+    {
+      "root": "MAN-LASER-CVL2508#p622#09/L1",
+      "pdf_sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280",
+      "records": {
+        "MAN-LASER-CVL2508#p622#09/L1": "53eb4301b3fc1bfbf180807b96b6d41c5363301983679f064d650572cd8612fa",
+        "MAN-LASER-CVL2508#p622#09/L1/fn2": "c08aa59bc70f98f5c505f6f1ed520ad921a7912c29ffa9ba612d1094efe03e30"
+      },
+      "review": "General Specifications table continues across PDF pages 622–624; superscript 2 points to note 2 immediately beneath the continuation, before the next table."
+    },
+    {
+      "root": "MAN-INKJET-CVT830#p459#08/L1",
+      "kind": "verified_same_page_footnote",
+      "pdf_sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287",
+      "records": {
+        "MAN-INKJET-CVT830#p459#08/L1": "56e8fa0c1c3368859793703a5b5f8decf07a7db7d2dc495ace5dc317a8bcb1b7",
+        "MAN-INKJET-CVT830#p459#08/L1/fn1": "393db17348e371cf4cff1ba1cbb798535265a5a04321d12ada9163a734ed925f"
+      },
+      "review": "Original PDF p459: ADF length row and footnote 1 verified."
+    },
+    {
+      "root": "MAN-LASER-CVL2508#p626#13/L4",
+      "kind": "verified_same_page_footnote",
+      "pdf_sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280",
+      "records": {
+        "MAN-LASER-CVL2508#p626#13/L4": "b6b1d43e31e676780c90bddde8e490cea9a0583efcddc88d645ca9c54784c978",
+        "MAN-LASER-CVL2508#p626#13/L4/fn1": "879bd5911c49099cad1fd3399cd5ea1aa3eb0903206eb24883fdb1f21d24faee"
+      },
+      "review": "Original PDF p626: first copy output time and footnote 1 verified."
+    }
+  ]
+}
