@@ -28,7 +28,7 @@ from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
-    r"°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
+    r"g/m²|°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
     r"초|분|시간|페이지|쪽|매|장|대|개|m|%"
 )
 NUMBER_RE = re.compile(
@@ -501,6 +501,26 @@ def _is_compound_question(question: str) -> bool:
     return integration.enabled() and len(re.findall(r"[?？]", question)) >= 2
 
 
+def _supported_diagnostic_steps(question, text, models, chunks):
+    """Distinguish a documented inconclusive diagnosis from a missing specification."""
+    if not re.search(r"점검|진단|문제\s*해결", question) or not re.search(r"단정|원인|판단", question):
+        return False
+    lines = [line for line in text.splitlines() if line.strip()]
+    sources = _cited_chunks(lines[0], chunks) if lines else []
+    if len(lines) < 2 or not sources:
+        return False
+    # The caveat itself must occur verbatim in both the reply and its source.
+    caveats = re.findall(r"[가-힣]+\s*(?:문제|원인)(?:이|가)?\s*아닐\s*수\s*있", lines[0])
+    if not any(phrase in c.text for phrase in caveats for c in sources):
+        return False
+    for line in lines[1:]:
+        cited = _cited_chunks(line, chunks)
+        words = _word_tokens(INLINE_CITATION_RE.sub("", line))
+        if not any(len(words & _word_tokens(c.text)) >= 2 for c in cited):
+            return False
+    return _claims_are_grounded(text, models, chunks, question=question)
+
+
 LIST_ITEM_RE = re.compile(r"^\s*(?:\d{1,2}[.)]|[-*•·])\s+")
 CHUNK_ID_SHAPE_RE = re.compile(r"#p\d+#")
 
@@ -696,7 +716,11 @@ def _word_tokens(text: str) -> set[str]:
 
 
 def _normalize_numeric_text(text: str) -> str:
-    return re.sub(r"(?<=\d),(?=\d)", "", text)
+    text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    text = re.sub(r"(?i)(?<![a-z])g\s*/\s*m(?:²|2)(?![a-zA-Z0-9])", "g/m²", text)
+    # "60에서 105 g/m²" shares its unit across both endpoints. Keep the
+    # complete range in one clause so the lower bound is visible as a number.
+    return re.sub(r"(?<=\d)\s*에서\s*(?=\d)", "~", text)
 
 
 def _normalize_model_list_separators(text: str) -> str:
@@ -871,6 +895,19 @@ def _numeric_pairs_are_supported(
         _normalize_numeric_text(_normalize_model_list_separators(chunk.text)) for chunk in chunks
     ]
     normalized_claim = _normalize_numeric_text(claim)
+    # A user's time of day can be converted to a documented 24-hour input.
+    # Check a single unambiguous time and the model-scoped input instruction.
+    if question and "24시간" in question and re.search(r"입력|예약|시간 설정", normalized_claim):
+        times = re.findall(r"(오전|오후)\s*(1[0-2]|[1-9])시\s*([0-5]?\d)분", question)
+        relative = re.search(r"(?:시간|분|초)\s*(?:전|후|뒤|이후|이전|늦|빠르)|시간대|시차|UTC|GMT|[0-9]:[0-9]", question)
+        one_time = len(times) == 1 and len(re.findall(r"오전|오후", question)) == 1
+        if one_time and not relative and any(re.search(r"24시간\s*형식으로\s*시간을\s*입력", t) for t in cited_texts):
+            period, hour, minute = times[0]
+            clock = f"{int(hour) % 12 + (12 if period == '오후' else 0):02d}:{int(minute):02d}"
+            inputs = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?![\d:])(?=(?:\*\*)?\s*(?:를|을)?\s*입력)")
+            if any(t != clock and t.zfill(5) != clock for t in inputs.findall(normalized_claim)):
+                return False
+            normalized_claim = inputs.sub("시각", normalized_claim)
     for match in NUMBER_RE.finditer(normalized_claim):
         number = match.group("number")
         unit = _normalize_unit(match.group("unit"))
@@ -1572,7 +1609,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         question, reply.text, requested_models
     )
     if (_is_insufficient(reply.text) or cleaned_reply is None
-            or _leads_with_indeterminate(cleaned_reply, requested_models)):
+            or (_leads_with_indeterminate(cleaned_reply, requested_models)
+                and not _supported_diagnostic_steps(question, cleaned_reply, grounding_models, chunks))):
         if not fast_recheck_enabled():
             return insufficient_result()
         wider, wider_text = expanded_context()
