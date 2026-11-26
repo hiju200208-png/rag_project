@@ -134,7 +134,10 @@ AGENT_RETRIEVAL_CONFIG = "B_hybrid"
 GENERATION = {
     "provider": "openai",
     "model": "gpt-6-luna",
-    "prompt_version": "v2" if os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1" else "v1",
+    # Day-4 2차부터 v2 기본 (재확인 FAST_RECOVERY와 분리). Day-4 1차 30문항 진단: v1은 복합 질문에서 한 부분만
+    # 모자라도 전체를 보류했고, v2는 첫 답에서 그 문항들을 답하면서 근거 없는 수치 문항은 보류를 유지했다.
+    # 되돌릴 때 RAG_PROMPT_VERSION=v1
+    "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
     # Local experiment only. Defaults preserve the validated baseline.
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
     "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",
