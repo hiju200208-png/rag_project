@@ -88,57 +88,6 @@
       "allowed": true,
       "parse_status": "완료",
       "index_status": "색인됨"
-    },
-    {
-      "document_id": "BRO-INKJET-T830",
-      "file": "BRO-INKJET-T830.pdf",
-      "url": "https://www.brother-korea.com/-/media/ap2/korea/products/dcp-t830dw/dcp-t830dw_brochure.pdf",
-      "kind": "제품 브로슈어",
-      "product_line": "inkjet",
-      "pages": 8,
-      "bytes": 1783078,
-      "sha256": "9e91abc9a92ca6fa0e7ff5178b2228d5fa931732b4cde043a616051524f7adad",
-      "version": "브라더 무한잉크 제품 브로슈어",
-      "models": [
-        "DCP-T730DW",
-        "DCP-T830DW",
-        "MFC-T930DW"
-      ],
-      "out_of_scope_models_in_doc": [
-        "DCP-T236",
-        "DCP-T436W",
-        "DCP-T536DW",
-        "MFC-T935DW"
-      ],
-      "added": "2026-11-26",
-      "eval_from": "2026-11-27",
-      "allowed": true,
-      "parse_status": "미처리",
-      "index_status": "미색인",
-      "note": "공지 SHA-256·8쪽 일치 확인(2026-11-26 로컬). 사양표 각주가 6쪽에 있어 7쪽 사양은 6쪽과 함께 인용 필요할 수 있음"
-    },
-    {
-      "document_id": "BRO-LASER-L2805",
-      "file": "BRO-LASER-L2805.pdf",
-      "url": "https://www.brother-korea.com/-/media/ap2/korea/products/mfc-l2805dw/20240404062046_mfc-l2805dw_fn.pdf",
-      "kind": "제품 브로슈어",
-      "product_line": "laser_mono",
-      "pages": 6,
-      "bytes": 783912,
-      "sha256": "74f6a2f8f628ae346593f52b6d330a0cba95e2f8f9f4edc53d5f2c27e9988949",
-      "version": "MFC-L2805DW 제품 브로슈어",
-      "models": [
-        "MFC-L2805DW"
-      ],
-      "out_of_scope_models_in_doc": [
-        "HL-L2400D"
-      ],
-      "added": "2026-11-26",
-      "eval_from": "2026-11-27",
-      "allowed": true,
-      "parse_status": "미처리",
-      "index_status": "미색인",
-      "note": "공지 SHA-256·6쪽 일치 확인(2026-11-26 로컬)"
     }
   ]
 }
