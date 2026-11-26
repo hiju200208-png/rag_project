@@ -53,8 +53,9 @@ def test_date_and_profile_are_independent():
 def test_allowed_documents_by_date():
     assert O.allowed_documents("2026-11-23") == ["MAN-INKJET-CVT830", "MAN-LASER-CVL2508"]
     assert len(O.allowed_documents("2026-11-24")) == 4 and len(O.allowed_documents("2026-11-26")) == 4
-    d5 = O.allowed_documents("2026-11-27")  # Day-5 v3: 4종 + 브로슈어 2종 (11/26 자료 안내 공지)
-    assert len(d5) == 6 and {"BRO-INKJET-T830", "BRO-LASER-L2805"} <= set(d5)
+    d5 = O.allowed_documents("2026-11-27")  # 신규 이름은 안내용, 평가 범위는 기존 4종
+    assert d5 == O.allowed_documents("2026-11-26")
+    assert not {"BRO-INKJET-T830", "BRO-LASER-L2805"} & set(d5)
     assert "BRO-INKJET-T830" not in O.allowed_documents("2026-11-26")  # 새 자료가 과거 날짜 범위를 바꾸지 않음
     assert O.allowed_documents("2026-11-28") == d5  # 공지 전 = 직전 공지
 
@@ -121,7 +122,8 @@ def test_day4_plan_requirements_cover_notice_and_link_git():
     assert all(r.get("git_status") in O.GIT_STATES for r in rows)
     assert all(r.get("evidence") for r in rows if r["change"] in ("신규", "강화"))
     tasks = O.day_tasks("2026-11-26")
-    assert {t.owner for t in tasks} >= {"나경", "희주", "지나", "강"}
+    assert {t.owner for t in tasks} >= {"나경", "희주", "강"}
+    assert not {"D5-H1", "D5-N1", "D5-J1"} & {t.id for t in tasks}
     assert O.parallel_groups(tasks)["바로 시작 (병렬 가능)"]
 
 
@@ -221,7 +223,7 @@ def test_weakness_mix_counts_failed_reasoning_types():
     assert w == {"numerical": 0.5, "multi_hop": 0.5, "spec": 1}
 
 
-def test_day4_first_result_and_day5_registration():
+def test_day4_first_result_and_day5_announcement_only():
     from src.ui import workspace as W
 
     r = next(x for x in W.load_official_results() if x["date"] == "2026-11-26" and x["submission"] == 1)
@@ -232,10 +234,10 @@ def test_day4_first_result_and_day5_registration():
     r2 = next(x for x in W.load_official_results() if x["date"] == "2026-11-26" and x["submission"] == 2)
     assert r2["composite"] == 76.48 and r2["submission_id"] == "#69"
     reg = {d["document_id"]: d for d in O.documents()}
-    assert reg["BRO-LASER-L2805"]["pages"] == 6 and reg["BRO-INKJET-T830"]["eval_from"] == "2026-11-27"
-    assert reg["BRO-INKJET-T830"]["sha256"].startswith("9e91abc9")
+    assert not {"BRO-INKJET-T830", "BRO-LASER-L2805"} & set(reg)
+    notes = " ".join(O.notice("2026-11-27")["notes"])
+    assert "BRO-INKJET-T830" in notes and "BRO-LASER-L2805" in notes
     assert not {p.date: p for p in W.profiles()}["2026-11-27"].confirmed  # 평가 안내 공지 전 → PASS 없음
-    t = O.profile_targets("MAXIMUM", 30)
-    assert sum(t.values()) == 30
+    assert "MAXIMUM" not in O.load_profiles()["profiles"]
     tasks = O.day_tasks("2026-11-27")
     assert {t.owner for t in tasks} >= {"나경", "희주", "지나", "강"}
