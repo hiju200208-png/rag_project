@@ -38,6 +38,13 @@ _SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응�
 _FAULT_CONTEXT = re.compile(r"(?:장애|문제|오류|실패|고장)(?:를|을)?\s*(?:예방|방지|피하|막으)|(?:장애|문제|오류|실패|고장)(?:가|이)?\s*(?:없도록|생기지\s*않도록)")
 _FAULT = re.compile(r"장애|문제|오류|실패|고장|테스트|수신\s*(?:불가|안|못)|(?:팩스|전화)[^?!.]{0,15}(?:안\s*되|못\s*받|받지\s*못)|줄이|낮추")
 _TAD_HEADING = re.compile(r"외부\s*TAD\s*\(\s*자동\s*응답기\s*\)\s*$", re.I)
+_LINE_RESPONDER = re.compile(r"(?:같은|동일한)\s*(?:전화선|회선)에\s*(?:외부\s*)?자동\s*응답기(?:를|는)?\s*(?:달|연결|설치)")
+_HANDSET_ALTERNATIVE = re.compile(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*(?:것\s*)?)?대신|들지\s*않고)")
+_MANUAL_CONTEXT = re.compile(r"(?:[\w-]+(?:를|을|는|은)?\s+)?수동\s*(?:수신\s*)?모드(?:로|를|에서)?(?:\s*(?:쓰고|사용하고)\s*있습니다)?[.。]?")
+
+
+def handset_action(question):
+    return _HANDSET_ALTERNATIVE.sub("송수화기 대체 조작", question)
 _TAD_CONNECT_HEADING = re.compile(r"외부\s*TAD\s*연결\s*$", re.I)
 _TROUBLE_SECTION = re.compile(r"문제\s*해결|장애\s*대처|전화\s*(?:및|와)\s*팩스\s*문제")
 _DELAY_REQUEST = re.compile(r"(?:적용|영향|효력|동작|유효|무시|사용|필요|작동|설정)")
@@ -55,7 +62,7 @@ def classify(question: str) -> str | None:
     """Trigger only explicit concepts; never infer a device or operating mode."""
     # "Instead of lifting the handset" is an explicit alternative action,
     # not an exclusion of the requested operation.
-    polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*것\s*)?대신|들지\s*않고)", "송수화기", question)
+    polarity = handset_action(question)
     # Only explicit prevention is not an actual troubleshooting request.
     polarity = _FAULT_CONTEXT.sub("예방", polarity)
     if _NEGATIVE.search(polarity):
@@ -69,7 +76,7 @@ def classify(question: str) -> str | None:
         kinds.append("code_change")
     if re.search(r"버튼|누르|눌러|키(?:를|는|가|로|\s|$)", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
         kinds.append("table_reference")
-    if _TAD.search(question) and _RING.search(question) and _SETUP.search(question) and not _FAULT.search(polarity):
+    if (_TAD.search(question) or _LINE_RESPONDER.search(question)) and _RING.search(question) and _SETUP.search(question) and not _FAULT.search(polarity):
         kinds.append("tad_setup")
     if len(kinds) > 1:
         return None  # independent domains are not certified by one group
@@ -253,6 +260,12 @@ def required(question, model, ranked, corpus):
                 if (c.chunk_type != "table_row" or c.section != anchor.section
                         or not _same_page_next(previous, c)):
                     break
+                if previous is anchor:
+                    heading, separator, column = c.text.partition(":")
+                    if (separator and heading.strip() == "적용 가능한 모델"
+                            and label.fullmatch(column.strip())):
+                        previous = c
+                        continue
                 if not _label_matches(c, label, other_label):
                     break
                 if _scope(c, model):
@@ -512,6 +525,16 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
     same_domain = same_domain and not re.search(independent, question)
     conflicts = {c.chunk_id for c in baseline if same_domain and _scope_conflict(question, kind, c, group)
                  and not _PREREQUISITE.search(c.text)}
+    # A manual-reception question cannot use instructions explicitly limited
+    # to Fax/Tel mode. Keep mixed sections, guards and independent requests.
+    if (kind == "table_reference" and re.search(r"수동\s*(?:수신\s*)?모드", question)
+            and not _OTHER_MODE.search(question) and not re.search(independent, question)
+            and all(classify(t) == kind or _MANUAL_CONTEXT.fullmatch(t) for t in clauses)
+            and not any(getattr(req, "item", None) not in (None, "function:fax") for req in requirements)):
+        conflicts.update(c.chunk_id for c in baseline if c.document_id == group[0].document_id
+                         and "팩스/전화" in _leaf(c) and c.text.startswith("제품이 팩스/전화 모드일 경우")
+                         and not re.search(r"[\r\n•]|수동\s*(?:수신\s*)?모드", c.text)
+                         and not _PREREQUISITE.search(c.text))
     relevant = [c for c in baseline if c.chunk_id not in conflicts]
     old_signals = [set().union(*(by_id[c.chunk_id] & ts for c in relevant)) for ts in terms]
     # Preserve original sources unless a complete verbatim expansion at the

@@ -176,6 +176,11 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
         return existing
     analysis = analyze(question)
     kind = scoped_evidence.classify(question)
+    if kind == "table_reference" and "mutually_exclusive" in analysis.relation_types:
+        # Exempt only the handset alternative; other contrasts survive analysis.
+        normalized = scoped_evidence.handset_action(question)
+        if normalized != question:
+            analysis = analyze(normalized)
     if (not kind or set(analysis.requested_models) != set(models)
             or analysis.unresolved_mentions or analysis.compared_families
             or set(analysis.fallback_reasons) - {"no_intent_matched"}

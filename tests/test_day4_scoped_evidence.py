@@ -296,25 +296,32 @@ def test_tad_real_fault_never_promoted_to_setup(query):
     assert se.classify(query) != "tad_setup"
 
 
+def test_shared_line_responder_distinguishes_setup_from_reception_failure():
+    setup = "같은 전화선에 자동 응답기를 달고 벨 횟수를 설정하려고 합니다."
+    assert se.classify(setup) == "tad_setup"
+    assert se.classify(setup + " 그런데 팩스를 받지 못합니다.") != "tad_setup"
+
+
 def test_table_group_uses_parser_layout_and_replaces_only_wrong_operation(monkeypatch):
     monkeypatch.setattr(se, "tokenize", lambda s: s.split())
-    q = "수동 모드에서 송수화기 대신 어떤 버튼을 누르나요?"
+    q = "수동 모드에서 송수화기를 드는 대신 어떤 버튼을 누르나요?"
     section = "가상 수신 안내 › 수동 모드"
     def row(n, text, kind="text", models=None):
         return chunk(f"synthetic#p1#{n:02d}", text, section, kind, models)
     anchor = row(1, "수동 모드에서 송수화기 대신 테이블의 버튼을 선택.")
     anchor.applicable_models = [MODEL, OTHER]
-    other_model = row(2, "가상 수신 안내 › 적용 모델 B › 송수화기를 드는 다른 방법: 가상 B",
+    header = row(2, "적용 가능한 모델: 송수화기를 드는 다른 방법", "table_row")
+    other_model = row(3, "가상 수신 안내 › 적용 모델 B › 송수화기를 드는 다른 방법: 가상 B",
                       "table_row", [OTHER])
-    right = row(3, "가상 수신 안내 › 적용 모델 A › 송수화기를 드는 다른 방법: 가상 A",
+    right = row(4, "가상 수신 안내 › 적용 모델 A › 송수화기를 드는 다른 방법: 가상 A",
                 "table_row")
-    opposite = row(4, "가상 수신 안내 › 적용 모델 A › 팩스를 수신하려면: " + "가상 조작 " * 60,
+    opposite = row(5, "가상 수신 안내 › 적용 모델 A › 팩스를 수신하려면: " + "가상 조작 " * 60,
                    "table_row")
     keep = chunk("keep", "다른 필수 절차", "별도 절", "procedure")
-    opposite_ref = row(5, "팩스 톤을 듣고 테이블의 버튼을 선택.")
+    opposite_ref = row(6, "팩스 톤을 듣고 테이블의 버튼을 선택.")
     ranked = [opposite, keep, opposite_ref,
               *[chunk(f"extra{i}", "가상 무관 안내 " * 30) for i in range(3)], anchor, right]
-    group = se.required(q, MODEL, ranked, [*ranked, other_model])
+    group = se.required(q, MODEL, ranked, [*ranked, header, other_model])
     assert ids(group) == ids([anchor, right])
     chosen = se.pack(group, ranked, ranked[:3], limit=3, render=render, question=q)
     assert set(ids(chosen)) == set(ids([keep, anchor, right]))
