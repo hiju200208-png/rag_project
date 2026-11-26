@@ -19,7 +19,7 @@ from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 from src.retrieval import telemetry
-from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning
+from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
 from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
@@ -934,6 +934,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             chunks = list(selection.chunks)
         table_plan = None
         decision_plan = False
+        derived_plan = None
         if (integration.enabled() and not selection.protected_ids
                 and GENERATION.get("day4_typed_tables") and table_reasoning.parse_request(question, requested_models)):
             from src.retrieval import runtime
@@ -975,7 +976,27 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     telemetry.record_claim_recovery({"phase": "condition_planning", "reason": "certified",
                         "original_ranked_ids": list(original_ids), "source_ids": list(candidate.ids),
                         "fields": list(candidate.request.fields)})
-        if (integration.enabled() and table_plan is None and selection.policy == "baseline"
+        if (integration.enabled() and table_plan is None and not selection.protected_ids
+                and GENERATION.get("day4_derived_reasoning")
+                and derived_reasoning.parse_request(question, requested_models)):
+            from src.retrieval import runtime
+            store = runtime.store()
+            candidate = derived_reasoning.certify(question, requested_models, store.all(), ranked_ids=ids)
+            if candidate:
+                direct = store.get_many(candidate.ids)
+                if (len(direct) <= min(context_limit, 5)
+                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and derived_reasoning.verify_exact(candidate, question, requested_models, direct, ranked_ids=ids)):
+                    original_ids = tuple(ids)
+                    ids = list(dict.fromkeys([*candidate.ids, *ids]))[:20]
+                    ranked = store.get_many(ids)
+                    chunks = direct
+                    derived_plan = candidate
+                    selection = integration.ContextSelection(tuple(chunks), "typed_derived", "source_certified")
+                    telemetry.record_claim_recovery({"phase": "derived_planning", "reason": candidate.request.kind,
+                        "original_ranked_ids": list(original_ids), "source_ids": list(candidate.ids),
+                        "fields": list(candidate.request.fields)})
+        if (integration.enabled() and table_plan is None and derived_plan is None and selection.policy == "baseline"
                 and not selection.protected_ids and GENERATION.get("day4_lexical_coverage")):
             from src.retrieval import runtime, lexical_coverage
             old_ids = tuple(ids)
@@ -990,7 +1011,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     "original_ranked_ids": list(old_ids), "source_ids": list(candidate.added),
                     "gained_count": len(candidate.gained)})
         recovery_plan = None
-        if claim_recovery.enabled() and table_plan is None:
+        if claim_recovery.enabled() and table_plan is None and derived_plan is None:
             if selection.protected_ids:
                 # Never replace a separately reviewed row/footnote group with a
                 # scalar-only plan: the condition and its source are mandatory.
@@ -1029,6 +1050,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                  structure_evidence_fingerprint=selection.fingerprint)
 
         def repair_text(text: str, phase: str) -> str:
+            if derived_plan is not None and derived_reasoning.verify_exact(
+                    derived_plan, question, requested_models, chunks, ranked_ids=ids):
+                telemetry.record_claim_recovery({"phase": phase, "reason": "typed_derived_certified",
+                    "source_ids": list(derived_plan.ids), "fields": list(derived_plan.request.fields)})
+                return derived_plan.text
             if table_plan is not None:
                 # Fully consumed request and independently certified literal
                 # facts. The official generator was still called; use the
@@ -1070,6 +1096,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     telemetry.record_generation_draft(phase, response.text, normalized,
                                                       insufficient=_is_insufficient(normalized))
                 normalized = repair_text(normalized, phase)
+                if (integration.enabled() and GENERATION.get("day4_derived_reasoning")
+                        and derived_reasoning.pure_unknown(normalized)):
+                    normalized = INSUFFICIENT_MARKER
                 return LlmReply(normalized, response.input_tokens, response.output_tokens)
         try:
             reply = generate(prompt, "initial")
@@ -1230,8 +1259,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             output_tokens=reply.output_tokens,
         )
 
+    def grounded(text, models, evidence):
+        if (derived_plan is not None and text == derived_plan.text
+                and tuple(models) == tuple(requested_models)):
+            return derived_reasoning.verify_exact(derived_plan, question, requested_models, evidence, ranked_ids=ids)
+        return _claims_are_grounded(text, models, evidence)
+
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    first_failed = not evidence_chunks or not _claims_are_grounded(
+    first_failed = not evidence_chunks or not grounded(
         reply.text, grounding_models, chunks
     )
     if first_failed:
@@ -1319,7 +1354,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 output_tokens=corrected.output_tokens,
             )
         corrected_evidence = _cited_chunks(corrected.text, chunks)
-        if not corrected_evidence or not _claims_are_grounded(
+        if not corrected_evidence or not grounded(
             corrected.text, corrected_models, chunks
         ):
             # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
