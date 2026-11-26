@@ -19,7 +19,7 @@ from src.common.config import GENERATION, RETRIEVAL
 from src.common.errors import RetrievalError
 from src.common.model_codes import recognition
 from src.common.schemas import Candidate, Chunk, RetrievalResult
-from src.retrieval import adaptive, multi_query, telemetry
+from src.retrieval import adaptive, multi_query, scoped_evidence, telemetry
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.hybrid import Hits, interleave, rrf
@@ -189,6 +189,14 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
         if (nxt and int(nxt.get("window", 0)) > 0 and not comparison
                 and any("pre_post_step" in r.attributes for r in analysis.requirements)):
             hits = ensure_next_step(hits, store, int(nxt["window"]), k)
+        if (method == "B_hybrid" and len(filter_models) == 1 and not family_groups
+                and set(analysis.requested_models) == set(filter_models)
+                and not analysis.unresolved_mentions and not analysis.compared_families
+                and GENERATION.get("day4_integration") and GENERATION.get("day4_scoped_context")
+                and all(GENERATION.get(key) for key in ("verified_context_records", "verified_context_review",
+                                                        "verified_context_fingerprint"))):
+            hits = telemetry.observe("scoped_evidence", scoped_evidence.recover,
+                                     search_query, filter_models[0], hits, store, k)
         if adaptive_on:
             # Choose a prefix of the FINAL relatedness ranking, including safety
             # step handling. This never moves a candidate or changes Hit@5.
