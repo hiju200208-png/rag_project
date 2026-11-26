@@ -138,6 +138,7 @@ def snapshot() -> dict:
         "active": {"packing": packing, "generation_dispatch": integration.enabled(),
                    "grounding_review": False, "atomic_review_shadow": integration.enabled(),
                    "scalar_claim_recovery": claim_recovery.enabled(),
+                   "condition_reasoning": integration.enabled() and config.GENERATION.get("day4_condition_reasoning", False),
                    "typed_tables": integration.enabled() and config.GENERATION.get("day4_typed_tables", False),
                    "local_lexical_coverage": integration.enabled() and config.GENERATION.get("day4_lexical_coverage", False),
                    "rerank": method == "C_rerank",
