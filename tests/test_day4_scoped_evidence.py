@@ -101,6 +101,7 @@ def test_related_heading_requires_literal_source_link(monkeypatch):
 
 def test_direct_sources_and_byte_budget():
     ranked = [chunk(f"b{i:02}", "가상 설명 " * 50) for i in range(20)]
+    ranked[4].section = "수동 공급 슬롯에 용지 넣기"
     target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
     original = tuple(ranked)
     question = "용지함에 종이를 넣을 때 인쇄면 방향은?"
@@ -124,6 +125,7 @@ def test_integration_flag_and_invalid_pin(monkeypatch):
     q = MODEL + "의 용지함 인쇄면 방향은?"
     target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
     baseline = [chunk(f"b{i}", "가상 설명 " * 50) for i in range(5)]
+    baseline[4].section = "수동 공급 슬롯에 용지 넣기"
     ranked = baseline[:]
     bundle = NS(lookup={c.chunk_id: c for c in (*ranked, target)}, fingerprint="synthetic")
     monkeypatch.setattr(integration, "analyze", lambda _: NS(
@@ -248,8 +250,13 @@ def test_pack_preserves_existing_unique_text_and_other_requirement(monkeypatch):
     noise = chunk("noise", "가상 무관 설명 " * 20)
     target = chunk("target", "인쇄면 방향", "용지함 낱장 용지 넣기")
     ranked = [old, needed, noise, target]
-    chosen = se.pack((target,), ranked, ranked[:3], limit=3, render=render, question=q)
-    assert set(ids(chosen)) == {"old", "needed", "target"}
+    # Lexically unrelated does not prove that a distinct source is disposable.
+    assert not se.pack((target,), ranked, ranked[:3], limit=3, render=render, question=q)
+    duplicate = chunk("duplicate", old.text, old.section)
+    chosen = se.pack((target,), [old, needed, duplicate, target], [old, needed, duplicate],
+                     limit=3, render=render, question=q)
+    assert "needed" in ids(chosen) and "target" in ids(chosen)
+    assert len(set(ids(chosen)) & {"old", "duplicate"}) == 1
     assert not se.pack((target,), ranked, ranked[:2], limit=2, render=render, question=q)
 
 
@@ -304,7 +311,9 @@ def test_table_group_uses_parser_layout_and_replaces_only_wrong_operation(monkey
     opposite = row(4, "가상 수신 안내 › 적용 모델 A › 팩스를 수신하려면: " + "가상 조작 " * 60,
                    "table_row")
     keep = chunk("keep", "다른 필수 절차", "별도 절", "procedure")
-    ranked = [opposite, keep, *[chunk(f"extra{i}", "가상 무관 안내 " * 30) for i in range(4)], anchor, right]
+    opposite_ref = row(5, "팩스 톤을 듣고 테이블의 버튼을 선택.")
+    ranked = [opposite, keep, opposite_ref,
+              *[chunk(f"extra{i}", "가상 무관 안내 " * 30) for i in range(3)], anchor, right]
     group = se.required(q, MODEL, ranked, [*ranked, other_model])
     assert ids(group) == ids([anchor, right])
     chosen = se.pack(group, ranked, ranked[:3], limit=3, render=render, question=q)
@@ -322,3 +331,68 @@ def test_inline_positive_prerequisite_blocks_unconfirmed_reset(monkeypatch):
     reset = chunk("b", "교체한 경우에만 수행해야 합니다. 1. 가상 초기화.",
                   "유지보수 > 급지 장치 초기화", "procedure", page=2)
     assert not se.required("급지 장치 오류 원인과 초기화 절차는?", MODEL, [anchor], [anchor, reset])
+
+
+def test_scope_swap_never_discards_multifield_tad_or_tray_chunk(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "외부 TAD 설치 권장 벨울림 횟수는?"
+    setup = chunk("setup", "외부 TAD 벨울림 권장 응답 조건", "팩스 > 외부 TAD(자동 응답기)")
+    fault = chunk("fault", "외부 TAD 벨울림을 조정합니다.\n전화선 연결 조건: 가상 조건",
+                  "문제 해결 > 전화 및 팩스 문제", "table_row")
+    assert not se.pack((setup,), [fault, setup], [fault], limit=1, render=render, question=q)
+    fault.text = "외부 TAD 벨울림을 조정하고 전화선 연결 조건을 확인합니다."
+    assert not se.pack((setup,), [fault, setup], [fault], limit=1, render=render, question=q)
+    q = "용지함 인쇄면 방향은?"
+    target = chunk("target", "인쇄면 방향 가상 안내", "용지함 낱장 용지 넣기")
+    wrong = chunk("wrong", "인쇄면 방향 안내.\n별도 조건: 가상 조건 " * 20,
+                  "수동 공급 슬롯에 용지 넣기", "text")
+    assert not se.pack((target,), [wrong, target], [wrong], limit=1, render=render, question=q)
+    wrong.text = "1. 가상 조작 " * 20
+    wrong.chunk_type = "procedure"
+    assert not se.pack((target,), [wrong, target], [wrong], limit=1, render=render, question=q)
+
+
+def test_mock_dispatch_distinguishes_no_call_abstention_and_error(monkeypatch):
+    import importlib
+    from src.common.schemas import Status
+    from src.ops.replay_scoped_context import mock_dispatch
+    am = importlib.import_module("src.generation.answer")
+    store = NS(get_many=lambda _: [])
+    monkeypatch.setattr(am, "answer", lambda *a, **kw: NS(status=Status.INSUFFICIENT_EVIDENCE))
+    result = mock_dispatch("가상 질문", ["a"], store, [MODEL], 1, ["a"], ["가상"])
+    assert result["status"] == "no_dispatch_abstention" and result["attempts"] == []
+    monkeypatch.setattr(am, "answer", lambda *a, **kw: NS(status=Status.RETRIEVAL_ERROR))
+    with pytest.raises(ValueError, match="mock production path failed"):
+        mock_dispatch("가상 질문", ["a"], store, [MODEL], 1, ["a"], ["가상"])
+
+
+def test_mock_dispatch_checks_exact_sdk_context(monkeypatch):
+    import importlib
+    from src.common import config
+    from src.common.schemas import Chunk, Status
+    from src.ops.replay_scoped_context import mock_dispatch
+    am = importlib.import_module("src.generation.answer")
+    source = Chunk(chunk_id="synthetic#p1#01", document_id="synthetic", applicable_models=[MODEL],
+                   source_url="https://example.test/manual.pdf", title="가상 설명서", pdf_page=1,
+                   version="test", collected_at="2026-01-01", text="가상 원문 근거")
+    store = NS(get_many=lambda ids: [source for cid in ids if cid == source.chunk_id])
+    monkeypatch.setitem(config.GENERATION, "day4_integration", True)
+
+    def answer_with_context(context_text):
+        def fake_answer(*args, **kwargs):
+            am._invoke_llm("가상 질문\n" + context_text, phase="initial", context_text=context_text,
+                           chunks=[source], policy="scoped_original")
+            return NS(status=Status.INSUFFICIENT_EVIDENCE, retrieved_chunk_ids=[source.chunk_id])
+        return fake_answer
+
+    monkeypatch.setattr(am, "answer", answer_with_context(am._context([source])))
+    result = mock_dispatch("가상 질문", [source.chunk_id], store, [MODEL], 1,
+                           [source.chunk_id], ["가상 원문 근거"])
+    assert result["status"] == "dispatched"
+    assert result["attempts"][0]["exact_original_context_verified"]
+    assert result["attempts"][0]["required_fragments_present"] == [True]
+
+    monkeypatch.setattr(am, "answer", answer_with_context("다른 가상 문구"))
+    with pytest.raises(ValueError, match="original Context hash"):
+        mock_dispatch("가상 질문", [source.chunk_id], store, [MODEL], 1,
+                      [source.chunk_id], ["가상 원문 근거"])
