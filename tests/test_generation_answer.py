@@ -1076,6 +1076,36 @@ def test_derived_difference_does_not_mix_print_and_copy_values():
     assert not module._numeric_pairs_are_supported("두 모델의 인쇄 속도 차이는 4 ppm", [c])
 
 
+def test_decrease_wording_accepts_correct_model_values_and_rejects_swaps():
+    normal_hl = chunk("MAN-LASER-CVL2508#p622#07")
+    normal_hl.applicable_models = ["HL-L2464DW"]
+    normal_hl.text = "소비 전력 › 인쇄 (HL-L2464DW): 25 °C에서 약 440 W"
+    normal_mfc = chunk("MAN-LASER-CVL2508#p622#08")
+    normal_mfc.applicable_models = ["MFC-L2885DW"]
+    normal_mfc.text = "소비 전력 › 인쇄 (MFC-L2885DW): 25 °C에서 약 470 W"
+    quiet = chunk("MAN-LASER-CVL2508#p622#09")
+    quiet.applicable_models = ["HL-L2464DW", "MFC-L2885DW"]
+    quiet.text = "소비 전력 › 인쇄 (저소음 모드): 25 °C에서 약 270 W"
+    chunks = [normal_hl, normal_mfc, quiet]
+    models = ["HL-L2464DW", "MFC-L2885DW"]
+    correct = (
+        f"HL-L2464DW: 440 W에서 270 W로 170 W 감소. [{normal_hl.chunk_id}] [{quiet.chunk_id}]\n"
+        f"MFC-L2885DW: 470 W에서 270 W로 200 W 감소. [{normal_mfc.chunk_id}] [{quiet.chunk_id}]"
+    )
+    swapped = (
+        f"HL-L2464DW: 470 W에서 270 W로 200 W 감소. [{normal_hl.chunk_id}] [{quiet.chunk_id}]\n"
+        f"MFC-L2885DW: 440 W에서 270 W로 170 W 감소. [{normal_mfc.chunk_id}] [{quiet.chunk_id}]"
+    )
+    wrong_difference = (
+        f"HL-L2464DW: 440 W에서 270 W로 169 W 감소. [{normal_hl.chunk_id}] [{quiet.chunk_id}]\n"
+        f"MFC-L2885DW: 470 W에서 270 W로 200 W 감소. [{normal_mfc.chunk_id}] [{quiet.chunk_id}]"
+    )
+
+    assert module._claims_are_grounded(correct, models, chunks)
+    assert not module._claims_are_grounded(swapped, models, chunks)
+    assert not module._claims_are_grounded(wrong_difference, models, chunks)
+
+
 def test_derived_difference_passes_answer_pipeline(monkeypatch):
     c = chunk("MAN-LASER-CVL2508#p627#01")
     c.applicable_models = ["DCP-L2605DW", "DCP-L2640DW"]
