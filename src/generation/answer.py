@@ -20,7 +20,7 @@ from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 from src.retrieval import telemetry
 from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
-from src.generation import context_budget, source_scope_reasoning
+from src.generation import context_budget, source_scope_reasoning, composed_reasoning
 from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
@@ -1022,8 +1022,22 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 selection = integration.ContextSelection(tuple(chunks), "source_scope", candidate.kind)
                 telemetry.record_claim_recovery({"phase":"source_scope", "reason":candidate.kind,
                     "source_ids":list(candidate.ids), "projection_sha256":[hashlib.sha256(c.text.encode()).hexdigest() for c in chunks]})
+        composed_plan = None
+        if (integration.enabled() and table_plan is None and derived_plan is None and source_plan is None
+                and selection.policy == "baseline" and not selection.protected_ids
+                and GENERATION.get("day4_composed_reasoning")):
+            from src.retrieval import runtime
+            candidate = composed_reasoning.certify(question, requested_models, runtime.store().all(), ranked_ids=ids)
+            if (candidate and len(candidate.chunks) <= min(5, context_limit)
+                    and len(_context(candidate.chunks).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                    and composed_reasoning.verify_exact(candidate, question, requested_models, candidate.chunks, ranked_ids=ids)):
+                composed_plan = candidate
+                chunks = list(candidate.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "composed_reasoning", candidate.kind)
+                telemetry.record_claim_recovery({"phase":"composition", "reason":candidate.kind,
+                    "source_ids":list(candidate.ids)})
         recovery_plan = None
-        if claim_recovery.enabled() and table_plan is None and derived_plan is None and source_plan is None:
+        if claim_recovery.enabled() and table_plan is None and derived_plan is None and source_plan is None and composed_plan is None:
             if selection.protected_ids:
                 # Never replace a separately reviewed row/footnote group with a
                 # scalar-only plan: the condition and its source are mandatory.
@@ -1045,7 +1059,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             # Only exact duplicate source copies can be removed here. Never
             # discard a different source, condition, or a certified plan's row.
             if (table_plan is None and derived_plan is None and recovery_plan is None
-                    and source_plan is None and not selection.protected_ids):
+                    and source_plan is None and composed_plan is None and not selection.protected_ids):
                 chunks = list(context_budget.deduplicate(chunks))
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
@@ -1065,7 +1079,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
         # the actual generation context separate even when their IDs differ.
         direct_sources = ()
-        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope"}:
+        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning"}:
             direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
                                     "pdf_page": c.pdf_page,
                                     "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}
@@ -1080,6 +1094,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 target=GENERATION["day4_input_target_tokens"]))
 
         def repair_text(text: str, phase: str) -> str:
+            if composed_plan is not None and composed_reasoning.verify_exact(composed_plan, question, requested_models, chunks, ranked_ids=ids):
+                telemetry.record_claim_recovery({"phase":phase,"reason":"composition_certified","source_ids":list(composed_plan.ids)})
+                return composed_plan.text
             if source_plan is not None and source_scope_reasoning.verify_exact(source_plan, question, requested_models, chunks, ranked_ids=ids):
                 telemetry.record_claim_recovery({"phase":phase, "reason":"source_scope_certified", "source_ids":list(source_plan.ids)})
                 return source_plan.text
@@ -1293,6 +1310,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     def grounded(text, models, evidence):
+        if composed_plan is not None and text == composed_plan.text and tuple(models)==tuple(requested_models):
+            return composed_reasoning.verify_exact(composed_plan, question, requested_models, evidence, ranked_ids=ids)
         if source_plan is not None and text == source_plan.text and tuple(models)==tuple(requested_models):
             return source_scope_reasoning.verify_exact(source_plan, question, requested_models, evidence, ranked_ids=ids)
         if (derived_plan is not None and text == derived_plan.text
