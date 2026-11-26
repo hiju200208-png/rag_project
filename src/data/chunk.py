@@ -160,6 +160,23 @@ REGION_CAPTION = re.compile(r"^\S.{0,18}의 경우$")
 TABLE_TITLE_SIZE = (11.0, 13.5)  # 표 바로 위 제목 줄 (본문 10pt보다 크고 쪽 제목 14.5pt보다 작음, 실측 12.7)
 
 
+def is_table_caption(lines: list[dict], i: int) -> bool:
+    """본문 크기(10pt) 짧은 줄 바로 아래(30pt 이내)가 문제 해결 표 머리글("문제 | 제안")이면 그 표의 제목.
+
+    레이저 480~482쪽 「팩스 수신」 「팩스 송신」 「수신한 팩스 인쇄」는 잉크젯(12.5pt 소제목)과 달리 본문 크기라
+    section에 남지 않아, 송신 표 행과 수신 표 행을 구분할 단서가 없었다.
+    """
+    l = lines[i]
+    nxt = lines[i + 1] if i + 1 < len(lines) else None
+    text = l["text"].strip()
+    if l["kind"] != "body" or l.get("size", 0) >= TABLE_TITLE_SIZE[0] or nxt is None:
+        return False
+    if not text or len(text) > 30 or text.endswith((".", "다", ":")) or text.startswith(("•", "-")):
+        return False
+    return (nxt["kind"] == "small" and nxt["text"].strip() in table_rows.HEADER_FIRST
+            and 0 < nxt["y0"] - l["y0"] < 30)
+
+
 def _table_title(prev: dict | None, first: dict) -> str | None:
     """표 바로 위(40pt 이내, 같은 쪽)의 짧은 제목 줄. 예: 레이저 52쪽 "지원되는 문서 크기" → 길이 · 너비 · 무게 표.
 
@@ -323,7 +340,7 @@ def build(doc_meta: dict) -> list[Chunk]:
             if page["pdf_page"] < start:
                 continue
             rules_by_page[page["pdf_page"]] = page.get("rules") or []
-            for l in page["lines"]:
+            for i, l in enumerate(page["lines"]):
                 kind = l["kind"]
                 if kind in ("page_number", "callout") or is_figure_sample(l):
                     continue
@@ -355,6 +372,9 @@ def build(doc_meta: dict) -> list[Chunk]:
                     prev_title_y = l["y0"]
                     continue
                 prev_title_y = None
+                if is_table_caption(page["lines"], i):  # 문제 해결 표 바로 위 제목 → 소제목 (section에 붙는다)
+                    l = {**l, "kind": "heading"}
+                    kind = "heading"
                 if kind == "model_heading":
                     flush()
                     state.update(model_heading=l["text"].rstrip("/"), heading=None, inline=None, inline_open=False,

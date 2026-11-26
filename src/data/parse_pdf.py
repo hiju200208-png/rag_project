@@ -205,7 +205,7 @@ def merge_wrapped_model_headings(lines: list[dict]) -> list[dict]:
     return out
 
 
-RULE_MIN_WIDTH = 100  # 표 괘선으로 볼 가로선 최소 길이 (칸 너비 130pt 이상, 글자 밑줄 · 화살표는 더 짧다)
+RULE_MIN_WIDTH = 40  # 표 괘선으로 볼 가로선 최소 길이 (가장 좁은 칸: 레이저 480쪽 「수신 전화 처리」 왼쪽 열 52pt)
 
 
 def page_rules(page: pymupdf.Page) -> list[list[float]]:

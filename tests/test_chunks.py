@@ -379,8 +379,9 @@ def test_no_troubleshoot_header_rows_or_empty_keys(chunks):
             assert not line.startswith(":"), (c["chunk_id"], line[:60])
             if c["chunk_type"] == "table_row":
                 key = line.partition(": ")[0]
-                assert not re.fullmatch(rf"{HEADER_WORDS}( › {HEADER_WORDS})*", key), (c["chunk_id"], line[:60])
-                assert not re.match(rf"{HEADER_WORDS}( {HEADER_WORDS})+( |$)", line), (c["chunk_id"], line[:60])
+                # 키 끝이 머리글 단어 ("복사 문제 › 문제: 제안 …", 레이저 500쪽)도 포함
+                assert not re.fullmatch(rf"(.* › )?{HEADER_WORDS}( › {HEADER_WORDS})*", key), (c["chunk_id"], line[:60])
+                assert not re.match(rf"(.* › )?{HEADER_WORDS}( {HEADER_WORDS})+( |$)", line), (c["chunk_id"], line[:60])
 
 
 @pytest.mark.parametrize("doc,page,title,action,absent", [
@@ -424,3 +425,21 @@ def test_gold_fax_send_rows_unchanged(chunks):
     by_id = {c["chunk_id"]: c for c in chunks}
     assert by_id[f"{INK}#p353#02"]["text"].startswith("팩스를 송신할 수 없습니다.: 모든 회선 코드 연결을 점검합니다.")
     assert by_id[f"{INK}#p353#03"]["text"].startswith("팩스 송신 시 검은색 세로줄이 나타납니다.: 송신하는 팩스에")
+
+
+@pytest.mark.parametrize("needle,table", [
+    ("팩스 송신 시 검은색 세로줄이 나타납니다.:", "팩스 송신"),
+    ("수신 시 검은색 세로 줄:", "수신한 팩스 인쇄"),
+    ("팩스를 수신할 수 없습니다.:", "팩스 수신"),
+    ("단일 회선에서 기능을 사용자 지정합니다.:", "수신 전화 처리"),
+])
+def test_laser_fax_tables_keep_table_title_in_section(chunks, needle, table):
+    # 레이저 480~482쪽 표 제목은 본문 크기 줄이라 소제목으로 잡히지 않았다 (송신 표 행과 수신 표 행 구분)
+    hits = [c for c in chunks if c["document_id"] == LASER and 480 <= c["pdf_page"] <= 482 and needle in c["text"]]
+    assert hits and all(c["section"].endswith(f" › {table}") for c in hits), [(c["chunk_id"], c["section"]) for c in hits]
+
+
+def test_narrow_left_column_rows_split(chunks):
+    # 왼쪽 열 폭 52pt(레이저 480쪽) · 89pt(잉크젯 311쪽) 표도 행마다 나뉜다
+    assert "\n단일 회선에서 기능을 사용자 지정합니다.: 단일 회선에" in text_on(chunks, LASER, 480)
+    assert "[연결 오류 03]: 원인: • 네트워크나 서버 설정이 올바르지 않습니다." in text_on(chunks, INK, 311)
