@@ -558,6 +558,8 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
             return True
         if not same_domain or c is baseline[0] or c.chunk_type != "text":
             return False
+        if kind == "cause_procedure" and not _completed_action(question):
+            return False
         if not set(c.applicable_models) <= group_models:
             return False
         if _PREREQUISITE.search(c.text) or re.search(
