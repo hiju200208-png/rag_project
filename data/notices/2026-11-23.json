@@ -1,6 +1,7 @@
 {
   "date": "2026-11-23",
   "label": "Day-1",
+  "notice_status": "official",
   "dataset": "Day-1 (공지 #529 설명서 2종)",
   "source": "운영진 공지 #529 · #621",
   "documents": {
@@ -30,6 +31,7 @@
     "instructions": [
       "기본 사양·기능 값을 부록 사양표 위주로 묻는다",
       "두 모델 비교·두 항목 질문을 섞는다"
-    ]
+    ],
+    "profile": "BASELINE"
   }
 }

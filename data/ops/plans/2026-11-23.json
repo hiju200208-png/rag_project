@@ -1,0 +1,43 @@
+{
+  "date": "2026-11-23",
+  "stage": "BASELINE",
+  "requirements": [
+    {
+      "key": "basic_spec",
+      "text": "기본 기능·사양 값",
+      "area": "검색·생성",
+      "change": "신규"
+    },
+    {
+      "key": "model_distinction",
+      "text": "모델별 정보 구분",
+      "area": "검색·생성",
+      "change": "신규"
+    },
+    {
+      "key": "two_model_compare",
+      "text": "두 모델 비교",
+      "area": "생성",
+      "change": "신규"
+    },
+    {
+      "key": "multi_item",
+      "text": "복수 항목 질문",
+      "area": "생성",
+      "change": "신규"
+    },
+    {
+      "key": "docs",
+      "text": "공식 문서 범위",
+      "area": "데이터",
+      "change": "신규"
+    }
+  ],
+  "docs_note": "설명서 2종",
+  "recommended_mix": {
+    "BASELINE": 100
+  },
+  "tasks": [],
+  "strategies": [],
+  "status": "기록 (과거 일차 — 요구사항 비교용으로만 정리)"
+}

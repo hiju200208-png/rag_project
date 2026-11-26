@@ -84,5 +84,61 @@
     "rank": 3,
     "teams": 7,
     "note": "Day-2 2차 · 1차 대비 Composite +7.74 · Answer +10.0%p · P95 −1.6초. 제출 커밋은 운영 기록으로 확인 필요 (main e7d08f7 추정)"
+  },
+  {
+    "date": "2026-11-25",
+    "set": "day3-2026-11-25",
+    "status": "FINALIZED",
+    "submitted_at": null,
+    "snapshot": null,
+    "commit": null,
+    "answer": null,
+    "evidence": null,
+    "hit5": null,
+    "abstention": null,
+    "false_answer": null,
+    "p95_ms": null,
+    "tokens": null,
+    "teams": 7,
+    "submission": 1,
+    "submission_id": "#49",
+    "composite": 73.82,
+    "base_score": 73.82,
+    "rank": null,
+    "corrected_from": {
+      "composite": 72.77
+    },
+    "note": "Day-3 1차 · 정정 72.77 → 73.82. 세부 지표는 기록 미확보"
+  },
+  {
+    "date": "2026-11-25",
+    "set": "day3-2026-11-25",
+    "status": "FINALIZED",
+    "submitted_at": null,
+    "snapshot": null,
+    "commit": null,
+    "answer": null,
+    "evidence": null,
+    "hit5": null,
+    "abstention": null,
+    "false_answer": null,
+    "p95_ms": null,
+    "tokens": null,
+    "teams": 7,
+    "submission": 2,
+    "submission_id": "#53",
+    "composite": 91.37,
+    "base_score": 91.37,
+    "token_adjustment": 1.64,
+    "final_score": 93.01,
+    "rank": 1,
+    "corrected_from": {
+      "composite": 86.5,
+      "final_score": 88.14,
+      "rank": 2
+    },
+    "token_efficiency_version": "token-efficiency-v1.1",
+    "token_median": 193260,
+    "note": "Day-3 2차 · 대표 제출 · 정정 86.50 → 91.37 · 토큰 조정 +1.64 → 최종 93.01 (1위)"
   }
 ]

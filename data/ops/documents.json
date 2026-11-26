@@ -1,0 +1,69 @@
+{
+  "_note": "S7 문서 등록부. 원문은 넣지 않고 식별·검증 값만 둔다. 날짜별 '허용 자료'는 data/notices/<날짜>.json의 documents 키가 기준이고, 이 파일은 문서마다 한 번만 적는 등록 정보다. 새 공식 자료가 오면 여기 한 줄 + 그 날짜 공지 파일 documents에 추가한다. 이전 날짜 공지는 고치지 않는다.",
+  "documents": [
+    {
+      "document_id": "MAN-INKJET-CVT830",
+      "file": "inkjet_common_ko.pdf",
+      "url": "https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf",
+      "kind": "사용자 설명서",
+      "product_line": "inkjet",
+      "pages": 466,
+      "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287",
+      "version": "KOR 버전 0",
+      "models": ["DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"],
+      "added": "2026-11-20",
+      "eval_from": "2026-11-23",
+      "allowed": true,
+      "parse_status": "완료",
+      "index_status": "색인됨"
+    },
+    {
+      "document_id": "MAN-LASER-CVL2508",
+      "file": "laser_mono_common_ko.pdf",
+      "url": "https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf",
+      "kind": "사용자 설명서",
+      "product_line": "laser_mono",
+      "pages": 633,
+      "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280",
+      "version": "KOR 버전 0",
+      "models": ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"],
+      "added": "2026-11-20",
+      "eval_from": "2026-11-23",
+      "allowed": true,
+      "parse_status": "완료",
+      "index_status": "색인됨"
+    },
+    {
+      "document_id": "QSG-INKJET-CVT830",
+      "file": "QSG-INKJET-CVT830.pdf",
+      "url": "https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf",
+      "kind": "빠른 설정 가이드",
+      "product_line": "inkjet",
+      "pages": 7,
+      "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10",
+      "version": "KOR 버전 A",
+      "models": ["DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"],
+      "added": "2026-11-23",
+      "eval_from": "2026-11-24",
+      "allowed": true,
+      "parse_status": "완료",
+      "index_status": "색인됨"
+    },
+    {
+      "document_id": "QSG-LASER-CVL2480",
+      "file": "QSG-LASER-CVL2480.pdf",
+      "url": "https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf",
+      "kind": "빠른 설정 가이드",
+      "product_line": "laser_mono",
+      "pages": 2,
+      "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b",
+      "version": "KOR 버전 0",
+      "models": ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"],
+      "added": "2026-11-23",
+      "eval_from": "2026-11-24",
+      "allowed": true,
+      "parse_status": "완료",
+      "index_status": "색인됨"
+    }
+  ]
+}
