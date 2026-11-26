@@ -1062,6 +1062,20 @@ def page_official(p: W.DateProfile) -> None:
                  me(x, "-" if x.get("token_adj") is None else f"{x['token_adj']:+.2f}"),
                  me(x, _num(x.get("final")))] for x in day["leaderboard"]],
                 num=(0, 2, 3, 4), widths=("56px", "", "72px", "88px", "72px")))
+        elif day.get("ops_snapshots"):
+            snap = day["ops_snapshots"][-1]
+
+            def mine(x, v):
+                return f"<b>{v}</b>" if x["team"] == "YG920" else v
+            st.html(f'<div class="s7-note" style="margin:0 0 6px">{Y.e(snap["label"])} · {Y.e(snap["at"])}</div>'
+                    + _table(["순위", "팀", "Composite", "Answer · Evidence", "Abst. · FA", "P95 · 토큰"], [
+                        [mine(x, str(x["rank"])), mine(x, Y.e(x["team"])) + (
+                            f'<div class="s7-muted">{Y.e(x["note"])}</div>' if x.get("note") else ""),
+                         mine(x, _num(x.get("composite"))),
+                         f'{_pct(x.get("answer"))} · {_pct(x.get("evidence"))}',
+                         f'{_pct(x.get("abstention"))} · {_pct(x.get("false_answer"))}',
+                         f'{x.get("p95_ms", 0) / 1000:.1f}s · {x.get("tokens", 0):,}'] for x in snap["rows"]],
+                        num=(0, 2), widths=("48px", "", "80px", "", "", "")))
         else:
             st.html('<div class="s7-empty">전체 팀 순위표 기록이 아직 없어요.<br>순위표 캡처를 받으면 추가돼요.</div>')
     with c2:

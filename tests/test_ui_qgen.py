@@ -169,7 +169,8 @@ def test_daily_notice_focus_drives_preset_seeds_and_prompt():
     assert f3["stage"] == "STRUCTURE" and f3["preset"] == "structure100" and f3["table_rows"] and f3["similar_models"]
     assert G.load_focus("2026-11-24")["preset"] == "hidden100"
     assert G.load_focus("2026-11-26")["stage"] == "REASONING"  # Day-4 참고 공지
-    assert G.load_focus("2026-11-27")["stage"] == "REASONING"  # 공지 전 날짜는 직전 공지를 따른다
+    assert G.load_focus("2026-11-27")["stage"] == "MAXIMUM"  # Day-5 자료 안내 공지
+    assert G.load_focus("2026-11-28")["stage"] == "MAXIMUM"  # 공지 전 날짜는 직전 공지를 따른다
     assert G.load_focus(None) == {}
     mix = G.load_mix()
     assert "figure" in G.preset(mix, "structure100")["counts"]

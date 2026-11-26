@@ -1,0 +1,78 @@
+{
+  "date": "2026-11-27",
+  "label": "Day-5",
+  "notice_status": "reference",
+  "notice_status_note": "공식 자료 안내 공지(11/26 05:58 '[Day-5 공개 자료 안내] BROTHER10-PUBLIC-v3', #730 재정리) 원문 확인. 최종 출제 범위·채점 변경 여부는 Day-5 평가 안내 공지에서 확정 예정이라 확정 전까지 PASS 없음.",
+  "dataset": "BROTHER10-PUBLIC-v3",
+  "source": "운영진 공지: [Day-5 공개 자료 안내] BROTHER10-PUBLIC-v3 — 기존 PDF 4종 + 제품 브로슈어 2종 (총 6종·1,122쪽)",
+  "documents": {
+    "MAN-INKJET-CVT830": {
+      "pages": 466,
+      "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287"
+    },
+    "MAN-LASER-CVL2508": {
+      "pages": 633,
+      "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280"
+    },
+    "QSG-INKJET-CVT830": {
+      "pages": 7,
+      "bytes": 8463180,
+      "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10",
+      "url": "https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf"
+    },
+    "QSG-LASER-CVL2480": {
+      "pages": 2,
+      "bytes": 2087017,
+      "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b",
+      "url": "https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf"
+    },
+    "BRO-INKJET-T830": {
+      "pages": 8,
+      "bytes": 1783078,
+      "sha256": "9e91abc9a92ca6fa0e7ff5178b2228d5fa931732b4cde043a616051524f7adad",
+      "url": "https://www.brother-korea.com/-/media/ap2/korea/products/dcp-t830dw/dcp-t830dw_brochure.pdf"
+    },
+    "BRO-LASER-L2805": {
+      "pages": 6,
+      "bytes": 783912,
+      "sha256": "74f6a2f8f628ae346593f52b6d330a0cba95e2f8f9f4edc53d5f2c27e9988949",
+      "url": "https://www.brother-korea.com/-/media/ap2/korea/products/mfc-l2805dw/20240404062046_mfc-l2805dw_fn.pdf"
+    }
+  },
+  "usage_required": true,
+  "usage_fields": [
+    "model",
+    "embedding_model",
+    "cache_hit",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens"
+  ],
+  "models": {
+    "generation": "gpt-6-luna",
+    "embedding": "text-embedding-3-small"
+  },
+  "submission": "미확인 — Day-5 평가 안내 공지에서 확정 (API·제출 규격·usage 규칙은 변경 없음이라고 안내)",
+  "notes": [
+    "v3 = 기존 v2 PDF 4종(파일·SHA 동일) + 신규 브로슈어 2종(BRO-INKJET-T830 8쪽 · BRO-LASER-L2805 6쪽), 총 6종 1,122쪽",
+    "브로슈어는 대상 10종 중 4종(DCP-T730DW · DCP-T830DW · MFC-T930DW · MFC-L2805DW)만 해당",
+    "브로슈어에 대상 밖 모델(DCP-T236 · DCP-T436W · DCP-T536DW · MFC-T935DW · HL-L2400D)이 함께 나옴 — 사양표 열 구분, 대상 밖 값 사용 금지",
+    "측정 조건·각주(ESAT · 에코 모드 · A4/Letter · ISO 기준)에 따라 값이 다름 — 조건과 함께 답할 것",
+    "설명서와 값·표현이 다른 항목은 질문에 출처('브로슈어 사양표 기준')나 조건을 밝히거나 출제 제외",
+    "홍보 문구('최대'·'약'·'~까지')는 사양표 조건과 함께 해석",
+    "근거 표기 변경 없음: document_id = 저장 파일명에서 .pdf 뺀 값, pdf_page는 1부터",
+    "최종 적용 범위·채점 기준 변경 여부는 Day-5 평가 안내 공지에서 확정 (미확인)",
+    "재배포 금지: 브라더 코리아 이용약관 — 개인 학습·대회 용도만, 공개 저장소 업로드 금지"
+  ],
+  "question_focus": {
+    "stage": "MAXIMUM",
+    "profile": "MAXIMUM",
+    "instructions": [
+      "브로슈어 사양표의 행(항목)·열(모델)을 정확히 구분해야 답할 수 있게 묻는다 (대상 밖 모델 열과 혼동 유도)",
+      "측정 조건·단위·각주(ESAT·에코 모드·A4/Letter·ISO 기준)가 답에 함께 필요하게 묻는다",
+      "설명서와 브로슈어를 함께 써야 하는 질문 (예: 브로슈어 사양 + 설명서 설정·조건)",
+      "출처를 지정한 질문('브로슈어 사양표 기준')과 자료 간 표현 차이를 구분하게 묻는다",
+      "브로슈어가 없는 모델·대상 밖 모델은 근거 없음/범위 밖으로 처리해야 하는 질문을 섞는다"
+    ]
+  }
+}

@@ -65,6 +65,13 @@
       "composite": null,
       "token_efficiency": null,
       "note": "Day-4 채점 규칙 원문 미확보 — 확인 전까지 직전 규칙을 가정하지 않고 미확인으로 표시"
+    },
+    {
+      "from": "2026-11-27",
+      "version": "미확인",
+      "composite": null,
+      "token_efficiency": null,
+      "note": "Day-5 자료 안내 공지는 자료만 다룸 — 채점 변경 여부는 Day-5 평가 안내 공지에서 확정"
     }
   ],
   "daily_scores_file": "data/official/daily_scores.json"

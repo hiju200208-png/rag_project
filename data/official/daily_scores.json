@@ -5,9 +5,9 @@
     {
       "date": "2026-11-23",
       "stage": "BASELINE",
-      "base_score": 91.70,
+      "base_score": 91.7,
       "token_adjustment": null,
-      "final_score": 91.70,
+      "final_score": 91.7,
       "rank": 3,
       "teams": 7,
       "representative_submission": 2,
@@ -33,7 +33,14 @@
       "source": "사용자 기획안 01절 (최종 4위). results.json 2차 행의 rank 3은 20:13 스냅샷 값",
       "leaderboard": [],
       "corrections": [
-        {"field": "rank", "before": 3, "after": 4, "reason": "스냅샷 순위(20:13) → 최종 확정 순위", "source": "사용자 기획안 01절", "recorded": "2026-11-26"}
+        {
+          "field": "rank",
+          "before": 3,
+          "after": 4,
+          "reason": "스냅샷 순위(20:13) → 최종 확정 순위",
+          "source": "사용자 기획안 01절",
+          "recorded": "2026-11-26"
+        }
       ]
     },
     {
@@ -50,26 +57,298 @@
       "status": "공식 확정 (정정 반영)",
       "source": "성적 정정 후 순위표 (사용자 전달 기획안 01·11절). 캡처 원본 미확보",
       "leaderboard": [
-        {"rank": 1, "team": "YG920", "base": 91.37, "token_adj": 1.64, "final": 93.01},
-        {"rank": 2, "team": "DNFLWHGHKDLXLD", "base": 89.43, "token_adj": 1.93, "final": 91.36},
-        {"rank": 3, "team": "WOOJOONGMAN", "base": 90.05, "token_adj": 0.48, "final": 90.53},
-        {"rank": 4, "team": "SANGJAE", "base": 86.12, "token_adj": 0.00, "final": 86.12},
-        {"rank": 5, "team": "LIMSH255", "base": 83.73, "token_adj": -3.78, "final": 79.95},
-        {"rank": 6, "team": "SHIPEAR", "base": 85.95, "token_adj": -10.00, "final": 75.95},
-        {"rank": 7, "team": "GOGUMA22", "base": 77.98, "token_adj": -10.00, "final": 67.98},
-        {"rank": null, "team": "RPM", "base": null, "token_adj": null, "final": 81.14, "note": "비순위 운영진 검증팀"}
+        {
+          "rank": 1,
+          "team": "YG920",
+          "base": 91.37,
+          "token_adj": 1.64,
+          "final": 93.01
+        },
+        {
+          "rank": 2,
+          "team": "DNFLWHGHKDLXLD",
+          "base": 89.43,
+          "token_adj": 1.93,
+          "final": 91.36
+        },
+        {
+          "rank": 3,
+          "team": "WOOJOONGMAN",
+          "base": 90.05,
+          "token_adj": 0.48,
+          "final": 90.53
+        },
+        {
+          "rank": 4,
+          "team": "SANGJAE",
+          "base": 86.12,
+          "token_adj": 0.0,
+          "final": 86.12
+        },
+        {
+          "rank": 5,
+          "team": "LIMSH255",
+          "base": 83.73,
+          "token_adj": -3.78,
+          "final": 79.95
+        },
+        {
+          "rank": 6,
+          "team": "SHIPEAR",
+          "base": 85.95,
+          "token_adj": -10.0,
+          "final": 75.95
+        },
+        {
+          "rank": 7,
+          "team": "GOGUMA22",
+          "base": 77.98,
+          "token_adj": -10.0,
+          "final": 67.98
+        },
+        {
+          "rank": null,
+          "team": "RPM",
+          "base": null,
+          "token_adj": null,
+          "final": 81.14,
+          "note": "비순위 운영진 검증팀"
+        }
       ],
       "corrections": [
-        {"field": "1차 #49 기본 점수", "before": 72.77, "after": 73.82, "reason": "운영진 성적 정정", "source": "정정 순위표 (사용자 전달)", "recorded": "2026-11-26"},
-        {"field": "2차 #53 기본 점수", "before": 86.50, "after": 91.37, "reason": "운영진 성적 정정", "source": "정정 순위표 (사용자 전달)", "recorded": "2026-11-26"},
-        {"field": "final_score", "before": 88.14, "after": 93.01, "reason": "대표 제출(2차) 기본 점수 정정 + 토큰 조정 +1.64 유지", "source": "정정 순위표 (사용자 전달)", "recorded": "2026-11-26"},
-        {"field": "rank", "before": 2, "after": 1, "reason": "정정 후 재집계", "source": "정정 순위표 (사용자 전달)", "recorded": "2026-11-26"}
+        {
+          "field": "1차 #49 기본 점수",
+          "before": 72.77,
+          "after": 73.82,
+          "reason": "운영진 성적 정정",
+          "source": "정정 순위표 (사용자 전달)",
+          "recorded": "2026-11-26"
+        },
+        {
+          "field": "2차 #53 기본 점수",
+          "before": 86.5,
+          "after": 91.37,
+          "reason": "운영진 성적 정정",
+          "source": "정정 순위표 (사용자 전달)",
+          "recorded": "2026-11-26"
+        },
+        {
+          "field": "final_score",
+          "before": 88.14,
+          "after": 93.01,
+          "reason": "대표 제출(2차) 기본 점수 정정 + 토큰 조정 +1.64 유지",
+          "source": "정정 순위표 (사용자 전달)",
+          "recorded": "2026-11-26"
+        },
+        {
+          "field": "rank",
+          "before": 2,
+          "after": 1,
+          "reason": "정정 후 재집계",
+          "source": "정정 순위표 (사용자 전달)",
+          "recorded": "2026-11-26"
+        }
       ],
-      "open_questions": ["token-efficiency-v1.1 산식 원문 미확인 (-10.00 하한으로 보이나 공지 미확보 — 추정 금지)"]
+      "open_questions": [
+        "token-efficiency-v1.1 산식 원문 미확인 (-10.00 하한으로 보이나 공지 미확보 — 추정 금지)"
+      ]
     },
     {
       "date": "2026-11-26",
       "stage": "REASONING",
+      "base_score": 76.48,
+      "token_adjustment": 1.17,
+      "final_score": 77.65,
+      "rank": 5,
+      "teams": 7,
+      "representative_submission": 2,
+      "token_efficiency_version": "token-efficiency-v1.1",
+      "token_median": 193511,
+      "status": "잠정 (토큰 효율 잠정 · 일부 팀 검토 중)",
+      "source": "공식 일일 순위 11/26 (REASONING) 캡처 (사용자 전달). 운영 리더보드 스냅샷은 ops_snapshots에 별도 보관",
+      "leaderboard": [
+        {
+          "rank": 1,
+          "team": "DNFLWHGHKDLXLD",
+          "first": "#62 82.13",
+          "second": "#67 33.59",
+          "base": 82.13,
+          "token_adj": 1.69,
+          "final": 83.82,
+          "note": "확정"
+        },
+        {
+          "rank": 2,
+          "team": "SANGJAE",
+          "first": "#64 80.57",
+          "second": "#70 검토 중",
+          "base": 80.57,
+          "token_adj": 0.0,
+          "final": 80.57,
+          "note": "검토 중"
+        },
+        {
+          "rank": 3,
+          "team": "WOOJOONGMAN",
+          "first": "#57 82.99",
+          "second": "#63 79.96",
+          "base": 82.99,
+          "token_adj": -2.69,
+          "final": 80.3,
+          "note": "확정"
+        },
+        {
+          "rank": 4,
+          "team": "GOGUMA22",
+          "first": "#59 장애(복구)",
+          "second": "#65 66.22",
+          "base": 76.68,
+          "token_adj": 1.74,
+          "final": 78.42,
+          "note": "확정 (공식 반영 #68)"
+        },
+        {
+          "rank": 5,
+          "team": "YG920",
+          "first": "#61 62.41",
+          "second": "#69 76.48",
+          "base": 76.48,
+          "token_adj": 1.17,
+          "final": 77.65,
+          "note": "확정"
+        },
+        {
+          "rank": 6,
+          "team": "LIMSH255",
+          "first": "#66 82.06",
+          "second": "#72 평가 중",
+          "base": 82.06,
+          "token_adj": -7.05,
+          "final": 75.01,
+          "note": "검토 중"
+        },
+        {
+          "rank": null,
+          "team": "RPM",
+          "first": "#56 47.93",
+          "second": "#60 73.30",
+          "base": 73.3,
+          "token_adj": -1.3,
+          "final": 72.0,
+          "note": "비순위 운영진 검증팀 (참고)"
+        },
+        {
+          "rank": 7,
+          "team": "SHIPEAR",
+          "first": "#58 68.25",
+          "second": "#71 평가 중",
+          "base": 68.25,
+          "token_adj": -6.22,
+          "final": 62.03,
+          "note": "검토 중"
+        }
+      ],
+      "corrections": [],
+      "ops_snapshots": [
+        {
+          "at": "2026-11-26 19:43",
+          "label": "운영 리더보드 · 최근 확정 결과 기준 (공식 순위·최종 점수 아님)",
+          "rows": [
+            {
+              "rank": 1,
+              "team": "DNFLWHGHKDLXLD",
+              "composite": 82.13,
+              "answer": 0.772,
+              "evidence": 0.981,
+              "hit5": 0.962,
+              "abstention": 1.0,
+              "false_answer": 0.0,
+              "p95_ms": 16532,
+              "tokens": 63234,
+              "submissions": 1,
+              "last": "17:59"
+            },
+            {
+              "rank": 2,
+              "team": "SANGJAE",
+              "composite": 80.57,
+              "answer": 0.772,
+              "evidence": 0.923,
+              "hit5": 1.0,
+              "abstention": 0.967,
+              "false_answer": 0.0,
+              "p95_ms": 6500,
+              "tokens": 97309,
+              "submissions": 1,
+              "last": "19:35"
+            },
+            {
+              "rank": 3,
+              "team": "WOOJOONGMAN",
+              "composite": 79.96,
+              "answer": 0.75,
+              "evidence": 0.981,
+              "hit5": 0.962,
+              "abstention": 1.0,
+              "false_answer": 0.0,
+              "p95_ms": 2516,
+              "tokens": 122589,
+              "submissions": 2,
+              "last": "19:20"
+            },
+            {
+              "rank": 4,
+              "team": "RPM (Pacemaker)",
+              "composite": 73.3,
+              "answer": 0.706,
+              "evidence": 0.846,
+              "hit5": 0.846,
+              "abstention": 0.867,
+              "false_answer": 0.0,
+              "p95_ms": 3172,
+              "tokens": 102759,
+              "submissions": 2,
+              "last": "17:23",
+              "note": "비순위 운영진 검증팀"
+            },
+            {
+              "rank": 5,
+              "team": "SHIPEAR",
+              "composite": 68.25,
+              "answer": 0.683,
+              "evidence": 0.731,
+              "hit5": 0.808,
+              "abstention": 0.867,
+              "false_answer": 0.0,
+              "p95_ms": 7063,
+              "tokens": 128860,
+              "submissions": 1,
+              "last": "14:18"
+            },
+            {
+              "rank": 6,
+              "team": "YG920",
+              "composite": 62.41,
+              "answer": 0.594,
+              "evidence": 0.731,
+              "hit5": 0.885,
+              "abstention": 0.8,
+              "false_answer": 0.0,
+              "p95_ms": 5547,
+              "tokens": 73115,
+              "submissions": 1,
+              "last": "17:42"
+            }
+          ]
+        }
+      ],
+      "open_questions": [
+        "token-efficiency-v1.1 '잠정' 표시 — 다른 팀 검토 결과에 따라 순위·조정점수가 바뀔 수 있음 (확정 공지 시 정정 절차로 갱신)"
+      ]
+    },
+    {
+      "date": "2026-11-27",
+      "stage": "MAXIMUM",
       "base_score": null,
       "token_adjustment": null,
       "final_score": null,
@@ -79,7 +358,7 @@
       "token_efficiency_version": null,
       "token_median": null,
       "status": "미확인",
-      "source": "결과 캡처 대기",
+      "source": "평가 전",
       "leaderboard": [],
       "corrections": []
     }
