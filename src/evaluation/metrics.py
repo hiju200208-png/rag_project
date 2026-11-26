@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from statistics import mean
 
 from src.common.config import EVIDENCE_SCORED, HIT_K
@@ -55,16 +56,67 @@ def _answer_text_for_scoring(text: str | None) -> str:
     return _THOUSANDS.sub(lambda m: m.group().replace(",", ""), text)
 
 
-def answer_score(answer: str | None, key_facts: list) -> float | None:
-    """key_facts 항목 하나는 문자열 또는 '이 중 하나' 목록. 공백 무시 포함 여부."""
+SCORER_REVISION = "day4-equivalence-v1"
+
+_COUNT_WORDS = {"한": "1", "두": "2", "세": "3", "네": "4", "다섯": "5", "여섯": "6",
+                "일곱": "7", "여덟": "8", "아홉": "9", "열": "10"}
+_COUNT_RE = re.compile(r"(?<![가-힣A-Za-z0-9])(" + "|".join(_COUNT_WORDS) +
+                       r")\s*(자리|회|개|장|매|단계|시간|쪽)(?![가-힣]*[A-Za-z0-9])")
+
+
+def _equivalent_text(text: str | None) -> str:
+    value = unicodedata.normalize("NFKC", _answer_text_for_scoring(text))
+    value = _COUNT_RE.sub(lambda m: _COUNT_WORDS[m[1]] + m[2], value)
+    # Typography only; no cross-unit dimensional conversion or rounding.
+    value = re.sub(r"(?<=\d)\s*(?:gsm|g\s*/\s*m2)(?![A-Za-z0-9])", " g/m2", value, flags=re.I)
+    value = re.sub(r"(?<=\d)\s*[–—〜∼~]\s*(?=\d)", "-", value)
+    value = value.replace("−", "-")
+    return value
+
+
+def _fact_matches(answer: str, fact: str) -> bool:
+    needle = _norm(_equivalent_text(fact))
+    if not needle:
+        return False
+    # Keep answer word boundaries before matching numbers. Compacting the
+    # whole answer first would join "PIN 4자리" into "PIN4자리".
+    pieces = re.findall(r"[0-9]+(?:\.[0-9]+)*|[^0-9]", needle)
+    pattern = r"\s*".join(re.escape(part) for part in pieces)
+    if needle[0].isdigit():
+        pattern = r"(?<![0-9A-Za-z.+-])" + pattern
+    if needle[-1].isdigit():
+        pattern += r"(?![0-9A-Za-z]|[.,]\d)"
+    # Exact explicit support predicates cannot be credited in a negative
+    # clause merely because they share a substring. Other semantic labels
+    # still require manual review rather than inferred synonyms.
+    positive = needle in {"지원", "지원합니다", "가능", "가능합니다", "사용가능"}
+    for match in re.finditer(pattern, answer, re.I):
+        if positive:
+            start = max(answer.rfind(sep, 0, match.start()) for sep in ("\n", ".", ";", "!", "?")) + 1
+            end = min([pos for sep in ("\n", ".", ";", "!", "?")
+                       if (pos := answer.find(sep, match.end())) >= 0] or [len(answer)])
+            clause = _norm(answer[start:end])
+            if NEG_RE.search(clause) or "불가능" in clause or "할수없" in clause:
+                continue
+        return True
+    return False
+
+
+def legacy_answer_score(answer: str | None, key_facts: list) -> float | None:
     if not key_facts:
         return None
     a = _norm(_answer_text_for_scoring(answer))
-    hit = 0
-    for fact in key_facts:
-        options = fact if isinstance(fact, list) else [fact]
-        hit += any(_norm(_answer_text_for_scoring(o)) in a for o in options)
-    return hit / len(key_facts)
+    return sum(any(_norm(_answer_text_for_scoring(o)) in a
+                   for o in (fact if isinstance(fact, list) else [fact])) for fact in key_facts) / len(key_facts)
+
+
+def answer_score(answer: str | None, key_facts: list) -> float | None:
+    """Conservative orthographic equivalence, still an internal partial-credit estimator."""
+    if not key_facts:
+        return None
+    a = _equivalent_text(answer).lower()
+    return sum(any(_fact_matches(a, o) for o in (fact if isinstance(fact, list) else [fact]))
+               for fact in key_facts) / len(key_facts)
 
 
 # ------------------------------------------------------------------ 모델별 지원 판정 (model_claims)
@@ -111,7 +163,7 @@ def model_claims_score(answer: str | None, claims: list[dict]) -> float | None:
     """모델별 지원 여부 판정이 맞은 비율. 같은 모델의 구간이 서로 반대로 말하면 오답."""
     if not claims:
         return None
-    segs = _model_segments(answer or "")
+    segs = _model_segments(_answer_text_for_scoring(answer))
     pols: list[bool | None] = [_polarity(text) for _, text in segs]
     # "A와 B 모두 지원"처럼 모델 뒤가 접속어뿐인 구간은 다음 구간의 판정을 따른다.
     for i in range(len(segs) - 2, -1, -1):

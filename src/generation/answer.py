@@ -20,6 +20,7 @@ from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 from src.retrieval import telemetry
 from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
+from src.generation import context_budget
 from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
@@ -149,9 +150,18 @@ def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: s
         return _call_llm(prompt)
     token = _DISPATCH.set({"phase": phase, "rendered_context": context_text,
                            "chunk_ids": [c.chunk_id for c in chunks], "policy": policy})
+    actual = None
     try:
-        return _call_llm(prompt)
+        reply = _call_llm(prompt)
+        actual = reply.input_tokens
+        return reply
+    except IncompleteGenerationError as exc:
+        actual = exc.input_tokens
+        raise
     finally:
+        if GENERATION.get("day4_compact_verified"):
+            telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
+                target=GENERATION["day4_input_target_tokens"], phase=phase, actual=actual))
         _DISPATCH.reset(token)
 
 
@@ -946,10 +956,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
                         and _claims_are_grounded(candidate.text, requested_models, direct)):
                     old_ids = tuple(ids)
-                    # A separate exact table retrieval step: the actual final
-                    # ranking includes the newly retrieved source IDs.
-                    ids = list(dict.fromkeys([*candidate.ids, *ids]))[:20]
-                    ranked = store.get_many(ids)
                     chunks = direct
                     table_plan = candidate
                     selection = integration.ContextSelection(tuple(chunks), "typed_table", "all_fields_certified")
@@ -967,8 +973,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
                         and _claims_are_grounded(candidate.text, requested_models, direct)):
                     original_ids = tuple(ids)
-                    ids = list(dict.fromkeys([*candidate.ids, *ids]))[:20]
-                    ranked = store.get_many(ids)
                     chunks = direct
                     table_plan = candidate
                     decision_plan = True
@@ -988,8 +992,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
                         and derived_reasoning.verify_exact(candidate, question, requested_models, direct, ranked_ids=ids)):
                     original_ids = tuple(ids)
-                    ids = list(dict.fromkeys([*candidate.ids, *ids]))[:20]
-                    ranked = store.get_many(ids)
                     chunks = direct
                     derived_plan = candidate
                     selection = integration.ContextSelection(tuple(chunks), "typed_derived", "source_certified")
@@ -1002,9 +1004,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             old_ids = tuple(ids)
             candidate = telemetry.observe("local_coverage", lexical_coverage.from_runtime(runtime.store(), runtime.bm25()).select,
                 question, requested_models, ids, chunks, render=_context, limit=context_limit)
-            if candidate.added:
-                ids = list(candidate.ranked_ids)
-                ranked = runtime.store().get_many(ids)
+            if candidate.added and set(c.chunk_id for c in candidate.chunks) <= set(ids[:20]):
                 chunks = list(candidate.chunks)
                 selection = integration.ContextSelection(tuple(chunks), "local_lexical_coverage", "coverage_gain")
                 telemetry.record_claim_recovery({"phase": "local_coverage", "reason": "candidate",
@@ -1029,6 +1029,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                       "source_id": recovery_plan.rows[i].chunk_id if recovery_plan.complete else None}
                                      for i, (m, item) in enumerate(recovery_plan.keys)],
                     "packing": packing_reason})
+        if integration.enabled() and GENERATION.get("day4_compact_verified"):
+            # Only exact duplicate source copies can be removed here. Never
+            # discard a different source, condition, or a certified plan's row.
+            if (table_plan is None and derived_plan is None and recovery_plan is None
+                    and not selection.protected_ids):
+                chunks = list(context_budget.deduplicate(chunks))
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -1044,10 +1050,22 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                        "는 검토된 연결 근거입니다. 질문에 해당하는 표의 값과 연결된 측정 조건·예외를 "
                        "함께 확인하고, 사용한 각 사실의 직접 출처를 각각 인용하세요. "
                        "답에 관련 없는 내용이나 입증하지 못하는 조건은 추가하지 마세요.\n</근거 관계>")
+        # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
+        # the actual generation context separate even when their IDs differ.
+        direct_sources = ()
+        if selection.policy in {"typed_table", "typed_condition", "typed_derived"}:
+            direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
+                                    "pdf_page": c.pdf_page,
+                                    "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}
+                                   for c in chunks if c.chunk_id not in ids[:20])
         telemetry.record_context(ids, chunks, context_text, method=config, limit=context_limit,
                                  policy=selection.policy, fallback_reason=selection.reason,
                                  structural_additions=selection.additions,
-                                 structure_evidence_fingerprint=selection.fingerprint)
+                                 structure_evidence_fingerprint=selection.fingerprint,
+                                 direct_sources=direct_sources)
+        if integration.enabled() and GENERATION.get("day4_compact_verified"):
+            telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
+                target=GENERATION["day4_input_target_tokens"]))
 
         def repair_text(text: str, phase: str) -> str:
             if derived_plan is not None and derived_reasoning.verify_exact(

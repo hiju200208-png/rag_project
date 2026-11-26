@@ -135,6 +135,8 @@ GENERATION = {
     "model": "gpt-6-luna",
     "prompt_version": "v2" if os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1" else "v1",
     # Local experiment only. Defaults preserve the validated baseline.
+    "day4_compact_verified": os.environ.get("RAG_DAY4_COMPACT_VERIFIED") == "1",
+    "day4_input_target_tokens": 4000,  # local estimate, not provider token count
     "day4_integration": os.environ.get("RAG_DAY4_INTEGRATION") == "1",
     "day4_claim_recovery": os.environ.get("RAG_DAY4_CLAIM_RECOVERY") == "1",
     "day4_fast_recovery": os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1",

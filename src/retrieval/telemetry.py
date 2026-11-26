@@ -57,6 +57,7 @@ class RequestTrace:
     atomic_review: dict | None = None
     generation_drafts: list[dict] = field(default_factory=list)
     claim_recovery: list[dict] = field(default_factory=list)
+    prompt_budgets: list[dict] = field(default_factory=list)
 
     def snapshot(self) -> dict:
         result = {"version": 1, "searches": [s.snapshot() for s in self.searches]}
@@ -75,6 +76,8 @@ class RequestTrace:
             result["claim_recovery"] = self.claim_recovery.copy()
         if self.atomic_review is not None:
             result["atomic_review"] = self.atomic_review
+        if self.prompt_budgets:
+            result["prompt_budgets"] = self.prompt_budgets.copy()
         return result
 
 
@@ -135,7 +138,8 @@ def structural_context_valid(ranked_ids, selected_ids, *, policy: str, additions
 
 def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int,
                    policy: str = "baseline", fallback_reason: str | None = None,
-                   structural_additions=(), structure_evidence_fingerprint: str | None = None) -> None:
+                   structural_additions=(), structure_evidence_fingerprint: str | None = None,
+                   direct_sources=()) -> None:
     """Record the initial context actually passed to the prompt formatter."""
     trace = _REQUEST.get()
     if trace is not None:
@@ -148,7 +152,17 @@ def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int
             "procedure_first_step", "procedure_next_step",
         ) if key in config}
         selected = [chunk.chunk_id for chunk in chunks]
-        if ((policy != "baseline" or structural_additions)
+        if direct_sources:
+            outside = {c.chunk_id: c for c in chunks if c.chunk_id not in ranked_ids[:20]}
+            if (policy not in {"typed_table", "typed_condition", "typed_derived"} or structural_additions
+                    or len(direct_sources) != len(outside)
+                    or {v.get("chunk_id") for v in direct_sources} != set(outside)
+                    or any(v != {"chunk_id": cid, "document_id": outside[cid].document_id,
+                                 "pdf_page": outside[cid].pdf_page,
+                                 "sha256": hashlib.sha256(outside[cid].model_dump_json().encode()).hexdigest()}
+                           for v in direct_sources for cid in (v["chunk_id"],))):
+                raise ValueError("invalid direct source provenance")
+        elif ((policy != "baseline" or structural_additions)
                 and not structural_context_valid(ranked_ids[:20], selected, policy=policy,
                                                  additions=structural_additions,
                                                  fingerprint=structure_evidence_fingerprint)):
@@ -166,10 +180,18 @@ def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int
                          "index_backend": VECTOR_STORE["backend"], "model": GENERATION["model"],
                          "embedding_model": EMBEDDING["model"], "prompt_version": GENERATION["prompt_version"]},
         }
+        if direct_sources:
+            trace.context["direct_sources"] = [dict(x) for x in direct_sources]
         if structural_additions:
             trace.context["structural_additions"] = [dict(link) for link in structural_additions]
             trace.context["structure_evidence_fingerprint"] = structure_evidence_fingerprint
 
+
+
+def record_prompt_budget(result: dict) -> None:
+    trace = _REQUEST.get()
+    if trace is not None:
+        trace.prompt_budgets.append(dict(result))
 
 
 def record_protected_evidence(protected_ids, cited_ids) -> None:

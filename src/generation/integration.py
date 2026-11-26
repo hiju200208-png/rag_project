@@ -93,6 +93,20 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
     )
     if packed.pack.state != "packed":
         return ContextSelection(base.chunks, reason=packed.pack.reason)
+    if config.GENERATION.get("day4_compact_verified") and len(packed.pack.chunk_ids) > 5:
+        # Reduce only when the verified requirement group itself is complete.
+        # Retain all proven sources and require identical protection. The
+        # baseline remains available if packing cannot satisfy these rules.
+        compact = pack_verified_conditional(
+            bundle, ranked_ids, baseline_ids, requirements=requirements, limit=5,
+            token_budget=estimate(baseline_ids), estimate_tokens=estimate, max_external_chunks=1,
+        )
+        if (compact.pack.state == "packed"
+                and set(compact.pack.protected_ids) == set(packed.pack.protected_ids)
+                and set(compact.pack.chunk_ids) <= set(packed.pack.chunk_ids)
+                and len(compact.pack.protected_ids) <= 5
+                and estimate(compact.pack.chunk_ids) < estimate(packed.pack.chunk_ids)):
+            packed = compact
     return ContextSelection(tuple(lookup[cid] for cid in packed.pack.chunk_ids),
                             "verified_conditional", packed.pack.reason,
                             packed.pack.protected_ids, packed.structural_additions,
