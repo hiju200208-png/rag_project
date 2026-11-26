@@ -348,3 +348,40 @@ def test_scalar_recovery_budget_or_missing_context_keeps_baseline(scalar_candida
     selected, reason = claim_recovery.select(plan, [filler, a], [filler], limit=1, render=answer._context)
     assert selected == (filler,) and reason == "context_budget"
     assert claim_recovery.recover(plan, "INSUFFICIENT_EVIDENCE", selected, [MODEL]).reason == "source_outside_context"
+
+
+@pytest.mark.parametrize("second, expected", [("correct", Status.ANSWERED), ("wrong", Status.INSUFFICIENT_EVIDENCE), ("refusal", Status.INSUFFICIENT_EVIDENCE)])
+def test_fast_recheck_is_bounded_and_grounded(candidate, monkeypatch, tmp_path, second, expected):
+    monkeypatch.setitem(config.GENERATION, "day4_fast_recovery", True)
+    monkeypatch.setitem(config.GENERATION, "day4_claim_recovery", False)
+    distractors = [chunk(i, "설치 방법 " + str(i)) for i in range(1, 6)]
+    c = chunk(6, "중량: 12 kg")
+    fake_retrieval(monkeypatch, distractors + [c])
+    response = {"correct": f"중량: 12 kg [{c.chunk_id}]", "wrong": f"중량: 999 kg [{c.chunk_id}]", "refusal": "INSUFFICIENT_EVIDENCE"}[second]
+    sdk = MockSDK(["INSUFFICIENT_EVIDENCE", response])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    events = []
+    with (request_budget.capture(seconds=15), telemetry.capture() as trace,
+          usage_audit.capture("request", path=tmp_path / "audit", store=events.extend) as audit):
+        result = answer.answer(Q)
+        audit.reconcile(result.metrics.input_tokens, result.metrics.output_tokens)
+        invocation = audit.invocation_id
+        snap = trace.snapshot()
+    assert result.status == expected
+    assert len(sdk.calls) == 2 and result.metrics.retry_count == 1
+    assert result.metrics.input_tokens == 20 and result.metrics.output_tokens == 10
+    assert [a["phase"] for a in snap["context_attempts"]] == ["initial", "abstain_recheck"]
+    assert c.chunk_id not in snap["context_attempts"][0]["chunk_ids"]
+    assert c.chunk_id in snap["context_attempts"][1]["chunk_ids"]
+    assert verify_dispatch_links(snap, events, invocation)["state"] == "verified"
+    assert result.retrieved_chunk_ids == [x.chunk_id for x in distractors + [c]]
+
+
+def test_fast_recheck_off_preserves_single_call(candidate, monkeypatch):
+    monkeypatch.setitem(config.GENERATION, "day4_fast_recovery", False)
+    monkeypatch.setitem(config.GENERATION, "day4_claim_recovery", False)
+    fake_retrieval(monkeypatch, [chunk(1, "중량: 12 kg")])
+    sdk = MockSDK(["INSUFFICIENT_EVIDENCE"])
+    monkeypatch.setattr(answer, "_client", lambda: sdk)
+    assert answer.answer(Q).status == Status.INSUFFICIENT_EVIDENCE
+    assert len(sdk.calls) == 1

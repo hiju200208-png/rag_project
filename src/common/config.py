@@ -133,10 +133,11 @@ AGENT_RETRIEVAL_CONFIG = "B_hybrid"
 GENERATION = {
     "provider": "openai",
     "model": "gpt-6-luna",
-    "prompt_version": "v1",
+    "prompt_version": "v2" if os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1" else "v1",
     # Local experiment only. Defaults preserve the validated baseline.
     "day4_integration": os.environ.get("RAG_DAY4_INTEGRATION") == "1",
     "day4_claim_recovery": os.environ.get("RAG_DAY4_CLAIM_RECOVERY") == "1",
+    "day4_fast_recovery": os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1",
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
     "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),
     "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),

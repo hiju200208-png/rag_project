@@ -1083,13 +1083,78 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
-    if _is_insufficient(reply.text):
-        return insufficient_result()
+    def fast_recheck_enabled() -> bool:
+        return (integration.enabled() and GENERATION.get("day4_fast_recovery", False)
+                and retry_count == 0 and time.perf_counter() - started < 22.0)
+
+    def expanded_context():
+        # Keep every original source, including verified row/footnote groups.
+        # Only add existing ranked evidence; no new retrieval or embeddings.
+        limit = max(len(chunks), 12 if len(requested_models) >= 2 else 8)
+        wider = list(chunks)
+        seen = {c.chunk_id for c in wider}
+        for c in ranked[:20]:
+            if len(wider) >= limit:
+                break
+            if c.chunk_id not in seen:
+                wider.append(c)
+                seen.add(c.chunk_id)
+        rendered = _context(wider)
+        # Bound added input without discarding selected evidence.
+        while len(wider) > len(chunks) and len(rendered.encode("utf-8")) > 2 * len(context_text.encode("utf-8")):
+            wider.pop()
+            rendered = _context(wider)
+        return wider, rendered
+
+    def expanded_prompt(rendered):
+        original = _prompt(GENERATION["prompt_version"]).format(
+            models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
+            question=question, context=context_text)
+        if not prompt.startswith(original):
+            raise ValueError("unexpected prompt provenance")
+        return _prompt(GENERATION["prompt_version"]).format(
+            models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
+            question=question, context=rendered) + prompt[len(original):]
+
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
     )
-    if cleaned_reply is None:
-        return insufficient_result()
+    if _is_insufficient(reply.text) or cleaned_reply is None:
+        if not fast_recheck_enabled():
+            return insufficient_result()
+        wider, wider_text = expanded_context()
+        recheck_prompt = expanded_prompt(wider_text) + (
+            "\n\n<재확인>질문의 각 모델·항목·조건을 하나씩 확인하라. "
+            "표 행의 모델 범위, 각주, 절차 순서, 도해 설명을 확인하라. "
+            "모든 확인된 사실마다 직접 출처 [chunk_id]를 붙여라. "
+            "확인되지 않은 사실을 추측하거나 다른 항목의 값으로 대체하지 마라. "
+            "핵심 근거가 없으면 INSUFFICIENT_EVIDENCE만 출력하라.</재확인>")
+        retry_count += 1
+        try:
+            checked = _invoke_llm(recheck_prompt, phase="abstain_recheck", context_text=wider_text,
+                                  chunks=wider, policy="bounded_recheck")
+        except GenerationBudgetExhausted:
+            retry_count -= 1
+            return insufficient_result()
+        except IncompleteGenerationError as exc:
+            input_tokens += exc.input_tokens
+            output_tokens += exc.output_tokens
+            return insufficient_result()
+        except (TimeoutError, GenerationError):
+            return insufficient_result()
+        input_tokens += checked.input_tokens
+        output_tokens += checked.output_tokens
+        normalized = _normalize_citation_layout(checked.text, wider, requested_models)
+        telemetry.record_generation_draft("abstain_recheck", checked.text, normalized,
+                                          insufficient=_is_insufficient(normalized))
+        cleaned, checked_models = _without_missing_value_lines(question, normalized, requested_models)
+        if (_is_insufficient(normalized) or not cleaned or not _cited_chunks(cleaned, wider)
+                or not _claims_are_grounded(cleaned, checked_models, wider)):
+            return insufficient_result()
+        reply = LlmReply(cleaned, checked.input_tokens, checked.output_tokens)
+        cleaned_reply, grounding_models = cleaned, checked_models
+        chunks, context_text, prompt = wider, wider_text, recheck_prompt
+        recovery_plan = None  # old scalar certification covered a different Context
     if cleaned_reply != reply.text:
         reply = LlmReply(
             text=cleaned_reply,
@@ -1115,6 +1180,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
         first_failed = False
     if first_failed:
+        if fast_recheck_enabled():
+            wider, wider_text = expanded_context()
+            if len(wider) > len(chunks):
+                prompt = expanded_prompt(wider_text)
+                chunks, context_text = wider, wider_text
+                selection = integration.ContextSelection(tuple(wider), "bounded_recheck", selection.reason,
+                    selection.protected_ids, selection.additions, selection.fingerprint)
+                recovery_plan = None
         retry_count += 1
         correction_prompt = (
             f"{prompt}\n\n"
