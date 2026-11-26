@@ -254,9 +254,20 @@ def required(question, model, ranked, corpus):
                 if not after_event and re.search(r"교체.{0,15}(?:후|뒤|경우)", preceding):
                     continue
             steps = _procedure_group(pool, doc, title)
-            if steps and anchor.chunk_id not in {s.chunk_id for s in steps}:
-                group = (anchor, *steps)
-                groups[tuple(c.chunk_id for c in group)] = group
+            if not steps or anchor.chunk_id in {s.chunk_id for s in steps}:
+                continue
+            # Keep an original prerequisite/warning if it lives in a
+            # separate chunk in the same operation section.
+            guards = [c for c in pool if c.document_id == doc
+                      and _norm(_leaf(c)) == _norm(title)
+                      and c.chunk_type == "text"
+                      and re.search(r"하지\s*마십시오|하지\s*마세요|하지\s*않을\s*경우|하지\s*않으면", c.text)]
+            if len(guards) > 1:
+                continue
+            if guards and not after_event and re.search(r"교체", guards[0].text):
+                continue
+            group = (anchor, *guards, *steps)
+            groups[tuple(c.chunk_id for c in group)] = group
     return next(iter(groups.values())) if len(groups) == 1 else ()
 
 
@@ -270,7 +281,8 @@ def pack(group, ranked, baseline, *, limit, render):
         return ()
     # These are pinned-corpus sources, not ranked hits. Append them only
     # to the local ordering used to render Context; never mutate retrieval.
-    rank.update((c.chunk_id, len(rank) + i) for i, c in enumerate(outside))
+    offset = len(rank)
+    rank.update((c.chunk_id, offset + i) for i, c in enumerate(outside))
     if ids <= {c.chunk_id for c in baseline}:
         return ()
     size = lambda cs: len(render(cs).encode("utf-8"))
