@@ -19,7 +19,7 @@ from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
 from src.common.schemas import AgentResult, Citation, Metrics, Status
 from src.retrieval import telemetry
-from src.generation import atomic_review, claim_recovery, integration
+from src.generation import atomic_review, claim_recovery, integration, table_reasoning
 from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
@@ -932,8 +932,44 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise RetrievalError(f"verified Context configuration invalid: {type(exc).__name__}") from exc
             chunks = list(selection.chunks)
+        table_plan = None
+        if (integration.enabled() and not selection.protected_ids
+                and GENERATION.get("day4_typed_tables") and table_reasoning.parse_request(question, requested_models)):
+            from src.retrieval import runtime
+            store = runtime.store()
+            candidate = table_reasoning.certify(question, requested_models, store.all(), ranked_ids=ids)
+            if candidate:
+                direct = store.get_many(candidate.ids)
+                if (len(direct) <= min(context_limit, 5)
+                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and _claims_are_grounded(candidate.text, requested_models, direct)):
+                    old_ids = tuple(ids)
+                    # A separate exact table retrieval step: the actual final
+                    # ranking includes the newly retrieved source IDs.
+                    ids = list(dict.fromkeys([*candidate.ids, *ids]))[:20]
+                    ranked = store.get_many(ids)
+                    chunks = direct
+                    table_plan = candidate
+                    selection = integration.ContextSelection(tuple(chunks), "typed_table", "all_fields_certified")
+                    telemetry.record_claim_recovery({"phase": "table_planning", "reason": "certified",
+                        "original_ranked_ids": list(old_ids), "source_ids": list(candidate.ids),
+                        "fields": list(candidate.request.fields), "trays": list(candidate.request.trays)})
+        if (integration.enabled() and table_plan is None and selection.policy == "baseline"
+                and not selection.protected_ids and GENERATION.get("day4_lexical_coverage")):
+            from src.retrieval import runtime, lexical_coverage
+            old_ids = tuple(ids)
+            candidate = telemetry.observe("local_coverage", lexical_coverage.from_runtime(runtime.store(), runtime.bm25()).select,
+                question, requested_models, ids, chunks, render=_context, limit=context_limit)
+            if candidate.added:
+                ids = list(candidate.ranked_ids)
+                ranked = runtime.store().get_many(ids)
+                chunks = list(candidate.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "local_lexical_coverage", "coverage_gain")
+                telemetry.record_claim_recovery({"phase": "local_coverage", "reason": "candidate",
+                    "original_ranked_ids": list(old_ids), "source_ids": list(candidate.added),
+                    "gained_count": len(candidate.gained)})
         recovery_plan = None
-        if claim_recovery.enabled():
+        if claim_recovery.enabled() and table_plan is None:
             if selection.protected_ids:
                 # Never replace a separately reviewed row/footnote group with a
                 # scalar-only plan: the condition and its source are mandatory.
@@ -972,6 +1008,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                  structure_evidence_fingerprint=selection.fingerprint)
 
         def repair_text(text: str, phase: str) -> str:
+            if table_plan is not None:
+                # Fully consumed request and independently certified literal
+                # facts. The official generator was still called; use the
+                # exact source result only if the original verifier agrees.
+                certified = table_reasoning.certify(question, requested_models, chunks, ranked_ids=ids)
+                if (certified == table_plan and _claims_are_grounded(certified.text, requested_models, chunks)
+                        and set(certified.ids) == {c.chunk_id for c in _cited_chunks(certified.text, chunks)}):
+                    telemetry.record_claim_recovery({"phase": phase, "reason": "typed_table_certified",
+                        "source_ids": list(certified.ids), "fields": list(certified.request.fields)})
+                    return certified.text
             if recovery_plan is None:
                 return text
             repair = claim_recovery.recover(recovery_plan, text, chunks, requested_models)
