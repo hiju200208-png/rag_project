@@ -143,7 +143,256 @@ def _row_scope(cells: list[dict]) -> str | None:
     return "/".join(sorted(set.intersection(*scopes))) if scopes else None
 
 
-def rows(lines: list[dict]) -> list[dict]:
+# --- 문제 해결 장 표: 열 머리글 행이 있고 행마다 가로 괘선이 있다 ---
+# 머리글 첫 칸 → 나머지 칸 이름. 글머리표 x로 값 열을 잡으면 왼쪽 열 글머리표("• 진한 농도로 인쇄됨")를 값으로 읽어
+# 행이 섞이고(잉크젯 350쪽 · 레이저 482쪽), 쪽 맨 위에 되풀이된 머리글을 행 제목으로 읽는다(잉크젯 353쪽).
+HEADER_FIRST = {"문제", "오류 메시지", "원인", "잘못된 인쇄 품질 예", "확인"}
+HEADER_REST = {"제안", "원인", "조치", "인터페이스", "권장 사항"}
+HEAD_LINE_GAP = 13  # 왼쪽 열에서 줄 간격이 이보다 크면 다른 설명 (칸 안 줄넘김 11.4, 그림 설명 두 개 14.8 — 레이저 477쪽)
+ROW_MAX_CHARS = 900  # 한 행이 이보다 길면 글머리표 · 문단 경계에서 나누고 조각마다 행 제목을 다시 붙인다 (chunk.MAX_CHARS)
+
+
+def _header_band(lines: list[dict]) -> list[dict] | None:
+    """lines 맨 위 띠가 문제 해결 표 머리글("문제 | 제안" 등)이면 그 줄들."""
+    small = [l for l in lines if l["kind"] == "small"]
+    if not small:
+        return None
+    top = min(small, key=lambda l: (l["pdf_page"], l["y0"]))
+    band = sorted((l for l in small if l["pdf_page"] == top["pdf_page"] and abs(l["y0"] - top["y0"]) < 2),
+                  key=lambda l: l["x0"])
+    texts = [l["text"].strip() for l in band]
+    if len(band) >= 2 and texts[0] in HEADER_FIRST and all(t in HEADER_REST for t in texts[1:]):
+        return band
+    return None
+
+
+def _split_vcuts(line: dict) -> list[dict]:
+    """세로 괘선을 넘는 줄(parse_pdf.line_vcuts)을 칸별 줄로 나눈다.
+    예: 잉크젯 298쪽 "스캐너 커버가 제대로 잠기지 않았습니다." (원인) | "스캐너 커버를 들어 올린 다음 다시 닫으" (조치)."""
+    cuts = line.get("vcuts") or []
+    if not cuts:
+        return [line]
+    text, out, start, x = line["text"], [], 0, line["x0"]
+    for offset, cut_x in [*cuts, [len(line["text"]), None]]:
+        piece = text[start:int(offset)].strip()
+        if piece:
+            out.append({**{k: v for k, v in line.items() if k != "vcuts"}, "text": piece, "x0": x})
+        start, x = int(offset), cut_x
+    return out
+
+
+def _is_model_list(l: dict) -> bool:
+    return l["kind"] == "small" and MODEL_LIST.match(l["text"].strip()) is not None
+
+
+def _trailing_list(col_lines: list[dict]) -> bool:
+    """칸 글 뒤에 붙고, 그 뒤로 더 글이 없는 모델 목록인가
+    (잉크젯 299쪽 원인 칸 "…들어가지 않았습니다." 다음 "(DCP-T530DW/…DCP-T735DW)" → 그 원인 · 조치 쌍 전체의 범위).
+    칸 맨 앞이거나 뒤에 글이 이어지면 그 항목의 범위다 (_scoped_items)."""
+    idx = [i for i, l in enumerate(col_lines) if _is_model_list(l)]
+    if not idx:
+        return False
+    content = [i for i, l in enumerate(col_lines) if l["kind"] != "bullet" and not _is_model_list(l)]
+    return bool(content) and min(content) < idx[0] and max(content) < idx[0]
+
+
+def _starts_item(l: dict, prev: dict) -> bool:
+    """괄호 모델 목록이 새 문단을 여는가 (앞 줄과 문단 간격만큼 떨어져 있음, 잉크젯 360쪽 "(MFC-T930DW/…)")."""
+    return l["text"].lstrip().startswith("(") and l["y0"] - prev["y0"] > SAME_CELL_GAP - 2
+
+
+def _scoped_items(lines: list[dict]) -> tuple[list[dict], list[list[dict]]]:
+    """한 칸의 줄 → (첫 항목 앞 줄들, 항목들). 항목은 글머리표 또는 새 문단을 여는 괄호 모델 목록에서 시작한다."""
+    rest: list[dict] = []
+    items: list[list[dict]] = []
+    for i, l in enumerate(lines):
+        bullet = l["kind"] == "bullet" and l["text"].strip() == "•"
+        opens = _is_model_list(l) and l["text"].lstrip().startswith("(") and (
+            i == 0 or _starts_item(l, lines[i - 1])) and not (items and all(o["kind"] == "bullet" for o in items[-1]))
+        if bullet or opens:
+            items.append([l])
+        elif items:
+            items[-1].append(l)
+        else:
+            rest.append(l)
+    return rest, items
+
+
+def _lead_only(item: list[dict], lead: list[dict]) -> bool:
+    """모델 목록 줄이 항목 맨 앞(글머리표 다음)에만 있는가."""
+    body = [l for l in item if l["kind"] != "bullet"]
+    return body[:len(lead)] == lead
+
+
+def _header_table_rows(lines: list[dict], header: list[dict], rules: dict[int, list] | None) -> list[dict]:
+    """머리글 행이 있는 표 → 행마다 "행 제목: 값" 조각.
+
+    - 열은 머리글 칸의 x로 나눈다 (글머리표 위치와 무관).
+    - 행 경계는 왼쪽 열을 가로지르는 가로 괘선(parse_pdf.page_rules). 괘선이 없는 쪽이면 왼쪽 열 글이
+      SAME_CELL_GAP보다 벌어질 때 새 행.
+    - 쪽마다 맨 위에 되풀이된 머리글 행은 뺀다. 왼쪽 열이 빈 행(쪽을 넘겨 이어지는 행)은 앞 행 제목을 이어받는다.
+    - 왼쪽 열의 글머리표 · 그림 설명이 여러 개면 " / "로 이어 한 행 제목으로 (예: "진한 농도로 인쇄됨 / 가로 줄무늬 / …").
+    - 값 열 안의 글머리표 · 번호 줄은 y 순서대로 앞 글에 잇는다. 값 열이 둘 이상이면("원인 | 조치") 열 이름을 붙인다.
+    """
+    lines = [p for l in lines for p in _split_vcuts(l)]
+    head_texts = [l["text"].strip() for l in header]
+    labels = head_texts[1:]
+    col_xs = [l["x0"] for l in header]
+
+    def col_of(x: float) -> int:
+        return max([i for i, cx in enumerate(col_xs) if x >= cx - X_TOL] or [0])
+
+    def is_header_line(l: dict) -> bool:  # 쪽 맨 위에 되풀이된 머리글 (x가 쪽마다 조금 다를 수 있다)
+        same = [o for o in lines if o["pdf_page"] == l["pdf_page"] and abs(o["y0"] - l["y0"]) < 2
+                and o["kind"] == "small"]
+        return sorted(o["text"].strip() for o in same) == sorted(head_texts)
+
+    body = [l for l in lines if not (l["kind"] == "small" and is_header_line(l))]
+
+    def row_bounds(page: int) -> list[float]:
+        page_rules = (rules or {}).get(page) or []
+        left = col_xs[0]
+        return sorted(r[0] for r in page_rules if r[1] <= left + 2 and r[2] >= col_xs[1] - 10)
+
+    # 행 나누기: (쪽, 행 번호) → 줄들
+    grouped: dict[tuple[int, int], list[dict]] = {}
+    for page in sorted({l["pdf_page"] for l in body}):
+        page_lines = sorted((l for l in body if l["pdf_page"] == page), key=lambda l: (l["y0"], l["x0"]))
+        bounds = row_bounds(page)
+        if bounds:
+            for l in page_lines:
+                grouped.setdefault((page, sum(b <= l["y0"] + 1 for b in bounds)), []).append(l)
+            continue
+        row_no, last_head_y = 0, None
+        for l in page_lines:  # 괘선 없음: 왼쪽 열 글이 벌어지면 새 행
+            if col_of(l["x0"]) == 0 and l["kind"] != "bullet":
+                if last_head_y is not None and l["y0"] - last_head_y > SAME_CELL_GAP:
+                    row_no += 1
+                last_head_y = l["y0"]
+            grouped.setdefault((page, row_no), []).append(l)
+
+    def units(col_lines: list[dict], gap: float = SAME_CELL_GAP) -> list[str]:
+        """칸 안의 글을 글머리표 · 문단(gap 넘는 간격) 단위로 묶는다."""
+        out: list[list[str]] = []
+        bullet, last_y = None, None
+        for l in col_lines:
+            if l["kind"] == "bullet":
+                bullet = l["text"].strip()
+                continue
+            if bullet is not None or not out or (last_y is not None and l["y0"] - last_y > gap):
+                out.append([f"{bullet} {l['text']}" if bullet else l["text"]])
+            else:
+                out[-1].append(l["text"])
+            bullet, last_y = None, l["y0"]
+        return [_join(u) for u in out]
+
+    def sub_bounds(page: int) -> list[float]:
+        """값 열을 모두 가로지르지만 왼쪽 열은 비켜 가는 괘선 = 한 행 안의 하위 행 경계 (원인 · 조치 쌍).
+        원인 칸에만 있는 선(레이저 444쪽 630.0, 조치 칸은 두 원인에 걸친 한 칸)은 하위 행 경계가 아니다."""
+        page_rules = (rules or {}).get(page) or []
+        bounds = row_bounds(page)  # 표 오른쪽 끝 = 행 경계와 같은 높이 괘선들의 끝 (칸마다 끊겨 있을 수 있다)
+        right = max((r[2] for r in page_rules if any(abs(r[0] - b) < 1 for b in bounds)), default=0.0)
+        out = []
+        for r in page_rules:
+            if col_xs[1] - 25 <= r[1] <= col_xs[1] + 2:
+                same_y = [o[2] for o in page_rules if abs(o[0] - r[0]) < 1]
+                if max(same_y) >= right - 5:
+                    out.append(r[0])
+        return sorted(set(out))
+
+    def emit(head: str, value_lines: list[dict], scope: str | None) -> None:
+        cols: dict[int, list[dict]] = {}
+        for l in sorted(value_lines, key=lambda l: (l["pdf_page"], l["y0"], l["x0"])):
+            cols.setdefault(col_of(l["x0"]), []).append(l)
+        col_units = {c: units(ls) for c, ls in sorted(cols.items()) if 0 < c <= len(labels)}
+        if not any(col_units.values()):
+            return
+        meta = {"pdf_page": value_lines[0]["pdf_page"], "printed_page": value_lines[0]["printed_page"]}
+        # 값 조각: 열마다 단위를 이어 붙이되, ROW_MAX_CHARS를 넘으면 나눈다 (조각마다 행 제목)
+        parts: list[str] = []
+        for c, us in col_units.items():
+            label = f"{labels[c - 1]}: " if len(labels) > 1 else ""
+            cur = ""
+            for u in us:
+                if cur and len(head) + len(cur) + len(u) > ROW_MAX_CHARS:
+                    parts.append(cur)
+                    cur = label + u
+                else:
+                    cur = f"{cur} {u}" if cur else label + u
+            if cur:
+                parts.append(cur)
+        if len(labels) > 1:  # 열이 여럿이면 짧은 열끼리는 한 조각으로 (원인 / 조치)
+            merged: list[str] = []
+            for p in parts:
+                if merged and len(head) + len(merged[-1]) + len(p) <= ROW_MAX_CHARS:
+                    merged[-1] += f" / {p}"
+                else:
+                    merged.append(p)
+            parts = merged
+        for p in parts:
+            pieces.append({"text": f"{head}: {p}" if head else p, "scope": scope, **meta})
+
+    pieces: list[dict] = []
+    prev_head = ""
+    carry: dict[int, str] = {}  # 열 → 쪽 끝에서 열린 모델 전용 항목의 범위
+    for key in sorted(grouped):
+        row_lines = grouped[key]
+        head_lines = [l for l in row_lines if col_of(l["x0"]) == 0]
+        value_lines = [l for l in row_lines if col_of(l["x0"]) > 0]
+        head_units = [u.removeprefix("• ").removeprefix("- ").strip() for u in units(head_lines, HEAD_LINE_GAP)]
+        head = " / ".join(u for u in head_units if u) or prev_head
+        prev_head = head
+        # 하위 행 안에 모델 목록 줄("(DCP-T530DW/…" "DCP-T735DW)")이 있으면 그 하위 행만 해당 모델 전용 조각으로
+        # (잉크젯 299쪽 [No Paper Fed]: 수동 급지 슬롯 원인 · 조치는 DCP-T530DW/T730DW 계열만)
+        subs = sub_bounds(key[0])
+        by_sub: dict[int, list[dict]] = {}
+        for l in value_lines:
+            by_sub.setdefault(sum(b <= l["y0"] + 1 for b in subs), []).append(l)
+        scoped: list[tuple[str, list[dict]]] = []
+        common: list[dict] = []
+        new_carry: dict[int, str] = {}
+        for _, sub_lines in sorted(by_sub.items()):
+            by_col: dict[int, list[dict]] = {}
+            for l in sorted(sub_lines, key=lambda l: (l["y0"], l["x0"])):
+                by_col.setdefault(col_of(l["x0"]), []).append(l)
+            listed = [l for l in sub_lines if _is_model_list(l)]
+            if listed and any(_trailing_list(ls) for ls in by_col.values()):
+                # 칸 글 뒤에 붙은 모델 목록 → 하위 행 전체가 그 모델 전용
+                scoped.append(("/".join(_codes([l["text"] for l in listed])), [l for l in sub_lines if l not in listed]))
+                continue
+            # 칸 맨 앞(글머리표 · 문단 첫 줄)의 모델 목록 → 그 항목만 해당 모델
+            # (레이저 495쪽 "• HL-L2464DW/…" WLAN 복구 절차, 잉크젯 360쪽 "(DCP-T530DW/…)" · "(MFC-T930DW/…)" 문단)
+            for c, ls in by_col.items():
+                rest, items = _scoped_items(ls)
+                if rest and carry.get(c) and not head_lines:  # 앞 쪽에서 넘어온 항목의 나머지 (레이저 443 → 444쪽)
+                    scoped.append((carry[c], rest))
+                    rest = []
+                common.extend(rest)
+                for i, item in enumerate(items):
+                    lead = [l for l in item if _is_model_list(l)]
+                    codes = _codes([l["text"] for l in lead])
+                    if codes and _lead_only(item, lead):
+                        scoped.append(("/".join(codes), [l for l in item if l not in lead]))
+                        if i == len(items) - 1:
+                            new_carry[c] = "/".join(codes)
+                    else:
+                        common.extend(item)
+        carry = new_carry
+        if common and len(labels) > 1:  # 원인 | 조치: 하위 행마다 한 줄 (원인과 조치의 짝을 지킨다)
+            keep = {id(l) for l in common}
+            for _, sub_lines in sorted(by_sub.items()):
+                if any(id(l) in keep for l in sub_lines):
+                    emit(head, [l for l in sub_lines if id(l) in keep], None)
+        elif common:  # 문제 | 제안: 제안 칸 안의 구분선은 같은 행의 이어지는 제안
+            emit(head, common, None)
+        for scope, sub_lines in scoped:
+            note = f" ({', '.join(scope.split('/'))})"
+            if sub_lines:
+                emit(f"{head}{note}", sub_lines, scope)
+    return pieces
+
+
+def rows(lines: list[dict], rules: dict[int, list] | None = None) -> list[dict]:
     """표 줄 → 조각 목록. 조각 = {"text", "scope"("A/B/C" 모델 목록 또는 None), "pdf_page", "printed_page"}.
 
     scope가 None이면 그 표가 속한 구간의 적용 모델을 그대로 쓴다.
@@ -152,6 +401,9 @@ def rows(lines: list[dict]) -> list[dict]:
     """
     if any(DIRECTION.match(l["text"].strip()) for l in lines):
         return _direction_rows(lines)
+    header = _header_band(lines)
+    if header:  # 문제 해결 장 표 (rules: 쪽 → 가로 괘선, parse_pdf.page_rules)
+        return _header_table_rows(lines, header, rules)
     cols = _columns(lines)
     bullets = [l["x0"] for l in lines if l["kind"] == "bullet" and l["text"] == "•"]  # "-"는 '없음' 표시
     value_x = min(bullets) if bullets else cols[-1]

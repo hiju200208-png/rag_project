@@ -75,3 +75,14 @@ def test_raw_spans_keep_spaces_and_body_text():
     from src.data.parse_pdf import raw_spans
     assert len(raw_spans(raw_line(9.5, "일반 용지, 재생 용지", gap=0))) == 1  # 칸 경계 없음
     assert len(raw_spans(raw_line(10.0, "본문 문장", "다음 낱말"))) == 1  # 본문 글자 크기는 나누지 않음
+
+
+# ---- 세로 괘선 자리 (잉크젯 298쪽: 원인 칸과 조치 칸이 띄어쓰기 하나를 사이에 두고 한 줄로 나옴)
+def test_line_vcuts_marks_rule_after_space_only():
+    from src.data.parse_pdf import line_vcuts, raw_spans
+    spans = raw_spans(raw_line(9.5, "원인 문장. 조치 문장", gap=0, x0=187.5))
+    # 글자 폭 5pt: "조"는 187.5 + 7*5 = 222.5에서 시작. 괘선 x=220 (글자 높이 77~88에 걸침)
+    assert line_vcuts(spans, [(220.0, 40.0, 100.0)]) == [[7, 222.5]]
+    assert line_vcuts(spans, [(220.0, 100.0, 140.0)]) == []  # 괘선이 다른 행 높이
+    assert line_vcuts(spans, [(205.0, 40.0, 100.0)]) == []  # 낱말 중간("문|장")을 지나는 선 (그림 선)
+    assert line_vcuts(raw_spans(raw_line(10.0, "본문 다음 낱말", gap=0, x0=187.5)), [(220.0, 40.0, 100.0)]) == []

@@ -56,6 +56,17 @@ SCOPE_ONLY = re.compile(r"^\(?[\s/]*((DCP|MFC|HL)-[A-Z0-9]+[\s/]*)+\)?$")  # 괄
 # 각주 목록의 번호 줄 (왼쪽 여백의 작은 숫자 하나: 잉크젯 459쪽 "4" 6.4pt). 괄호 모델 범위는 그 각주에서 끝난다
 FOOTNOTE_NO_MAX_SIZE = 7.2
 FOOTNOTE_NO_MAX_X = 60
+# 그림 속 예시 글자 (레이저 475~478쪽 「인쇄 품질 개선」 표 왼쪽 열의 "ABCDEFGH" "abcdefghijk", 8.7~9.0pt · 1.5pt).
+# 본문으로 두면 표가 그 자리에서 끊겨 행이 두 청크로 나뉘고 뒤 청크가 빈 행 제목(": …")으로 시작한다.
+FIGURE_SAMPLE = re.compile(r"[A-Za-z][A-Za-z0-9 .]{3,}")
+FIGURE_SAMPLE_MAX_SIZE = 9.3
+# 쪽 제목 "수신 팩스 인쇄 (팩스 기능이 있는 모델의 경우)" (잉크젯 350쪽): 팩스는 MFC 모델에만 있다
+FAX_ONLY = "팩스 기능이 있는 모델"
+
+
+def is_figure_sample(line: dict) -> bool:
+    return (line["kind"] == "body" and line.get("size", 99) < FIGURE_SAMPLE_MAX_SIZE
+            and FIGURE_SAMPLE.fullmatch(line["text"].strip()) is not None)
 
 
 def is_footnote_number(line: dict) -> bool:
@@ -149,6 +160,23 @@ REGION_CAPTION = re.compile(r"^\S.{0,18}의 경우$")
 TABLE_TITLE_SIZE = (11.0, 13.5)  # 표 바로 위 제목 줄 (본문 10pt보다 크고 쪽 제목 14.5pt보다 작음, 실측 12.7)
 
 
+def is_table_caption(lines: list[dict], i: int) -> bool:
+    """본문 크기(10pt) 짧은 줄 바로 아래(30pt 이내)가 문제 해결 표 머리글("문제 | 제안")이면 그 표의 제목.
+
+    레이저 480~482쪽 「팩스 수신」 「팩스 송신」 「수신한 팩스 인쇄」는 잉크젯(12.5pt 소제목)과 달리 본문 크기라
+    section에 남지 않아, 송신 표 행과 수신 표 행을 구분할 단서가 없었다.
+    """
+    l = lines[i]
+    nxt = lines[i + 1] if i + 1 < len(lines) else None
+    text = l["text"].strip()
+    if l["kind"] != "body" or l.get("size", 0) >= TABLE_TITLE_SIZE[0] or nxt is None:
+        return False
+    if not text or len(text) > 30 or text.endswith((".", "다", ":")) or text.startswith(("•", "-")):
+        return False
+    return (nxt["kind"] == "small" and nxt["text"].strip() in table_rows.HEADER_FIRST
+            and 0 < nxt["y0"] - l["y0"] < 30)
+
+
 def _table_title(prev: dict | None, first: dict) -> str | None:
     """표 바로 위(40pt 이내, 같은 쪽)의 짧은 제목 줄. 예: 레이저 52쪽 "지원되는 문서 크기" → 길이 · 너비 · 무게 표.
 
@@ -220,6 +248,7 @@ def build(doc_meta: dict) -> list[Chunk]:
     start = first_content_page(toc)
 
     chunks: list[Chunk] = []
+    rules_by_page: dict[int, list] = {}  # 쪽 → 가로 괘선 (table_rows가 문제 해결 표의 행을 나눌 때 쓴다)
     state = {"crumb": None, "title": None, "related": None, "model_heading": None, "heading": None,
              "inline": None, "inline_open": False, "feature": None}
     buf: list[dict] = []  # 각 줄에 pdf_page·printed_page를 붙여 담는다
@@ -234,6 +263,8 @@ def build(doc_meta: dict) -> list[Chunk]:
             buf = []
             return
         models = applicable_models(doc_id, state["related"], state["model_heading"], state["inline"], state["feature"])
+        if FAX_ONLY in (state["title"] or "") or FAX_ONLY in (state["heading"] or ""):
+            models = [m for m in models if m.startswith("MFC-")]
         if not models:  # 범위 밖 모델 전용 구간
             buf = []
             return
@@ -283,7 +314,7 @@ def build(doc_meta: dict) -> list[Chunk]:
                     continue
                 common: list[dict] = []
                 prefix = " › ".join(x for x in (title, caption) if x)
-                for piece in table_rows.rows(part) + [None]:
+                for piece in table_rows.rows(part, rules_by_page) + [None]:
                     if piece is not None and prefix:
                         piece = {**piece, "text": f"{prefix} › {piece['text']}"}
                     if (piece is not None and piece["scope"] is None
@@ -308,9 +339,10 @@ def build(doc_meta: dict) -> list[Chunk]:
         for page in map(json.loads, f):
             if page["pdf_page"] < start:
                 continue
-            for l in page["lines"]:
+            rules_by_page[page["pdf_page"]] = page.get("rules") or []
+            for i, l in enumerate(page["lines"]):
                 kind = l["kind"]
-                if kind in ("page_number", "callout"):
+                if kind in ("page_number", "callout") or is_figure_sample(l):
                     continue
                 if kind == "breadcrumb":
                     state["crumb"] = re.sub(r"\s+", " ", l["text"].removeprefix("Home > ")).strip()
@@ -340,6 +372,9 @@ def build(doc_meta: dict) -> list[Chunk]:
                     prev_title_y = l["y0"]
                     continue
                 prev_title_y = None
+                if is_table_caption(page["lines"], i):  # 문제 해결 표 바로 위 제목 → 소제목 (section에 붙는다)
+                    l = {**l, "kind": "heading"}
+                    kind = "heading"
                 if kind == "model_heading":
                     flush()
                     state.update(model_heading=l["text"].rstrip("/"), heading=None, inline=None, inline_open=False,
@@ -347,7 +382,7 @@ def build(doc_meta: dict) -> list[Chunk]:
                     skipping = False
                     continue
                 if kind == "heading":
-                    if re.fullmatch(r"[a-z]", l["text"]):  # 그림 속 a, b, c 표시
+                    if re.fullmatch(r"[a-z]", l["text"]) or not re.search(r"\w", l["text"]):  # 그림 속 a, b, c · 제어 문자(레이저 477쪽 U+0014)
                         continue
                     if state["inline"]:  # 괄호 범위는 소제목·경고 상자 앞에서 끝난다
                         flush()
