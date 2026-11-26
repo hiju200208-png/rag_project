@@ -11,17 +11,45 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.common import config, usage_audit
 from src.common.model_codes import extract
+from src.common.schemas import ABSTAIN_STATUSES, ERROR_STATUSES
 from src.generation import integration
 from src.generation.answer import _context, _context_limit, _select_context
 from src.retrieval import runtime, telemetry
 from src.retrieval.corpus import chunks_fingerprint
 
+
+
+def run_manifest(bundle):
+    """Reproduce the active configuration without copying secrets or .env."""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=config.ROOT,
+                                       text=True, encoding="utf-8").strip()
+    settings = config.GENERATION
+    safe_keys = {"provider", "model", "prompt_version", "temperature", "timeout_s",
+                 "max_completion_tokens", "max_context_chunks",
+                 "max_context_chunks_comparison", "max_retries"}
+    return {
+        "git_sha": git("rev-parse", "HEAD"),
+        "tracked_worktree_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "generation": {k: v for k, v in settings.items()
+                       if (k in safe_keys or k.startswith(("day4_", "pr86_")))
+                       and (v is None or type(v) in {str, bool, int, float})},
+        "verified_evidence_pin": settings["verified_context_fingerprint"],
+        "verified_bundle_fingerprint": bundle.fingerprint,
+        "remote_pinned": os.environ.get("RAG_DAY4_REMOTE_PINNED") == "1",
+        "retrieval": config.RETRIEVAL["B_hybrid"],
+        "retrieval_method": "B_hybrid",
+        "index_backend": runtime.backend(),
+        "comparison_override": {"day4_scoped_context": [False, True]},
+    }
 
 
 def mock_dispatch(question, ids, store, models, limit, required, fragments):
@@ -61,6 +89,11 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
           usage_audit.capture("offline-mock", path=Path("unused"), store=events.extend)):
         result = answer_module.answer(question, config="B_hybrid")
     attempts = trace.context_attempts
+    if result.status in ERROR_STATUSES:
+        raise ValueError(f"mock production path failed: {result.status.value}")
+    if not prompts and not attempts and result.status in ABSTAIN_STATUSES:
+        return {"status": "no_dispatch_abstention", "answer_status": result.status.value,
+                "attempts": []}
     if not prompts or len(prompts) != len(attempts):
         raise ValueError("mock SDK dispatch was not fully observed")
     if list(result.retrieved_chunk_ids) != list(ids):
@@ -74,15 +107,18 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
         rendered = _context(store.get_many(attempt["chunk_ids"]))
         exact = (hashlib.sha256(rendered.encode("utf-8")).hexdigest() == attempt["content_sha256"]
                  and rendered in prompt)
+        if not exact and attempt["policy"] in {"baseline", "scoped_original", "compound_ranked",
+                                                "verified_conditional"}:
+            raise ValueError("original Context hash or prompt inclusion mismatch")
         checks.append({"phase": attempt["phase"], "chunk_ids": attempt["chunk_ids"],
                        "policy": attempt["policy"], "compressed": attempt["compressed"],
                        "prompt_sha256": attempt["prompt_sha256"],
                        "context_sha256": attempt["content_sha256"],
                        "exact_original_context_verified": exact,
-                       "required_ids_present": [cid in attempt["chunk_ids"] for cid in required],
+                       "required_ids_present": [cid in attempt["chunk_ids"] if exact else None for cid in required],
                        "required_fragments_present": [fragment in rendered if exact else None
                                                       for fragment in fragments]})
-    return checks
+    return {"status": "dispatched", "answer_status": result.status.value, "attempts": checks}
 
 
 def replay(row, store, *, check_dispatch=False):
@@ -98,8 +134,10 @@ def replay(row, store, *, check_dispatch=False):
         raise ValueError("context_limit must be 1-10")
     ranked = store.get_many(ids)
     baseline = _select_context(ranked, limit)
-    required = tuple(row.get("required_chunk_ids", ()))
-    fragments = tuple(row.get("required_text_fragments", ()))
+    required = row.get("required_chunk_ids", [])
+    fragments = row.get("required_text_fragments", [])
+    if not isinstance(required, list) or not isinstance(fragments, list):
+        raise ValueError("required IDs and text fragments must be arrays")
     if not all(isinstance(x, str) and x for x in (*required, *fragments)):
         raise ValueError("required IDs and text fragments must be nonempty strings")
     store.get_many(required)
@@ -124,7 +162,7 @@ def replay(row, store, *, check_dispatch=False):
                 "fingerprint": selected.fingerprint,
             }
             if check_dispatch:
-                outputs["on" if enabled else "off"]["mock_sdk_attempts"] = mock_dispatch(
+                outputs["on" if enabled else "off"]["mock_sdk"] = mock_dispatch(
                     question, ids, store, models, limit, required, fragments)
     finally:
         config.GENERATION["day4_scoped_context"] = original_flag
@@ -152,12 +190,16 @@ def main():
     fingerprint = chunks_fingerprint(store.all())
     if fingerprint != args.expected_fingerprint:
         raise SystemExit("Corpus fingerprint mismatch; no replay performed.")
-    integration.load_bundle()  # Verify the existing pin before selecting any source.
+    bundle = integration.load_bundle()  # Verify the existing pin before selecting any source.
+    manifest = run_manifest(bundle)
+    if args.input.resolve() == args.output.resolve():
+        raise SystemExit("Input and output paths must differ.")
     with args.input.open(encoding="utf-8") as src:
         rows = [replay(json.loads(line), store, check_dispatch=args.mock_dispatch) for line in src if line.strip()]
     if not rows:
         raise SystemExit("Empty replay input.")
     payload = {
+        "run_manifest": manifest,
         "corpus_count": len(store),
         "corpus_fingerprint": fingerprint,
         "case_count": len(rows),
