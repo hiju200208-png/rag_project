@@ -15,7 +15,22 @@ _ROW_LABELS = {
     'quality': r'송신된\s*팩스(?:의)?\s*품질(?:이|가)?\s*좋지\s*않',
     'failure': r'팩스(?:를|는)?\s*송신할\s*수\s*없',
 }
-_OUTGOING = r'송신|발신|전송|보낸|보내|수신자|상대방'
+# A recipient or counterparty alone does not establish who sent the fax.
+_OUTGOING = r'송신|발신|전송|보낸|보냈|보내|보냅'
+_INCOMING = (
+    r'수신한\s*팩스|받은\s*팩스|팩스\s*수신\s*시|'
+    r'(?:상대방|외부|다른\s*(?:사람|기기|장치|곳)|거래처)(?:이|가|에서|에게서|으로부터|로부터)\s*(?:보낸|보냈|보내|송신|발신|전송)|'
+    r'(?:팩스(?:를|는)?\s*)?(?:받아\s*(?:보|봤)|수신해\s*(?:보|봤))|'
+    r'팩스(?:를|가|는)?\s*(?:받았|수신했|수신됐|수신되었)'
+)
+# Reject absence of the symptom, not negative predicates that define a fault
+# (e.g. poor quality or failure to send). Scope to the matched symptom.
+_SYMPTOM_ABSENT = (
+    r'^\s*(?:이|가|은|는|도|을|를)?\s*(?:전혀\s*|더\s*이상\s*|아예\s*)?'
+    r'(?:(?:나타나|발생하|보이|생기|나오|관찰되|확인되|발견되|실패하|저하되|되지)\s*지\s*않|'
+    r'안\s*(?:나타나|보이|보인|생기|생긴|나오|나온|발생|나타났|보여|생겨|나와|되)|'
+    r'없|아니|아닌|정상)'
+)
 _VOIP = r'(?<![A-Za-z0-9])VoIP(?![A-Za-z0-9])'
 
 
@@ -30,7 +45,7 @@ def classify(question: str) -> tuple[str, str, bool] | None:
     clauses = re.split(r'[.!?。？!\n]+|\s(?:한편|반면|그리고|별도로)\s', question)
     hits: dict[str, str] = {}
     for clause in clauses:
-        if re.search(r'수신한\s*팩스|받은\s*팩스|팩스\s*수신\s*시', clause):
+        if re.search(_INCOMING, clause):
             return None
         if not re.search(_OUTGOING, clause):
             continue
@@ -39,7 +54,9 @@ def classify(question: str) -> tuple[str, str, bool] | None:
             return None
         if kinds:
             kind = kinds[0]
-            if kind in hits or re.search(r'아닌|아니라|없(?:이|음)|발생하지\s*않', clause):
+            match = re.search(_CASES[kind], clause, re.I)
+            if (kind in hits or re.search(r'아닌|아니라|없(?:이|음)|발생하지\s*않', clause)
+                    or re.search(_SYMPTOM_ABSENT, clause[match.end():])):
                 return None
             hits[kind] = clause
     if len(hits) != 2:
