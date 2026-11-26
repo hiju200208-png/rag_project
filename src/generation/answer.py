@@ -356,7 +356,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
         if not cited:
             return False
         plain_claim = INLINE_CITATION_RE.sub("", claim)
-        if not _numeric_pairs_are_supported(plain_claim, cited):
+        if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models):
             return False
         # A shared chunk can contain separate rows for several models. A number
         # found anywhere in that chunk does not establish which model owns it.
@@ -375,7 +375,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             else:
                 continue
             if NUMBER_RE.search(numeric_claim) and not _numeric_pairs_are_supported(
-                numeric_claim, cited, model=model
+                numeric_claim, cited, model=model, requested_models=requested_models
             ):
                 return False
         for model in requested_models:
@@ -768,7 +768,9 @@ def _numeric_text_for_model(chunk, model: str) -> str:
     return selected_text
 
 
-def _numeric_pairs_are_supported(claim: str, chunks, *, model: str | None = None) -> bool:
+def _numeric_pairs_are_supported(
+    claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None,
+) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
     cited_texts = [
         _normalize_numeric_text(
@@ -808,7 +810,23 @@ def _numeric_pairs_are_supported(claim: str, chunks, *, model: str | None = None
             if supported:
                 break
         clause = _clause_at(normalized_claim, match.start())
-        if not supported and not _is_derived_value(number, unit, derivation_texts, clause):
+        count_difference = (
+            requested_models and len(requested_models) >= 2
+            and re.search(rf"차이[^\d]*{re.escape(number)}", clause)
+            and any(COUNT_PRODUCT_RE.search(chunk.text) for chunk in chunks)
+        )
+        if count_difference:
+            if not _count_product_is_supported(
+                number, unit, clause, chunks, model=model, requested_models=requested_models,
+            ):
+                return False
+            continue
+        if not supported and not (
+            _is_derived_value(number, unit, derivation_texts, clause)
+            or _count_product_is_supported(
+                number, unit, clause, chunks, model=model, requested_models=requested_models,
+            )
+        ):
             return False
     return True
 
@@ -827,6 +845,79 @@ DERIVED_NON_LABEL_TOKENS = {
     "ppm", "ipm", "dpi", "mm", "cm", "kg", "kw", "db", "mb", "gb", "bps",
     "페이지", "시간", "차이", "합계",
 }
+COUNT_PRODUCT_RE = re.compile(
+    r"(?<![\d.])(?P<count>\d+(?:[.,]\d+)*)\s*(?P<unit>노즐|개|매|페이지)\s*[x×]\s*"
+    r"(?P<groups>\d+(?:[.,]\d+)*)\b",
+    re.IGNORECASE,
+)
+
+
+def _count_product_is_supported(
+    number: str, unit: str, clause: str, chunks, *,
+    model: str | None, requested_models: list[str] | None,
+) -> bool:
+    """Verify count multiplication against the cited row's item and model list."""
+    if not (re.search(r"[x×]\s*\d+\s*=", clause, re.IGNORECASE)
+            or any(marker in clause for marker in DERIVED_VALUE_MARKERS)):
+        return False
+    target = _as_float(number)
+    if target is None:
+        return False
+    claim_tokens = _word_tokens(clause) - DERIVED_NON_LABEL_TOKENS
+    scoped: dict[str, list[tuple[float, int]]] = {}
+    for chunk in chunks:
+        for row in chunk.text.splitlines():
+            products = list(COUNT_PRODUCT_RE.finditer(row))
+            if not products:
+                continue
+            label_score = len(claim_tokens & _word_tokens(row[:products[0].start()]))
+            for index, match in enumerate(products):
+                allowed_units = {
+                    "노즐": {"", "개", "노즐"},
+                    "개": {"", "개"},
+                    "매": {"", "개", "매"},
+                    "페이지": {"", "개", "페이지"},
+                }[match.group("unit").lower()]
+                if unit not in allowed_units:
+                    continue
+                end = products[index + 1].start() if index + 1 < len(products) else len(row)
+                named_models = {name.upper() for name in MODEL_CODE_RE.findall(row[match.end():end])}
+                owners = named_models or (
+                    set(chunk.applicable_models) if not MODEL_CODE_RE.search(row) else set()
+                )
+                count = _as_float(match.group("count"))
+                groups = _as_float(match.group("groups"))
+                if count is None or groups is None:
+                    continue
+                for owner in owners:
+                    scoped.setdefault(owner, []).append((count * groups, label_score))
+    if not scoped:
+        return False
+    best_score = max(score for values in scoped.values() for _, score in values)
+    scoped = {
+        owner: [value for value, score in values if not best_score or score == best_score]
+        for owner, values in scoped.items()
+    }
+    models = requested_models or ([model] if model else [])
+    if len(models) >= 2 and re.search(rf"차이[^\d]*{re.escape(number)}", clause):
+        return any(
+            abs(abs(a - b) - target) < 1e-6
+            for index, left in enumerate(models)
+            for right in models[index + 1:]
+            for a in scoped.get(left, ())
+            for b in scoped.get(right, ())
+        )
+    if len(models) >= 2 and re.search(rf"(?:합계|합쳐)[^\d]*{re.escape(number)}", clause):
+        return any(
+            abs(a + b - target) < 1e-6
+            for index, left in enumerate(models)
+            for right in models[index + 1:]
+            for a in scoped.get(left, ())
+            for b in scoped.get(right, ())
+        )
+    if model and MODEL_CODE_RE.search(clause):
+        return any(abs(value - target) < 1e-6 for value in scoped.get(model, ()))
+    return any(abs(value - target) < 1e-6 for name in models for value in scoped.get(name, ()))
 
 
 def _is_derived_value(number: str, unit: str | None, cited_texts: list[str], clause: str) -> bool:

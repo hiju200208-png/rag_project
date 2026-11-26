@@ -1452,6 +1452,72 @@ def test_spaced_slash_model_lists_keep_trailing_nozzle_values():
     )
 
 
+def test_count_product_difference_uses_requested_models_and_blocks_swaps():
+    a, b, same_group = "DCP-T530DW", "DCP-T830DW", "MFC-T930DW"
+    c = chunk("MAN-INKJET-CVT830#p456#01")
+    c.applicable_models = [a, b, same_group]
+    c.text = (
+        "프린트 헤드 › 흑백: 피에조, 210 노즐 x 1 포함\n"
+        "프린트 헤드 › 컬러: 피에조, 70 노즐 x 3 포함 "
+        "(DCP-T530DW/DCP-T535DW/ DCP-T536DW) "
+        "피에조, 210 노즐 x 3 포함 "
+        "(DCP-T730DW/DCP-T735DW/DCP-T830DW/MFC-T930DW)"
+    )
+    correct = (
+        f"{a} 컬러 노즐 70 x 3 = 210개. [{c.chunk_id}]\n"
+        f"{b} 컬러 노즐 210 x 3 = 630개. [{c.chunk_id}]\n"
+        f"두 모델의 컬러 노즐 수 차이는 420개. [{c.chunk_id}]"
+    )
+    swapped = correct.replace(f"{a} 컬러 노즐 70 x 3 = 210개", "SWAP")
+    swapped = swapped.replace(f"{b} 컬러 노즐 210 x 3 = 630개", f"{b} 컬러 노즐 70 x 3 = 210개")
+    swapped = swapped.replace("SWAP", f"{a} 컬러 노즐 210 x 3 = 630개")
+    wrong_difference = correct.replace("차이는 420개", "차이는 419개")
+    source_value_as_difference = correct.replace("차이는 420개", "차이는 210개")
+    one_line = correct.replace(f". [{c.chunk_id}]\n", ", ")
+    wrong_item = correct.replace(f"{b} 컬러 노즐 210 x 3 = 630개", f"{b} 흑백 노즐 210 x 3 = 630개")
+    same_group_difference = (
+        f"{b} 컬러 노즐 210 x 3 = 630개. [{c.chunk_id}]\n"
+        f"{same_group} 컬러 노즐 210 x 3 = 630개. [{c.chunk_id}]\n"
+        f"두 모델의 컬러 노즐 수 차이는 420개. [{c.chunk_id}]"
+    )
+
+    assert module._claims_are_grounded(correct, [a, b], [c])
+    assert module._claims_are_grounded(one_line, [a, b], [c])
+    assert not module._claims_are_grounded(swapped, [a, b], [c])
+    assert not module._claims_are_grounded(wrong_difference, [a, b], [c])
+    assert not module._claims_are_grounded(source_value_as_difference, [a, b], [c])
+    assert not module._claims_are_grounded(wrong_item, [a, b], [c])
+    assert not module._claims_are_grounded(same_group_difference, [b, same_group], [c])
+
+
+def test_count_product_difference_passes_answer_pipeline(monkeypatch):
+    a, b = "DCP-T530DW", "DCP-T830DW"
+    c = chunk("MAN-INKJET-CVT830#p456#01")
+    c.applicable_models = [a, b]
+    c.text = (
+        "프린트 헤드 › 컬러: 피에조, 70 노즐 x 3 포함 (DCP-T530DW) "
+        "피에조, 210 노즐 x 3 포함 (DCP-T830DW)"
+    )
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    calls = []
+
+    def generation(prompt):
+        calls.append(prompt)
+        return module.LlmReply(
+            f"{a} 컬러 노즐 70 x 3 = 210개. [{c.chunk_id}]\n"
+            f"{b} 컬러 노즐 210 x 3 = 630개. [{c.chunk_id}]\n"
+            f"두 모델의 컬러 노즐 수 차이는 420개. [{c.chunk_id}]",
+            20, 12,
+        )
+
+    monkeypatch.setattr(module, "_call_llm", generation)
+    result = module.answer(f"{a}와 {b}의 컬러 노즐 수 차이는 얼마입니까?")
+
+    assert result.status == Status.ANSWERED
+    assert result.metrics.retry_count == 0
+    assert len(calls) == 1
+
+
 def test_equal_values_with_spaced_slash_model_lists_are_not_overblocked():
     a, b = "DCP-T530DW", "MFC-T930DW"
     c = chunk("MAN-INKJET-CVT830#p461#06")
