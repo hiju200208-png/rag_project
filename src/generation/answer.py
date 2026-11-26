@@ -15,6 +15,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
 from src.common import usage_audit
+from src.generation import adf_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -28,7 +29,7 @@ INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
     r"°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
-    r"초|분|시간|페이지|쪽|매|대|개|%"
+    r"초|분|시간|페이지|쪽|매|장|대|개|m|%"
 )
 NUMBER_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(?P<number>\d+(?:[.,]\d+)*)(?![\d.])"
@@ -338,7 +339,7 @@ def _has_negative_support_marker(text: str) -> bool:
     return any(marker in without_spec_label for marker in NEGATIVE_SUPPORT_MARKERS)
 
 
-def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool:
+def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
     A model absent from an applicability list may only be used for an explicit negative-support
@@ -356,7 +357,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
         if not cited:
             return False
         plain_claim = INLINE_CITATION_RE.sub("", claim)
-        if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models):
+        if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
             return False
         # A shared chunk can contain separate rows for several models. A number
         # found anywhere in that chunk does not establish which model owns it.
@@ -375,7 +376,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks) -> bool
             else:
                 continue
             if NUMBER_RE.search(numeric_claim) and not _numeric_pairs_are_supported(
-                numeric_claim, cited, model=model, requested_models=requested_models
+                numeric_claim, cited, model=model, requested_models=requested_models, question=question
             ):
                 return False
         for model in requested_models:
@@ -458,7 +459,7 @@ PARTIAL_KEEP_FAST = 0.8  # 첫 답에서 이 비율 이상의 사실 줄이 근�
 PARTIAL_KEEP_MIN = 0.5  # 교정 답변까지 실패했을 때 부분 답변으로 내보낼 최소 비율
 
 
-def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio: float) -> str | None:
+def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio: float, *, question=None) -> str | None:
     """근거 검증을 통과한 줄만 남긴 답변. 사실 줄의 keep_ratio 이상이 남고, 남긴 답 전체가 다시 검증을 통과할 때만.
 
     통과하지 못한 줄(근거 없는 수치·항목 불일치·인용 없음)은 버린다 → 근거 없는 주장은 답에 남지 않는다.
@@ -471,15 +472,17 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
             continue
         factual += 1
         line_models = [m for m in requested_models if m in line]
+        if not line_models and len(requested_models) == 1:
+            line_models = list(requested_models)
         if not line_models and any(marker in line for marker in BOTH_MODELS_MARKERS):
             line_models = list(requested_models)
-        if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks):
+        if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks, question=question):
             kept.append(line)
             passed += 1
     if not factual or passed == factual or passed / factual < keep_ratio:
         return None
     subset = "\n".join(kept)
-    if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks):
+    if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks, question=question):
         return None
     return subset
 HEADING_MAX_CHARS = 30
@@ -769,7 +772,7 @@ def _numeric_text_for_model(chunk, model: str) -> str:
 
 
 def _numeric_pairs_are_supported(
-    claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None,
+    claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None, question=None,
 ) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
     cited_texts = [
@@ -787,7 +790,22 @@ def _numeric_pairs_are_supported(
     for match in NUMBER_RE.finditer(normalized_claim):
         number = match.group("number")
         unit = _normalize_unit(match.group("unit"))
-        answer_tokens = _word_tokens(_clause_at(normalized_claim, match.start()))
+        clause = _clause_at(normalized_claim, match.start())
+        cable_verdict = usb_cable_inputs.check(
+            number, unit, normalized_claim, question, requested_models, chunks, model=model,
+        )
+        if cable_verdict is not None:
+            if not cable_verdict:
+                return False
+            continue
+        adf_verdict = adf_inputs.check(
+            number, unit, clause, question, requested_models, chunks, model=model,
+        )
+        if adf_verdict is not None:
+            if not adf_verdict:
+                return False
+            continue
+        answer_tokens = _word_tokens(clause)
         supported = False
         for cited_text in cited_texts:
             numeric_token_sets = _numeric_clause_token_sets(cited_text)
@@ -1101,7 +1119,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 direct = store.get_many(candidate.ids)
                 if (len(direct) <= min(context_limit, 5)
                         and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
-                        and _claims_are_grounded(candidate.text, requested_models, direct)):
+                        and _claims_are_grounded(candidate.text, requested_models, direct, question=question)):
                     old_ids = tuple(ids)
                     chunks = direct
                     table_plan = candidate
@@ -1118,7 +1136,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 direct = store.get_many(candidate.ids)
                 if (len(direct) <= min(context_limit, 5)
                         and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
-                        and _claims_are_grounded(candidate.text, requested_models, direct)):
+                        and _claims_are_grounded(candidate.text, requested_models, direct, question=question)):
                     original_ids = tuple(ids)
                     chunks = direct
                     table_plan = candidate
@@ -1263,7 +1281,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 # exact source result only if the original verifier agrees.
                 certifier = decision_reasoning if decision_plan else table_reasoning
                 certified = certifier.certify(question, requested_models, chunks, ranked_ids=ids)
-                if (certified == table_plan and _claims_are_grounded(certified.text, requested_models, chunks)
+                if (certified == table_plan and _claims_are_grounded(certified.text, requested_models, chunks, question=question)
                         and set(certified.ids) == {c.chunk_id for c in _cited_chunks(certified.text, chunks)}):
                     telemetry.record_claim_recovery({"phase": phase, "reason": "typed_condition_certified" if decision_plan else "typed_table_certified",
                         "source_ids": list(certified.ids), "fields": list(certified.request.fields)})
@@ -1276,7 +1294,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 # Independent source checks do not bypass the existing
                 # grounding contract. A failed check preserves baseline.
                 if (_cited_chunks(repair.text, chunks)
-                        and _claims_are_grounded(repair.text, requested_models, chunks)):
+                        and _claims_are_grounded(repair.text, requested_models, chunks, question=question)):
                     text = repair.text
                     reason = "repaired"
                 else:
@@ -1466,7 +1484,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                           insufficient=_is_insufficient(normalized))
         cleaned, checked_models = _without_missing_value_lines(question, normalized, requested_models)
         if (_is_insufficient(normalized) or not cleaned or not _cited_chunks(cleaned, wider)
-                or not _claims_are_grounded(cleaned, checked_models, wider)):
+                or not _claims_are_grounded(cleaned, checked_models, wider, question=question)):
             return insufficient_result()
         reply = LlmReply(cleaned, checked.input_tokens, checked.output_tokens)
         cleaned_reply, grounding_models = cleaned, checked_models
@@ -1487,7 +1505,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if (derived_plan is not None and text == derived_plan.text
                 and tuple(models) == tuple(requested_models)):
             return derived_reasoning.verify_exact(derived_plan, question, requested_models, evidence, ranked_ids=ids)
-        return _claims_are_grounded(text, models, evidence)
+        return _claims_are_grounded(text, models, evidence, question=question)
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
     first_failed = not evidence_chunks or not grounded(
@@ -1495,13 +1513,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     )
     if first_failed:
         # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
-        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_FAST)
+        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_FAST, question=question)
         if subset:
             reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
             evidence_chunks = _cited_chunks(subset, chunks)
             first_failed = False
     if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
-        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+        subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
         if not subset:
             return grounding_error_result("근거 검증 실패 후 교정 재시도를 시작할 시간이 부족합니다")
         reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
@@ -1526,13 +1544,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             # 교정 답이 비면 첫 답에서 근거를 통과한 줄로 부분 답변, 없으면 근거 검증 실패(→ API 보류)
             input_tokens += exc.input_tokens
             output_tokens += exc.output_tokens
-            subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN)
+            subset = _grounded_subset(reply.text, requested_models, chunks, PARTIAL_KEEP_MIN, question=question)
             if not subset:
                 return grounding_error_result("교정 답변이 비어 있고 첫 답변도 근거 검증을 통과하지 못했습니다")
             corrected = LlmReply(text=subset, input_tokens=0, output_tokens=0)
         except GenerationBudgetExhausted:
             retry_count -= 1
-            subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+            subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
             if not subset:
                 return grounding_error_result("교정 호출 예산 부족")
             corrected = LlmReply(subset, 0, 0)
@@ -1561,7 +1579,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if _is_insufficient(corrected.text):
             # #86 recovery idea, but retain only the independently rechecked
             # original subset; never relax the existing grounding threshold.
-            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN)
+            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
                       if integration.enabled() else None)
             if not subset:
                 return insufficient_result()
@@ -1582,8 +1600,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             corrected.text, corrected_models, chunks
         ):
             # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
-            subset = (_grounded_subset(corrected.text, corrected_models, chunks, PARTIAL_KEEP_MIN)
-                      or _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN))
+            subset = (_grounded_subset(corrected.text, corrected_models, chunks, PARTIAL_KEEP_MIN, question=question)
+                      or _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question))
             if not subset:
                 return grounding_error_result("교정 답변도 출처 또는 주장별 근거 검증을 통과하지 못했습니다")
             corrected = LlmReply(text=subset, input_tokens=corrected.input_tokens,
