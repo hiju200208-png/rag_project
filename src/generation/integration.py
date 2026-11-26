@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 from src.common import config
 from src.retrieval.context_requirements import context_requirements
 from src.retrieval import compound_context, fax_context, scoped_evidence
-from src.retrieval.query_understanding import analyze
+from src.retrieval.query_understanding import RELATIONS, analyze
 from src.retrieval.verified_context import prepare_bundle, pack_verified_conditional
 
 
@@ -176,15 +177,20 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
         return existing
     analysis = analyze(question)
     kind = scoped_evidence.classify(question)
-    if kind == "table_reference" and "mutually_exclusive" in analysis.relation_types:
-        # Exempt only the handset alternative; other contrasts survive analysis.
-        normalized = scoped_evidence.handset_action(question)
-        if normalized != question:
-            analysis = analyze(normalized)
+    blocked_relations = set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"}
+    # The generic analyzer treats "대신" as feature mutual exclusion.
+    # A handset-lifting alternative is a single table operation, not a
+    # feature combination. Relax only this local gate, never global analysis.
+    if kind == "table_reference" and blocked_relations == {"mutually_exclusive"}:
+        remainder, count = re.subn(
+            r"(?:송수화기|수화기)(?:를)?\s*(?:드는\s*(?:것\s*)?)?대신(?:하여|해)?",
+            "송수화기", question)
+        if count == 1 and not RELATIONS["mutually_exclusive"].search(remainder):
+            blocked_relations.clear()
     if (not kind or set(analysis.requested_models) != set(models)
             or analysis.unresolved_mentions or analysis.compared_families
             or set(analysis.fallback_reasons) - {"no_intent_matched"}
-            or set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"}):
+            or blocked_relations):
         return existing
     if config.GENERATION.get("day4_compound_context") and (
             compound_context.classify(question) or fax_context.classify(question)):

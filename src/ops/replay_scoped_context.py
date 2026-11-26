@@ -110,7 +110,24 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
         if not exact and attempt["policy"] in {"baseline", "scoped_original", "compound_ranked",
                                                 "verified_conditional"}:
             raise ValueError("original Context hash or prompt inclusion mismatch")
+        # Report individual original evidence blocks, including their model
+        # metadata and text, not merely an ID or a keyword in the question.
+        source_checks = []
+        for cid in required:
+            source = store.get_many([cid])[0]
+            pos = attempt["chunk_ids"].index(cid) + 1 if cid in attempt["chunk_ids"] else None
+            block = _context([source])
+            source_checks.append({
+                "chunk_id": cid,
+                "original_hybrid_rank": ids.index(cid) + 1 if cid in ids else None,
+                "sdk_context_position": pos,
+                "applicable_models": list(source.applicable_models),
+                "original_block_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
+                "full_original_block_in_sdk": bool(pos is not None and block in rendered and block in prompt)
+                    if exact else None,
+            })
         checks.append({"phase": attempt["phase"], "chunk_ids": attempt["chunk_ids"],
+                       "required_source_checks": source_checks,
                        "policy": attempt["policy"], "compressed": attempt["compressed"],
                        "prompt_sha256": attempt["prompt_sha256"],
                        "context_sha256": attempt["content_sha256"],
@@ -166,6 +183,14 @@ def replay(row, store, *, check_dispatch=False):
                     question, ids, store, models, limit, required, fragments)
     finally:
         config.GENERATION["day4_scoped_context"] = original_flag
+    if check_dispatch:
+        for result in outputs.values():
+            attempts = result["mock_sdk"]["attempts"]
+            initial = next((a for a in attempts if a["phase"] == "initial"), None)
+            result["initial_sdk_evidence_verified"] = (
+                all(s["full_original_block_in_sdk"] is True for s in initial["required_source_checks"])
+                and all(v is True for v in initial["required_fragments_present"])
+            ) if initial is not None and (required or fragments) else None
     return {
         "case_id": row.get("case_id"),
         "models": models,
