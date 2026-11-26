@@ -13,7 +13,7 @@ from src.retrieval.tokenizer import tokenize
 _ACTION = re.compile(r"변경|바꾸|재설정|초기화|리셋|교체|청소|설정|조작|절차|방법|어떻게")
 _CAUSE = re.compile(r"원인|이유|왜|때문|무엇이 문제")
 _REFERENCE = re.compile(
-    r"관련\s*(?:정보|내용)\s*[:：]\s*(.+?)(?=\s*(?:uu\s*)?관련\s*(?:정보|내용)\s*[:：]|[\r\n•]|$)")
+    r"관련\s*(?:정보|내용)\s*[:：]\s*(.+?)(?=\s*(?:(?:uu|→)\s*)?관련\s*(?:정보|내용)\s*[:：]|[\r\n•]|$)")
 _NEGATIVE = re.compile(r"아니라|아닌|말고|대신|제외|하지\s*않|없이")
 _ORIENTATION = re.compile(r"인쇄\s*(?:면|할\s*면)|어느\s*면|어떤\s*면")
 _TRAY = re.compile(r"용지함")
@@ -325,6 +325,11 @@ def required(question, model, ranked, corpus):
                 continue
             if guards and not after_event and re.search(r"교체", guards[0].text):
                 continue
+            if re.search(r"재설정|초기화|리셋", title):
+                prerequisite_text = " ".join(c.text for c in (*guards, *steps))
+                if (re.search(r"교체", prerequisite_text) and _PREREQUISITE.search(prerequisite_text)
+                        and not after_event):
+                    continue
             group = (anchor, *guards, *steps)
             groups[tuple(c.chunk_id for c in group)] = group
     return next(iter(groups.values())) if len(groups) == 1 else ()
@@ -357,6 +362,9 @@ def _scope_conflict(question, kind, c, group):
         if target is None:
             return False
         if c.chunk_type == "table_row":
+            # A flattened multi-row chunk may also contain relevant facts.
+            if "\n" in c.text:
+                return False
             return bool(_label_matches(c, opposite, label) or (
                 _label_matches(c, label, opposite)
                 and not set(c.applicable_models) & set(target.applicable_models)))
@@ -412,7 +420,7 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
 
     clauses = _clauses(question, requirements)
     terms = [_question_terms(t) for t in clauses]
-    if not any(terms):
+    if not all(terms):
         return ()
     # Only treat a known conflicting situation as disposable when all
     # meaningful clauses are in the recognized domain. Mixed queries
