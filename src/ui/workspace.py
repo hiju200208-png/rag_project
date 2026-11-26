@@ -67,7 +67,7 @@ def _from_notice(date: str, n: dict, confirmed: bool, note: str) -> DateProfile:
     docs = n.get("documents") or {}
     fields = tuple(n.get("usage_fields") or ())
     usage = bool(n.get("usage_required"))
-    return DateProfile(date, n.get("label") if confirmed and n.get("label") else _label(date), confirmed,
+    return DateProfile(date, n.get("label") if n.get("date") == date and n.get("label") else _label(date), confirmed,
                        n.get("dataset", "?"), tuple(docs), (), usage, usage and "cache_hit" in fields, note,
                        sources=docs, notice_file=n.get("_file", ""), submission=n.get("submission", ""))
 
@@ -77,7 +77,13 @@ def build_profiles(notices: dict[str, dict]) -> tuple[DateProfile, ...]:
     out, latest = [], None
     for date in sorted(set(COMPETITION_DATES) | set(notices)):
         n = notices.get(date)
-        if n and "_error" not in n:
+        if n and "_error" not in n and n.get("notice_status", "official") != "official":
+            # 참고 정리·초안·테스트 공지: 값은 보여 주되 확정 규칙이 아니므로 PASS를 주지 않는다
+            latest = (date, n)
+            status = {"reference": "참고 정리(원문 확인 필요)", "draft": "초안", "test": "테스트용"}.get(
+                n.get("notice_status"), n.get("notice_status"))
+            out.append(_from_notice(date, n, False, f"[{status}] " + " · ".join(n.get("notes") or [])))
+        elif n and "_error" not in n:
             latest = (date, n)
             out.append(_from_notice(date, n, True, " · ".join(n.get("notes") or [])))
         elif latest:
@@ -825,7 +831,9 @@ def standing(results: list[dict], scoring: dict) -> dict:
     w = float(daily.get("weight", 0.08))
     days = int(daily.get("days", 7))
     reps = daily_representatives(results)
-    got = {d: round(r["composite"] * w, 4) for d, r in reps.items()}
+    # 최종 반영점수(토큰 조정 포함)가 기록된 날짜는 그 값을 쓴다 (Day-3부터). 없으면 대표 Composite
+    got = {d: round(float(r.get("final_score") if r.get("final_score") is not None else r["composite"]) * w, 4)
+           for d, r in reps.items()}
     secured = round(sum(got.values()), 4)
     remaining = round((days - len(got)) * 100 * w + 100 * float((scoring.get("final") or {}).get("weight", 0.24))
                       + float((scoring.get("presentation") or {}).get("max", 20)), 4)
