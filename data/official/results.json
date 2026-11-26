@@ -161,6 +161,33 @@
     "teams": null,
     "ops_rank": 6,
     "ops_teams": 6,
-    "note": "Day-4 1차 · 운영 리더보드(최근 확정 결과 기준, 공식 순위 아님) 19:43 6위/6. 토큰/비용 '비용 미산정'. Abstention 80% · False Answer 0% → 정답형 보류가 주 손실(로컬 사전 평가 Day-4 기능 OFF 61.53과 같은 양상)"
+    "note": "Day-4 1차 · 운영 리더보드(최근 확정 결과 기준, 공식 순위 아님) 19:43 6위/6. 토큰/비용 '비용 미산정'. Abstention 80% · False Answer 0% → 정답형 보류가 주 손실(로컬 사전 평가 Day-4 기능 OFF 61.53과 같은 양상)",
+    "submission_id": "#61"
+  },
+  {
+    "date": "2026-11-26",
+    "set": "day4-2026-11-26",
+    "submission": 2,
+    "submission_id": "#69",
+    "submitted_at": null,
+    "snapshot": "일일 순위 11/26 (REASONING)",
+    "commit": null,
+    "status": "FINALIZED",
+    "composite": 76.48,
+    "base_score": 76.48,
+    "token_adjustment": 1.17,
+    "final_score": 77.65,
+    "answer": null,
+    "evidence": null,
+    "hit5": null,
+    "abstention": null,
+    "false_answer": null,
+    "p95_ms": null,
+    "tokens": null,
+    "rank": 5,
+    "teams": 7,
+    "token_efficiency_version": "token-efficiency-v1.1",
+    "token_median": 193511,
+    "note": "Day-4 2차 · 대표 제출(일별 최고) · 1차 62.41 → 76.48 (+14.07) · 토큰 조정 +1.17 → 최종 77.65 · 5위/7 (잠정: 토큰 효율 잠정·일부 팀 검토 중). 세부 지표는 일일 순위표에 없음"
   }
 ]

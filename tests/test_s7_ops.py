@@ -161,9 +161,10 @@ def test_official_scores_day3_correction_and_summary():
     d3 = days["2026-11-25"]
     assert d3["base_score"] == 91.37 and d3["token_adjustment"] == 1.64 and d3["final_score"] == 93.01 and d3["rank"] == 1
     assert {c["before"] for c in d3["corrections"] if c["field"] == "final_score"} == {88.14}
-    assert days["2026-11-24"]["rank"] == 4 and days["2026-11-26"]["final_score"] is None
+    assert days["2026-11-24"]["rank"] == 4 and days["2026-11-26"]["final_score"] == 77.65
     s = O.score_summary(O.daily_scores())
-    assert round(s["avg"], 2) == 91.56 and s["secured"] == 21.9752 and s["pending"] == ["2026-11-26", "2026-11-27"]
+    assert s["n"] == 4 and abs(s["avg"] - (91.70 + 89.98 + 93.01 + 77.65) / 4) < 1e-9
+    assert s["secured"] == round((91.70 + 89.98 + 93.01 + 77.65) * 0.08, 4) and s["pending"] == ["2026-11-27"]
     assert days["2026-11-25"]["leaderboard"][1]["team"] == "DNFLWHGHKDLXLD"
 
 
@@ -184,8 +185,8 @@ def test_add_submission_refuses_duplicate(tmp_path):
         O.add_submission("2026-11-25", {"submission": 2, "composite": 1}, path)
     with pytest.raises(ValueError):  # Day-4 1차는 이미 기록됨
         O.add_submission("2026-11-26", {"submission": 1, "composite": 1}, path)
-    O.add_submission("2026-11-26", {"submission": 2, "composite": None}, path)
-    assert json.loads(path.read_text(encoding="utf-8"))[-1]["submission"] == 2
+    O.add_submission("2026-11-27", {"submission": 1, "composite": None}, path)
+    assert json.loads(path.read_text(encoding="utf-8"))[-1]["date"] == "2026-11-27"
 
 
 def test_rule_versions_by_date_do_not_rewrite_past():
@@ -226,7 +227,10 @@ def test_day4_first_result_and_day5_registration():
     r = next(x for x in W.load_official_results() if x["date"] == "2026-11-26" and x["submission"] == 1)
     assert r["composite"] == 62.41 and r["abstention"] == 0.80 and r["rank"] is None and r["ops_rank"] == 6
     day4 = next(d for d in O.daily_scores() if d["date"] == "2026-11-26")
-    assert day4["final_score"] is None and day4["ops_snapshots"][-1]["rows"][-1]["team"] == "YG920"
+    assert day4["final_score"] == 77.65 and day4["rank"] == 5 and day4["token_adjustment"] == 1.17
+    assert day4["ops_snapshots"][-1]["rows"][-1]["team"] == "YG920"  # 운영 리더보드 스냅샷은 따로 보존
+    r2 = next(x for x in W.load_official_results() if x["date"] == "2026-11-26" and x["submission"] == 2)
+    assert r2["composite"] == 76.48 and r2["submission_id"] == "#69"
     reg = {d["document_id"]: d for d in O.documents()}
     assert reg["BRO-LASER-L2805"]["pages"] == 6 and reg["BRO-INKJET-T830"]["eval_from"] == "2026-11-27"
     assert reg["BRO-INKJET-T830"]["sha256"].startswith("9e91abc9")
