@@ -541,3 +541,48 @@ def test_ranked_fallback_preserves_other_scope_guards(monkeypatch):
     lower.text = "원격 활성화 코드 가상 설명 " * 20
     assert not se.pack((target,), [first, lower, target], [first, lower],
                        limit=2, render=render, question=q + " 그리고 보증 기간은?")
+
+
+def test_model_table_header_followed_by_scoped_rows_and_next_operation():
+    q = "수동 모드에서 송수화기를 드는 대신 어떤 버튼을 누르나요?"
+    scope = [MODEL, OTHER]
+    section = "가상 수동 모드"
+    def row(n, text, kind="table_row", models=None):
+        return chunk(f"synthetic#p1#{n:02d}", text, section, kind, models)
+    anchor = row(1, "수동 모드에서 송수화기를 드는 대신 테이블의 버튼을 선택.",
+                 "text", scope)
+    header = row(2, "가상 안내 › 적용 가능한 모델: 송수화기를 드는 다른 방법", models=scope)
+    other = row(3, "가상 안내 › 적용 가능한 모델 B › 송수화기를 드는 다른 방법: 가상 버튼 B", models=[OTHER])
+    target = row(4, "가상 안내 › 적용 가능한 모델 A › 송수화기를 드는 다른 방법: 가상 버튼 A")
+    boundary = row(5, "팩스 톤을 들으면 테이블의 버튼을 선택.", "text", scope)
+    next_header = row(6, "가상 안내 › 적용 가능한 모델: 팩스를 수신하려면", models=scope)
+    next_other = row(7, "가상 안내 › 적용 가능한 모델 B › 팩스를 수신하려면: 가상 수신 B", models=[OTHER])
+    next_target = row(8, "가상 안내 › 적용 가능한 모델 A › 팩스를 수신하려면: 가상 수신 A")
+    pool = [anchor, header, other, target, boundary, next_header, next_other, next_target]
+    assert ids(se.required(q, MODEL, [anchor, boundary], pool)) == ids([anchor, target])
+    assert ids(se.required(q, OTHER, [anchor, boundary], pool)) == ids([anchor, other])
+    assert ids(se.required("수동 모드에서 팩스 톤을 들으면 어떤 버튼을 누르나요?",
+                           MODEL, [anchor, boundary], pool)) == ids([boundary, next_target])
+    header.text = next_header.text
+    assert not se.required(q, MODEL, [anchor], pool)
+    header.text = "적용 가능한 모델: 송수화기를 드는 다른 방법"
+    header.applicable_models = [OTHER]
+    assert not se.required(q, MODEL, [anchor], pool)
+    header.applicable_models = scope
+    header.text += "\n별도의 주의사항"
+    assert not se.required(q, MODEL, [anchor], pool)
+
+
+@pytest.mark.parametrize("q", [
+    "송수화기를 드는 대신 누르는 버튼 말고 다른 설정은?",
+    "송수화기를 드는 방법은 제외하고 어떤 버튼이 있나요?",
+    "송수화기를 드는 대신 누르는 버튼이 아닌 다른 버튼은?",
+])
+def test_explicit_exclusion_stays_fallback(q):
+    assert se.classify(q) is None
+
+
+def test_same_phone_line_tad_setup_and_fault_pair():
+    assert se.classify("같은 전화선에 자동 응답기를 달고 벨울림 횟수는?") == "tad_setup"
+    assert se.classify("같은 전화선에 자동 응답기를 연결하고 벨소리 횟수는?") == "tad_setup"
+    assert se.classify("같은 전화선에 자동 응답기를 달았는데 수신 장애가 발생했어요. 벨울림을 줄이나요?") != "tad_setup"
