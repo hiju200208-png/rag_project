@@ -34,7 +34,7 @@ _DEFAULT_CODE = re.compile(r"기본값|기본\s*코드|사전\s*설정|초기\s*
 _TAD = re.compile(r"외부\s*(?:TAD|자동\s*(?:전화\s*)?응답기|전화\s*응답기)|자동\s*(?:전화\s*)?응답기|(?<![A-Za-z])TAD(?![A-Za-z])", re.I)
 _RING = re.compile(r"벨\s*(?:소리|울림|울리|횟수|은|을|이)|벨\s*몇|링\s*(?:횟수|지연|카운트)|(?:몇\s*(?:번|회)|[0-9]+\s*(?:번|회))\s*울")
 _RING_DELAY = re.compile(r"벨\s*(?:소리|울림)?\s*지연|링\s*지연")
-_SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응답|받도록|받아야")
+_SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응답|받도록|받아야|(?:전화선|회선)[^?!.]{0,45}(?:달고|달아|달려|달려고|물리|붙이|붙여)")
 _FAULT_CONTEXT = re.compile(r"(?:장애|문제|오류|실패|고장)(?:를|을)?\s*(?:예방|방지|피하|막으)|(?:장애|문제|오류|실패|고장)(?:가|이)?\s*(?:없도록|생기지\s*않도록)")
 _FAULT = re.compile(r"장애|문제|오류|실패|고장|테스트|수신\s*(?:불가|안|못)|(?:팩스|전화)[^?!.]{0,15}(?:안\s*되|못\s*받|받지\s*못)|줄이|낮추")
 _TAD_HEADING = re.compile(r"외부\s*TAD\s*\(\s*자동\s*응답기\s*\)\s*$", re.I)
@@ -132,6 +132,16 @@ def _label_matches(c, label, opposite):
     # The parser prepends the page title and hierarchical table headers.
     field = head.rsplit("›", 1)[-1].strip()
     return bool(sep and body.strip() and label.search(field) and not opposite.search(field))
+
+
+def _model_table_header(c, anchor, label, opposite):
+    """Recognize only a pure, same-scope column heading; never a value row."""
+    if c.chunk_type != "table_row" or set(c.applicable_models) != set(anchor.applicable_models):
+        return False
+    head, sep, body = c.text.strip().partition(":")
+    field = head.rsplit("›", 1)[-1].strip()
+    return bool(sep and re.fullmatch(r"적용\s*가능한\s*모델", field)
+                and label.fullmatch(body.strip()) and not opposite.search(body))
 
 
 def _terms(text):
@@ -253,6 +263,12 @@ def required(question, model, ranked, corpus):
                 if (c.chunk_type != "table_row" or c.section != anchor.section
                         or not _same_page_next(previous, c)):
                     break
+                # The parser emits a pure model-column heading before its
+                # scoped value rows. Allow it only at the immediate start of
+                # this contiguous table, never across the next operation.
+                if previous is anchor and _model_table_header(c, anchor, label, other_label):
+                    previous = c
+                    continue
                 if not _label_matches(c, label, other_label):
                     break
                 if _scope(c, model):
