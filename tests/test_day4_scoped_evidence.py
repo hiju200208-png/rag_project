@@ -57,7 +57,7 @@ def test_code_change_keeps_format_and_complete_steps():
     q = "원격 비활성화 코드의 형식과 변경 방법은?"
     section = "설정 > 원격 코드 변경"
     info = chunk("a", "원격 코드의 문자 구성 안내.", section)
-    step = chunk("b", "1. 가상 메뉴를 선택. 2. 가상 값을 입력.", section + " › 모델별 절차", "procedure")
+    step = chunk("b", "1. 가상 메뉴를 선택. 2. 새 비활성화 코드를 입력.", section + " › 모델별 절차", "procedure")
     wrong = chunk("c", "1. 가상 작업.", "설정 > 원격 액세스 코드 변경", "procedure")
     assert ids(se.required(q, MODEL, [wrong], [wrong, info, step])) == ["a", "b"]
     assert not se.required(q, MODEL, [wrong], [wrong, step])
@@ -103,17 +103,18 @@ def test_direct_sources_and_byte_budget():
     ranked = [chunk(f"b{i:02}", "가상 설명 " * 50) for i in range(20)]
     target = chunk("target", "인쇄면이 한 방향을 향하도록 적재.", "용지함에 낱장 용지 넣기")
     original = tuple(ranked)
-    chosen = se.pack((target,), ranked, ranked[:5], limit=5, render=render)
+    question = "용지함에 종이를 넣을 때 인쇄면 방향은?"
+    chosen = se.pack((target,), ranked, ranked[:5], limit=5, render=render, question=question)
     assert tuple(ranked) == original
     assert "target" not in ids(ranked)
     assert "target" in ids(chosen)
     assert len(chosen) <= 5
     assert len(render(chosen).encode()) <= len(render(ranked[:5]).encode())
     assert ids(chosen) == [c.chunk_id for c in ranked if c in chosen] + ["target"]
-    assert not se.pack((target,), ranked, [chunk("b00", "")], limit=5, render=render)
+    assert not se.pack((target,), ranked, [chunk("b00", "")], limit=5, render=render, question=question)
     assert not se.pack(tuple(chunk(f"external{i}", "가상") for i in range(4)),
-                       ranked, ranked[:5], limit=5, render=render)
-    assert not se.pack((ranked[0],), ranked, ranked[:5], limit=5, render=render)
+                       ranked, ranked[:5], limit=5, render=render, question=question)
+    assert not se.pack((ranked[0],), ranked, ranked[:5], limit=5, render=render, question=question)
 
 
 def test_integration_flag_and_invalid_pin(monkeypatch):
@@ -203,3 +204,69 @@ def test_telemetry_separates_direct_sources_from_hybrid():
         with pytest.raises(ValueError, match="invalid direct source provenance"):
             telemetry.record_context(ranked, [target], target.text, method="B_hybrid", limit=1,
                                      policy="scoped_original", direct_sources=(provenance,))
+
+
+def test_tad_installation_and_device_delay_are_distinct_from_diagnostics():
+    q = "외부 TAD를 연결할 때 권장 벨울림 횟수와 제품의 벨울림 지연 설정이 적용되나요?"
+    setup = chunk("setup", "외부 TAD 벨울림 횟수 권장 및 응답 조건 가상 안내.",
+                  "팩스 > 전화 서비스 및 외부 장치 > 외부 TAD(자동 응답기)")
+    connection = chunk("connect", "1. 외부 TAD를 설정합니다. 제품의 벨울림 지연 설정은 적용되지 않습니다.",
+                       setup.section + " > 외부 TAD 연결", "procedure")
+    fault = chunk("fault", "외부 TAD 벨울림 횟수를 조정하고 테스트하십시오.",
+                  "문제 해결 > 전화 및 팩스 문제", "table_row")
+    wrong = chunk("wrong", setup.text, setup.section, models=[OTHER])
+    pool = [fault, connection, setup, wrong]
+    assert se.classify(q) == "tad_setup"
+    assert ids(se.required(q, MODEL, pool, pool)) == ["setup", "connect"]
+    assert not se.required(q, MODEL, pool, [fault, setup, wrong])
+    assert not se.required("외부 TAD 팩스 수신 장애 시 벨울림 횟수는?", MODEL, pool, pool)
+    assert ids(se.required("외부 TAD 설치 시 권장 벨울림 횟수는?", MODEL, pool, pool)) == ["setup"]
+
+
+def test_tad_swaps_only_explicit_diagnostic_scope(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "외부 TAD 설치 권장 벨울림 횟수는?"
+    setup = chunk("setup", "외부 TAD 벨울림 권장 응답 조건",
+                  "팩스 > 외부 TAD(자동 응답기)")
+    fault = chunk("fault", "외부 TAD 벨울림 장애 안내 " * 30,
+                  "문제 해결 > 전화 및 팩스 문제", "table_row")
+    protected = chunk("keep", "별도의 가상 절차 " * 30, "다른 절", "procedure")
+    chosen = se.pack((setup,), [fault, protected, setup], [fault, protected], limit=2, render=render, question=q)
+    assert set(ids(chosen)) == {"setup", "keep"}
+    mixed = q + " 그리고 다른 기능의 가상 절차는?"
+    assert not se.pack((setup,), [fault, protected, setup], [fault, protected], limit=2,
+                       render=render, question=mixed)
+    assert not se.pack((setup,), [fault, protected, setup], [fault, protected], limit=2,
+                       render=render, question=q, requirements=(NS(item="소비 전력", clause=q),))
+
+
+def test_pack_preserves_existing_unique_text_and_other_requirement(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "용지함 인쇄면 방향은? 그리고 보증 기간은?"
+    old = chunk("old", "용지함 인쇄면 관련 설명 " * 20)
+    needed = chunk("needed", "보증 기간 안내 " * 20)
+    noise = chunk("noise", "가상 무관 설명 " * 20)
+    target = chunk("target", "인쇄면 방향", "용지함 낱장 용지 넣기")
+    ranked = [old, needed, noise, target]
+    chosen = se.pack((target,), ranked, ranked[:3], limit=3, render=render, question=q)
+    assert set(ids(chosen)) == {"old", "needed", "target"}
+    assert not se.pack((target,), ranked, ranked[:2], limit=2, render=render, question=q)
+
+
+def test_multi_domain_and_conflicting_code_defaults_fallback():
+    assert se.classify("용지함 인쇄면 방향과 원격 활성화 코드 변경 방법은?") is None
+    wrong = chunk("wrong", "1. 새 원격 활성화 코드를 입력.", "원격 코드 변경", "procedure")
+    q = "원격 비활성화 코드 변경 방법은?"
+    assert not se.required(q, MODEL, [wrong], [wrong])
+    assert not se.required("원격 활성화 코드 기본값과 변경 방법은?", MODEL, [wrong], [wrong])
+
+
+def test_positive_prerequisite_is_preserved(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    heading = "유지보수 > 급지 장치 초기화"
+    guard = chunk("b", "교체한 경우에만 초기화해야 합니다.", heading, page=3)
+    reset = chunk("c", "1. 가상 조작.", heading, "procedure", page=3)
+    assert ids(se.required(q, MODEL, [anchor], [anchor, guard, reset])) == ["a", "b", "c"]
