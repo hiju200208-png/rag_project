@@ -14,7 +14,7 @@ from pathlib import Path
 
 from src.common import config
 from src.retrieval.context_requirements import context_requirements
-from src.retrieval import compound_context, fax_context
+from src.retrieval import compound_context, fax_context, scoped_evidence
 from src.retrieval.query_understanding import analyze
 from src.retrieval.verified_context import prepare_bundle, pack_verified_conditional
 
@@ -110,6 +110,20 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
             fax_requirement = fax_context.classify(question)
             if fax_requirement is not None:
                 compound = "fax_separate_cases"
+    # Preserve existing compound/fax policies. The new selector only handles
+    # a separate explicitly scoped request, and uses the same pinned corpus.
+    if (not compound and config.GENERATION.get("day4_scoped_context") and len(models) == 1
+            and set(analysis.requested_models) == set(models) and not analysis.unresolved_mentions
+            and not analysis.compared_families and scoped_evidence.classify(question)):
+        bundle = load_bundle()
+        lookup = bundle.lookup
+        if any(c.chunk_id not in lookup or c != lookup[c.chunk_id] for c in ranked):
+            raise ValueError("ranked chunk differs from pinned evidence bundle")
+        group = scoped_evidence.required(question, models[0], ranked, lookup.values())
+        chosen = scoped_evidence.pack(group, ranked, baseline, limit=limit, render=render)
+        if chosen:
+            return ContextSelection(chosen, "scoped_original", scoped_evidence.classify(question),
+                                    tuple(c.chunk_id for c in group), fingerprint=bundle.fingerprint)
     if not compound and (analysis.fallback_required or not requirements or set(analysis.requested_models) != set(models)
             or set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"}):
         return ContextSelection(base.chunks, reason="query_requirements_unresolved")
