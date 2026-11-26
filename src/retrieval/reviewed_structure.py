@@ -18,6 +18,38 @@ def record_digest(record: dict) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def _reviewable_verified_footnote(root: dict, rows: dict) -> bool:
+    """Only explicitly reviewed, same-page, complete producer-verified notes.
+
+    An automatic producer verdict is not an approval. This narrow rule is used
+    only for an independently pinned review entry with exact record digests.
+    """
+    audit = root.get("audit", {})
+    markers = audit.get("markers", [])
+    links = root.get("linked_record_ids", [])
+    models = set(root.get("applicable_models", []))
+    if (root.get("content_type") != "table_row" or root.get("verified") is not True
+            or audit.get("problems") != [] or not models or not markers or not links
+            or not all(type(n) is int and n > 0 for n in markers)
+            or len(set(links)) != len(links) or len(root.get("source_pages", [])) != 1):
+        return False
+    numbers = []
+    for lid in links:
+        target = rows.get(lid, {})
+        number = target.get("audit", {}).get("footnote_no")
+        if (target.get("content_type") != "footnote" or target.get("verified") is not True
+                or target.get("document_id") != root.get("document_id")
+                or not root.get("scope_id") or target.get("scope_id") != root.get("scope_id")
+                or set(target.get("applicable_models", [])) != models
+                or target.get("source_pages") != root.get("source_pages")
+                or target.get("linked_record_ids") != []
+                or type(number) is not int or number not in markers
+                or not target.get("audit", {}).get("footnote_text")):
+            return False
+        numbers.append(number)
+    return len(numbers) == len(set(numbers)) and set(numbers) == set(markers)
+
+
 def reviewed_records(data: dict, review: dict | None, source_hashes: dict) -> tuple[StructureRecord, ...]:
     rows = {r["record_id"]: r for r in data["records"]}
     if len(rows) != len(data["records"]):
@@ -30,9 +62,13 @@ def reviewed_records(data: dict, review: dict | None, source_hashes: dict) -> tu
         for entry in review["relations"]:
             root = rows.get(entry["root"])
             document = root["document_id"] if root else None
-            if (root is None or document not in source_hashes
+            kind = entry.get("kind", "manual_continuation")
+            eligible = bool(root and (
+                (kind == "manual_continuation" and root["audit"]["problems"] == _UNCERTAIN_CONTINUATION)
+                or (kind == "verified_same_page_footnote" and isinstance(entry.get("review"), str)
+                    and entry["review"].strip() and _reviewable_verified_footnote(root, rows))))
+            if (not eligible or document not in source_hashes
                     or entry["pdf_sha256"] != source_hashes[document]
-                    or root["audit"]["problems"] != _UNCERTAIN_CONTINUATION
                     or not root["linked_record_ids"]
                     or set(entry["records"]) != {root["record_id"], *root["linked_record_ids"]}
                     or any(cid not in rows or record_digest(rows[cid]) != digest
