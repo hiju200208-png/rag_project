@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from decimal import Decimal
 from statistics import mean
 
 from src.common.config import EVIDENCE_SCORED, HIT_K
@@ -56,7 +57,7 @@ def _answer_text_for_scoring(text: str | None) -> str:
     return _THOUSANDS.sub(lambda m: m.group().replace(",", ""), text)
 
 
-SCORER_REVISION = "day4-equivalence-v1"
+SCORER_REVISION = "day4-equivalence-v2"
 
 _COUNT_WORDS = {"한": "1", "두": "2", "세": "3", "네": "4", "다섯": "5", "여섯": "6",
                 "일곱": "7", "여덟": "8", "아홉": "9", "열": "10"}
@@ -74,10 +75,45 @@ def _equivalent_text(text: str | None) -> str:
     return value
 
 
+# Match complete numeric tokens, not substrings of other numbers or model IDs.
+# ASCII letters immediately after a numeric token are allowed only for a
+# recognized measurement unit. A bare numeric label cannot verify unit or
+# model scope; use structured claims for those requirements.
+_BARE_NUMBER = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
+_NUMBER_TOKEN = re.compile(r"(?<![0-9A-Za-z.+-])[+-]?[0-9]+(?:\.[0-9]+)?(?![0-9]|[.,]\d)")
+_NUMBER_RANGE = re.compile(
+    r"(?<![0-9A-Za-z.+-])([+-]?[0-9]+(?:\.[0-9]+)?)\s*-\s*"
+    r"([+-]?[0-9]+(?:\.[0-9]+)?)(?![0-9]|[.,]\d)")
+_MEASUREMENT_SUFFIX = re.compile(
+    r"(?:g/m2|kwh|wh|mah|khz|mhz|ghz|mm|cm|km|kg|mg|ml|ms|dpi|ppm|ipm|gsm|"
+    r"kb|mb|gb|tb|hz|kw|mw|mv|ma|db|in|m|g|l|s|h|w|v|a)(?![a-z0-9])", re.I)
+
+
+def _bare_number_matches(answer: str, expected: str) -> bool:
+    target = Decimal(expected)
+    # The right endpoint in a recognized range is not a negative number.
+    # Standalone signed numbers still preserve their sign.
+    for match in _NUMBER_RANGE.finditer(answer):
+        tail = answer[match.end():]
+        if tail and re.match(r"[a-z]", tail, re.I) and not _MEASUREMENT_SUFFIX.match(tail):
+            continue
+        if target in (Decimal(match[1]), Decimal(match[2])):
+            return True
+    for match in _NUMBER_TOKEN.finditer(answer):
+        tail = answer[match.end():]
+        if tail and re.match(r"[a-z]", tail, re.I) and not _MEASUREMENT_SUFFIX.match(tail):
+            continue
+        if Decimal(match.group()) == target:
+            return True
+    return False
+
+
 def _fact_matches(answer: str, fact: str) -> bool:
     needle = _norm(_equivalent_text(fact))
     if not needle:
         return False
+    if _BARE_NUMBER.fullmatch(needle):
+        return _bare_number_matches(answer, needle)
     # Keep answer word boundaries before matching numbers. Compacting the
     # whole answer first would join "PIN 4자리" into "PIN4자리".
     pieces = re.findall(r"[0-9]+(?:\.[0-9]+)*|[^0-9]", needle)
