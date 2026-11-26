@@ -1078,7 +1078,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             question=question,
             context=context_text,
         )
-        if selection.protected_ids:
+        if selection.policy == "compound_ranked" and selection.protected_ids:
+            protected = ", ".join(f"[{cid}]" for cid in selection.protected_ids)
+            prompt += ("\n\n<근거 관계>\n" + protected +
+                       "는 질문의 서로 다른 정보 항목에 대응하는 후보 근거입니다. "
+                       "각 항목의 직접 출처를 확인하여 인용하고, 입증되지 않은 내용은 추측하지 마세요.\n</근거 관계>")
+        elif selection.protected_ids:
             # Only linked, source-reviewed groups may receive this guidance.
             # A linked footnote is not an independent answer; cite it only for
             # the condition or exception it actually proves.

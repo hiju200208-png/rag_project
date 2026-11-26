@@ -14,6 +14,7 @@ from pathlib import Path
 
 from src.common import config
 from src.retrieval.context_requirements import context_requirements
+from src.retrieval import compound_context
 from src.retrieval.query_understanding import analyze
 from src.retrieval.verified_context import prepare_bundle, pack_verified_conditional
 
@@ -98,7 +99,13 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
         return base
     analysis = analyze(question)
     requirements = context_requirements(analysis)
-    if (analysis.fallback_required or not requirements or set(analysis.requested_models) != set(models)
+    compound = None
+    if (config.GENERATION.get("day4_compound_context", False) and len(models) == 1
+            and set(analysis.requested_models) == set(models) and not analysis.unresolved_mentions
+            and not (set(analysis.fallback_reasons) - {"no_intent_matched"})
+            and not analysis.compared_families):
+        compound = compound_context.classify(question)
+    if not compound and (analysis.fallback_required or not requirements or set(analysis.requested_models) != set(models)
             or set(analysis.relation_types) - {"comparison", "multi_item", "multi_part", "conditional"}):
         return ContextSelection(base.chunks, reason="query_requirements_unresolved")
     # An explicitly enabled but invalid artifact is a configuration error, not
@@ -108,6 +115,18 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
     for chunk in ranked:
         if chunk.chunk_id not in lookup or chunk != lookup[chunk.chunk_id]:
             raise ValueError("ranked chunk differs from pinned evidence bundle")
+    if compound in {"setup_followup", "clock_setup_retention"}:
+        pair = compound_context.ranked_pair(compound, models[0], ranked)
+        chosen = compound_context.pack_ranked_pair(pair, ranked, baseline, limit=limit, render=render)
+        if chosen:
+            return ContextSelection(chosen, "compound_ranked", compound,
+                                    tuple(c.chunk_id for c in pair), fingerprint=bundle.fingerprint)
+        return ContextSelection(base.chunks, reason="compound_pair_unresolved_or_over_budget")
+    if compound:
+        requirement = compound_context.reviewed_requirement(compound, models[0], ranked, bundle)
+        if requirement is None:
+            return ContextSelection(base.chunks, reason="compound_note_not_reviewed")
+        requirements = (requirement,)
     baseline_ids = tuple(c.chunk_id for c in baseline)
     ranked_ids = tuple(c.chunk_id for c in ranked)
 
