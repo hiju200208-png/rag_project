@@ -54,6 +54,33 @@ def test_threshold_condition_does_not_apply_at_equality():
     )
 
 
+@pytest.mark.parametrize("expression", ["355.6 mm − 300 mm", "355.6 − 300"])
+def test_question_input_is_supported_as_subtraction_operand(expression):
+    row, _ = sources()
+    text = f"최대 길이까지의 여유: **55.6 mm** ({expression}). [{row.chunk_id}]"
+    assert module._claims_are_grounded(text, [MODEL], [row], question=QUESTION)
+    wrong = text.replace(expression, expression.replace("355.6", "354.6"))
+    assert not module._claims_are_grounded(wrong, [MODEL], [row], question=QUESTION)
+
+
+@pytest.mark.parametrize("word", ["크므로", "길므로"])
+def test_question_input_is_supported_in_cited_threshold_comparison(word):
+    _, note = sources()
+    text = f"300 mm는 297 mm보다 {word} 한 번에 넣을 수 있는 장수는 1장입니다. [{note.chunk_id}]"
+    assert module._claims_are_grounded(text, [MODEL], [note], question=QUESTION)
+    wrong = text.replace(word, "작으므로")
+    assert not module._claims_are_grounded(wrong, [MODEL], [note], question=QUESTION)
+
+
+def test_batch_total_is_not_mistaken_for_simultaneous_feed_count():
+    _, note = sources()
+    question = QUESTION.replace("문서를", "문서 원본 4장을")
+    text = f"300 mm는 297 mm보다 길므로 원본 4장은 한 장씩 급지합니다. [{note.chunk_id}]"
+    assert module._claims_are_grounded(text, [MODEL], [note], question=question)
+    wrong = text.replace("4장은 한 장씩", "한 번에 4장씩")
+    assert not module._claims_are_grounded(wrong, [MODEL], [note], question=question)
+
+
 @pytest.mark.parametrize("difference,count", [("54.6", "1"), ("300", "1"), ("55.6", "4")])
 def test_wrong_arithmetic_or_batch_count_remains_blocked(difference, count):
     chunks = sources()

@@ -472,6 +472,8 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
             continue
         factual += 1
         line_models = [m for m in requested_models if m in line]
+        if not line_models and len(requested_models) == 1:
+            line_models = list(requested_models)
         if not line_models and any(marker in line for marker in BOTH_MODELS_MARKERS):
             line_models = list(requested_models)
         if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks, question=question):
