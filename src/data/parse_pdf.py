@@ -66,6 +66,7 @@ def raw_spans(line: dict) -> list[dict]:
     잉크젯 462쪽 "자동 양면 인쇄용지 종류일반 용지, 재생 용지", 레이저 625쪽 "최대 용지 용량일반 용지(80 g/m2)
     최대 250매"는 항목 이름 칸과 값 칸이 span 하나로 나온다. 칸 경계에만 6.2pt 간격이 있어서 그 자리에서 자르고,
     뒤 조각에 cell_start 표시를 붙인다 (split_cells가 새 칸으로 나눔). 두 설명서 24줄 (2026-11-24 조사).
+    글자 x는 _xs에 남긴다 (line_vcuts가 세로 괘선 자리를 찾을 때 씀).
     """
     out = []
     for s in line["spans"]:
@@ -86,8 +87,51 @@ def raw_spans(line: dict) -> list[dict]:
                 continue
             bbox = s["bbox"] if len(pieces) == 1 else (p[0]["bbox"][0], s["bbox"][1], p[-1]["bbox"][2], s["bbox"][3])
             out.append({**{k: v for k, v in s.items() if k != "chars"}, "bbox": bbox,
-                        "text": "".join(c["c"] for c in p), "cell_start": j > 0})
+                        "text": "".join(c["c"] for c in p), "cell_start": j > 0,
+                        "_xs": [c["bbox"][0] for c in p]})
     return out
+
+
+def line_vcuts(spans: list[dict], vrules: list[tuple[float, float, float]]) -> list[list[float]]:
+    """한 줄 안에서 세로 괘선을 넘어 새 칸이 시작되는 자리 [[글자 위치(strip한 text 기준), x], …].
+
+    잉크젯 298쪽 「오류 메시지」 표 "스캐너 커버가 제대로 잠기지 않았습니다. 스캐너 커버를 들어 올린 다음 다시 닫으"는
+    원인 칸과 조치 칸이 한 줄로 나온다 (칸 사이가 띄어쓰기 글자라 CELL_GAP으로는 못 나눔). 줄은 그대로 두고 자리만
+    기록한다 — 나누는 건 문제 해결 표를 읽는 table_rows만 한다 (설정 메뉴 표 등 다른 표의 행 복원은 그대로).
+    표 칸 글자(9.5pt)에서 띄어쓰기 바로 뒤만 본다 (그림 속 선이 본문 낱말 사이를 지나가는 경우 제외).
+    """
+    chars: list[tuple[str, float, float, float]] = []  # (글자, x, y 가운데, 크기)
+    for s in spans:
+        mid = (s["bbox"][1] + s["bbox"][3]) / 2
+        chars += [(ch, x, mid, round(s["size"], 1)) for ch, x in zip(s["text"], s.get("_xs") or [], strict=False)]
+    text = "".join(c[0] for c in chars)
+    lead = len(text) - len(text.lstrip())
+    cuts: list[list[float]] = []
+    last_ink: float | None = None  # 바로 앞 글자(공백 제외)의 x
+    for i, (ch, x, mid, size) in enumerate(chars):
+        if not ch.strip():
+            continue
+        if (last_ink is not None and size == 9.5 and not chars[i - 1][0].strip()
+                and any(last_ink < vx - 0.5 <= x and y0 <= mid <= y1 for vx, y0, y1 in vrules)):
+            cuts.append([i - lead, round(x, 1)])  # 괘선이 앞 글자와 이 글자 사이(띄어쓰기 자리)를 지나감
+        last_ink = x
+    return cuts
+
+
+def page_vrules(page: pymupdf.Page) -> list[tuple[float, float, float]]:
+    """쪽의 세로 괘선 (x, y0, y1). 표 칸 경계."""
+    found: set[tuple[float, float, float]] = set()
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0] == "l":
+                a, b = item[1], item[2]
+                if abs(a.x - b.x) < 0.5 and abs(a.y - b.y) > 8:
+                    found.add((round(a.x, 1), round(min(a.y, b.y), 1), round(max(a.y, b.y), 1)))
+            elif item[0] == "re":
+                r = item[1]
+                if r.width < 1.5 and r.height > 8:
+                    found.add((round((r.x0 + r.x1) / 2, 1), round(r.y0, 1), round(r.y1, 1)))
+    return sorted(found)
 
 
 def split_cells(spans: list[dict]) -> list[list[dict]]:
@@ -120,6 +164,7 @@ def split_cells(spans: list[dict]) -> list[list[dict]]:
 
 def page_lines(page: pymupdf.Page) -> list[dict]:
     lines = []
+    vrules = page_vrules(page)
     for block in page.get_text("rawdict")["blocks"]:
         for line in block.get("lines", []):
             spans = raw_spans(line)
@@ -136,8 +181,12 @@ def page_lines(page: pymupdf.Page) -> list[dict]:
                 x0, y0, x1, y1 = (round(v, 1) for v in bbox)
                 size = round(spans[0]["size"], 1)
                 font = spans[0]["font"]
-                lines.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "size": size,
-                              "font": font, "text": text, "kind": classify(text, size, font, y0)})
+                record = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "size": size,
+                          "font": font, "text": text, "kind": classify(text, size, font, y0)}
+                cuts = line_vcuts(spans, vrules)
+                if cuts:
+                    record["vcuts"] = cuts
+                lines.append(record)
     lines.sort(key=lambda l: (l["y0"], l["x0"]))
     return merge_wrapped_model_headings(lines)
 
@@ -154,6 +203,30 @@ def merge_wrapped_model_headings(lines: list[dict]) -> list[dict]:
             continue
         out.append(l)
     return out
+
+
+RULE_MIN_WIDTH = 100  # 표 괘선으로 볼 가로선 최소 길이 (칸 너비 130pt 이상, 글자 밑줄 · 화살표는 더 짧다)
+
+
+def page_rules(page: pymupdf.Page) -> list[list[float]]:
+    """쪽의 가로 괘선 [[y, x0, x1], …] (위에서 아래로).
+
+    문제 해결 장 표(「문제 | 제안」, 「오류 메시지 | 원인 | 조치」, 「잘못된 인쇄 품질 예 | 권장 사항」)는
+    행 경계마다 가로선이 있다. 왼쪽 열을 가로지르는 선이 행 경계이고, 오른쪽 열에만 있는 선은 한 행 안의 칸 구분이다
+    (잉크젯 350쪽 207.1 · 236.1 = 행 경계, 280.4 = 제안 칸 안 구분). table_rows가 행을 나눌 때 쓴다.
+    """
+    found: set[tuple[float, float, float]] = set()
+    for drawing in page.get_drawings():
+        for item in drawing["items"]:
+            if item[0] == "l":
+                a, b = item[1], item[2]
+                if abs(a.y - b.y) < 0.5 and abs(a.x - b.x) > RULE_MIN_WIDTH:
+                    found.add((round(a.y, 1), round(min(a.x, b.x), 1), round(max(a.x, b.x), 1)))
+            elif item[0] == "re":
+                r = item[1]
+                if r.height < 1.5 and r.width > RULE_MIN_WIDTH:
+                    found.add((round(r.y0, 1), round(r.x0, 1), round(r.x1, 1)))
+    return [list(r) for r in sorted(found)]
 
 
 def models_in(text: str) -> list[str]:
@@ -177,6 +250,7 @@ def parse(doc_meta: dict) -> dict:
                 "printed_page": next((l["text"] for l in lines if l["kind"] == "page_number"), None),
                 "breadcrumb": next((l["text"] for l in lines if l["kind"] == "breadcrumb"), None),
                 "lines": lines,
+                "rules": page_rules(page),
             }
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
