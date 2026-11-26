@@ -189,7 +189,8 @@ def select(question: str, ranked, baseline, *, limit: int, render, models) -> Co
     if any(c.chunk_id not in lookup or c != lookup[c.chunk_id] for c in (*ranked, *baseline)):
         raise ValueError("ranked chunk differs from pinned evidence bundle")
     group = scoped_evidence.required(question, models[0], ranked[:20], lookup.values())
-    chosen = scoped_evidence.pack(group, ranked[:20], baseline, limit=limit, render=render)
+    chosen = scoped_evidence.pack(group, ranked[:20], baseline, limit=limit, render=render,
+                                  question=question, requirements=getattr(analysis, "requirements", ()))
     if not chosen:
         return existing
     return ContextSelection(chosen, "scoped_original", kind,
