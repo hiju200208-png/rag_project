@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
 from src.common import usage_audit
-from src.generation import adf_inputs
+from src.generation import adf_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -29,7 +29,7 @@ INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
     r"°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
-    r"초|분|시간|페이지|쪽|매|장|대|개|%"
+    r"초|분|시간|페이지|쪽|매|장|대|개|m|%"
 )
 NUMBER_RE = re.compile(
     rf"(?<![A-Za-z0-9.])(?P<number>\d+(?:[.,]\d+)*)(?![\d.])"
@@ -791,6 +791,13 @@ def _numeric_pairs_are_supported(
         number = match.group("number")
         unit = _normalize_unit(match.group("unit"))
         clause = _clause_at(normalized_claim, match.start())
+        cable_verdict = usb_cable_inputs.check(
+            number, unit, normalized_claim, question, requested_models, chunks, model=model,
+        )
+        if cable_verdict is not None:
+            if not cable_verdict:
+                return False
+            continue
         adf_verdict = adf_inputs.check(
             number, unit, clause, question, requested_models, chunks, model=model,
         )
