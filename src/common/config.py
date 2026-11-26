@@ -143,6 +143,7 @@ GENERATION = {
     "day4_derived_reasoning": os.environ.get("RAG_DAY4_DERIVED_REASONING") == "1",
     "day4_condition_reasoning": os.environ.get("RAG_DAY4_CONDITION_REASONING") == "1",
     "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",
+    "day4_reasoning_graph": os.environ.get("RAG_DAY4_REASONING_GRAPH") == "1",
     "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
     "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),

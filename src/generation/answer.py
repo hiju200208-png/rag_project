@@ -1029,6 +1029,27 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                       "source_id": recovery_plan.rows[i].chunk_id if recovery_plan.complete else None}
                                      for i, (m, item) in enumerate(recovery_plan.keys)],
                     "packing": packing_reason})
+        if (integration.enabled() and GENERATION.get("day4_reasoning_graph")
+                and selection.policy == "baseline" and not selection.protected_ids
+                and table_plan is None and derived_plan is None
+                and (recovery_plan is None or not recovery_plan.complete)):
+            from dataclasses import asdict
+            from src.retrieval import reasoning_graph
+            def local_sources():
+                from src.retrieval import runtime
+                return runtime.store().all()
+            choice = telemetry.observe("reasoning_graph", reasoning_graph.select,
+                question, requested_models, ranked[:20], chunks, render=_context, limit=context_limit,
+                lookup=local_sources)
+            if choice.added:
+                chunks = list(choice.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "reasoning_graph", choice.reason)
+                recovery_plan = None
+            telemetry.record_claim_recovery({"phase": "reasoning_graph", "reason": choice.reason,
+                "edges": [asdict(e) for e in choice.edges], "required": list(choice.required),
+                "covered_candidates": list(choice.covered), "added": list(choice.added),
+                "removed": list(choice.removed), "unresolved": list(choice.unresolved),
+                "before_bytes": choice.before_bytes, "after_bytes": choice.after_bytes})
         if integration.enabled() and GENERATION.get("day4_compact_verified"):
             # Only exact duplicate source copies can be removed here. Never
             # discard a different source, condition, or a certified plan's row.
@@ -1053,7 +1074,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
         # the actual generation context separate even when their IDs differ.
         direct_sources = ()
-        if selection.policy in {"typed_table", "typed_condition", "typed_derived"}:
+        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "reasoning_graph"}:
             direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
                                     "pdf_page": c.pdf_page,
                                     "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}

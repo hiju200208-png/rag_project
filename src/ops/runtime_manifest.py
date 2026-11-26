@@ -142,6 +142,7 @@ def snapshot() -> dict:
                    "derived_reasoning": integration.enabled() and config.GENERATION.get("day4_derived_reasoning", False),
                    "condition_reasoning": integration.enabled() and config.GENERATION.get("day4_condition_reasoning", False),
                    "typed_tables": integration.enabled() and config.GENERATION.get("day4_typed_tables", False),
+                   "reasoning_graph": integration.enabled() and config.GENERATION.get("day4_reasoning_graph", False),
                    "local_lexical_coverage": integration.enabled() and config.GENERATION.get("day4_lexical_coverage", False),
                    "rerank": method == "C_rerank",
                    "query_decomposition": config.RETRIEVAL[base].get("query_decomposition", False),

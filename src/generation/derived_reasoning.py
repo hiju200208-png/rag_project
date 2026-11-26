@@ -24,6 +24,7 @@ _ENERGY = re.compile(_PREFIX + rf'(?P<uses>{_PAIR}(?:\s*(?:,|와|과|및|그리�
 _PAIR_RE = re.compile(_PAIR,re.I)
 _ITEM = r'(?:무게|중량|메모리\s*용량|메모리|인쇄\s*속도|복사\s*속도|스캔\s*속도)'
 _COMPARE = re.compile(rf'(?P<a>{_MODEL})\s*(?:와|과|및|,)\s*(?P<b>{_MODEL})\s*(?:의|모델의)?\s*(?P<item>{_ITEM})\s*(?:의\s*)?(?P<op>차이|합계|합)\s*(?:는|가|를|을)?\s*(?:얼마(?:인가요|입니까|인지)?|계산해\s*주세요|알려\s*주세요)' + _END,re.I)
+_COMPARE_MANY = re.compile(rf'(?P<models>{_MODEL}(?:\s*(?:와|과|및|,)\s*{_MODEL}){{2,4}})\s*(?:의|모델의)?\s*(?P<item>{_ITEM})\s*(?:의\s*)?(?P<op>합계|합|최대값과\s*최소값의\s*차이|최댓값과\s*최솟값의\s*차이)\s*(?:는|가|를|을)?\s*(?:얼마(?:인가요|입니까|인지)?|계산해\s*주세요|알려\s*주세요)' + _END,re.I)
 _SYMBOL = re.compile(_PREFIX + r'(?:USB\s*(?:플래시\s*드라이브)?\s*(?:에서|의)?\s*)?(?:사진|이미지)\s*(?:번호\s*)?(?P<nums>\d{1,4}\s*(?:번)?\s*(?:(?:부터|~|–|-)\s*\d{1,4}\s*(?:번)?\s*(?:까지)?|(?:(?:,|와|과|및)\s*\d{1,4}\s*(?:번)?)+))\s*(?:만\s*)?(?:를|을)?\s*(?:연속으로\s*)?인쇄하려(?:고\s*합니다|면|고\s*해요)\s*[,.]?\s*(?:다이얼\s*패드에\s*)?(?:입력할\s*(?:키|번호|기호)(?:\s*순서)?(?:는|를)?|어떻게\s*입력해야\s*하나요|어떤\s*키를\s*입력하나요)\s*(?:알려\s*주세요)?' + _END,re.I)
 _KEY_RULE = re.compile(r'하이픈의\s*경우\s*(?P<range>[^\s])\s*키\s*또는\s*쉼표의\s*경우\s*(?P<list>[^\s])\s*키를\s*사용하여\s*한\s*번에\s*여러\s*번호를\s*입력합니다\.')
 _KEY_LIMIT = re.compile(r'인쇄할\s*이미지\s*번호로\s*최대\s*(\d+)자\s*\(쉼표\s*및\s*하이픈\s*포함\)를\s*입력합니다\.')
@@ -77,6 +78,11 @@ def parse_request(question, models):
         if m and (m['a'].upper(),m['b'].upper())==tuple(models):
             item=claim_recovery._item(m['item'])
             return Request('compare',tuple(models),('operands','result'),(item,m['op']))
+    if 3<=len(models)<=5:
+        m=_COMPARE_MANY.fullmatch(q)
+        if m and tuple(x.upper() for x in re.findall(_MODEL,m['models'],re.I))==tuple(models):
+            item=claim_recovery._item(m['item'])
+            return Request('compare',tuple(models),('operands','result'),(item,'합계' if m['op'] in ('합계','합') else '최대-최소 차이'))
     return None
 
 
@@ -124,16 +130,21 @@ def _comparison(req,corpus,rank):
             rows.extend(parsed)
         if not rows or len({r.signature for r in rows})!=1: return None
         chosen.append(min(rows,key=lambda r:(rank.get(r.chunk_id,10**9),r.chunk_id)))
-    a,b=chosen
-    if a.qualifier!=b.qualifier or a.approximate!=b.approximate: return None
-    if a.unit==b.unit: left,right,unit=a.value,b.value,a.unit
-    elif item=='중량' and {a.unit,b.unit}=={'kg','g'}:
-        left=a.value/(1000 if a.unit=='g' else 1);right=b.value/(1000 if b.unit=='g' else 1);unit='kg'
-    else: return None
-    result=abs(left-right) if op=='차이' else left+right
-    ids=tuple(dict.fromkeys((a.chunk_id,b.chunk_id)))
+    first=chosen[0]
+    if any(r.qualifier!=first.qualifier or r.approximate!=first.approximate for r in chosen):return None
+    units={r.unit for r in chosen}
+    if len(units)==1: values=[r.value for r in chosen];unit=first.unit
+    elif item=='중량' and units <= {'kg','g'}:
+        values=[r.value/(1000 if r.unit=='g' else 1) for r in chosen];unit='kg'
+    else:return None
+    difference=op in ('차이','최대-최소 차이')
+    result=max(values)-min(values) if difference else sum(values,Decimal(0))
+    ids=tuple(dict.fromkeys(r.chunk_id for r in chosen))
+    if len(ids)>5:return None
     unit={'mb':'MB','gb':'GB','w':'W','kw':'kW'}.get(unit,unit)
-    text='\n'.join((a.line(req.models[0]),b.line(req.models[1]),f"{item} {op}: {'약 ' if a.approximate else ''}{_fmt(result)} {unit} ({_fmt(left)} {'−' if op=='차이' else '+'} {_fmt(right)}{', 절댓값' if op=='차이' else ''}). {_cites(ids)}"))
+    expr=(f"{_fmt(values[0])} − {_fmt(values[1])}, 절댓값" if len(values)==2 else
+          f"{_fmt(max(values))} − {_fmt(min(values))}, 최댓값−최솟값") if difference else ' + '.join(_fmt(v) for v in values)
+    text='\n'.join([*(r.line(m) for r,m in zip(chosen,req.models,strict=True)),f"{item} {op}: {'약 ' if first.approximate else ''}{_fmt(result)} {unit} ({expr}). {_cites(ids)}"])
     return Plan(req,ids,text)
 
 

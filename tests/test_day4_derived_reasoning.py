@@ -73,3 +73,13 @@ def test_single_generation_and_no_legacy_bypass(candidate,monkeypatch,tmp_path,q
     with request_budget.capture(seconds=15),telemetry.capture(),usage_audit.capture('test',path=tmp_path/'audit',store=lambda x:None):
         result=answer.answer(q)
     assert len(sdk.calls)==1 and result.status==Status.ANSWERED and result.citations[0].chunk_id==c.chunk_id
+
+def test_three_model_sum_and_range():
+    third='DCP-T530DW'
+    models=[MODEL,OTHER,third]
+    a=spec(1,'중량: 12 kg');b=spec(2,'중량: 8000 g',OTHER,'MAN-OTHER');c=spec(3,'중량: 6 kg',third,'MAN-THIRD')
+    q=f'{MODEL}, {OTHER}, {third}의 중량 합계는 얼마인가요?'
+    p=dr.certify(q,models,[a,b,c]);assert p and '26 kg' in p.text and len(p.ids)==3
+    assert dr.verify_exact(p,q,models,[a,b,c]);assert not dr.certify(q,models,[a,b])
+    q=q.replace('합계','최댓값과 최솟값의 차이');p=dr.certify(q,models,[a,b,c]);assert p and '6 kg' in p.text
+    assert not dr.certify(q.replace('최댓값과 최솟값의 차이','차이'),models,[a,b,c])
