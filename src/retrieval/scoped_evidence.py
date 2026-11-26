@@ -31,10 +31,11 @@ _REMOTE_ACCESS = re.compile(r"원격\s*(?:액세스|접근|검색)\s*코드")
 _ACTIVATION = re.compile(r"(?<!비)활성화\s*코드")
 _DEACTIVATION = re.compile(r"비활성화\s*코드")
 _DEFAULT_CODE = re.compile(r"기본값|기본\s*코드|사전\s*설정|초기\s*(?:값|코드)")
-_TAD = re.compile(r"외부\s*(?:TAD|자동\s*응답기)|자동\s*응답기\s*\(?TAD\)?", re.I)
-_RING = re.compile(r"벨\s*(?:소리|울림|울리|횟수)|벨이|링\s*(?:횟수|지연)")
-_RING_DELAY = re.compile(r"벨\s*(?:소리|울림)\s*지연|링\s*지연")
-_SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응답")
+_TAD = re.compile(r"외부\s*(?:TAD|자동\s*(?:전화\s*)?응답기|전화\s*응답기)|자동\s*(?:전화\s*)?응답기\s*\(?TAD\)?|(?<![A-Za-z])TAD(?![A-Za-z])", re.I)
+_RING = re.compile(r"벨\s*(?:소리|울림|울리|횟수|은|을|이)|벨\s*몇|링\s*(?:횟수|지연|카운트)|(?:몇\s*(?:번|회)|[0-9]+\s*(?:번|회))\s*울")
+_RING_DELAY = re.compile(r"벨\s*(?:소리|울림)?\s*지연|링\s*지연")
+_SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응답|받도록|받아야")
+_FAULT_CONTEXT = re.compile(r"(?:장애|문제|오류|실패|고장)(?:를|을)?\s*(?:예방|방지|피하|막으)|(?:장애|문제|오류|실패|고장)(?:가|이)?\s*(?:없도록|생기지\s*않도록)")
 _FAULT = re.compile(r"장애|문제|오류|실패|고장|테스트|수신\s*(?:불가|안|못)|(?:팩스|전화)[^?!.]{0,15}(?:안\s*되|못\s*받|받지\s*못)|줄이|낮추")
 _TAD_HEADING = re.compile(r"외부\s*TAD\s*\(\s*자동\s*응답기\s*\)\s*$", re.I)
 _TAD_CONNECT_HEADING = re.compile(r"외부\s*TAD\s*연결\s*$", re.I)
@@ -55,6 +56,8 @@ def classify(question: str) -> str | None:
     # "Instead of lifting the handset" is an explicit alternative action,
     # not an exclusion of the requested operation.
     polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*것\s*)?대신|들지\s*않고)", "송수화기", question)
+    # Only explicit prevention is not an actual troubleshooting request.
+    polarity = _FAULT_CONTEXT.sub("예방", polarity)
     if _NEGATIVE.search(polarity):
         return None
     kinds = []
@@ -66,7 +69,7 @@ def classify(question: str) -> str | None:
         kinds.append("code_change")
     if re.search(r"버튼|누르|눌러|키(?:를|는|가|로|\s|$)", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
         kinds.append("table_reference")
-    if _TAD.search(question) and _RING.search(question) and _SETUP.search(question) and not _FAULT.search(question):
+    if _TAD.search(question) and _RING.search(question) and _SETUP.search(question) and not _FAULT.search(polarity):
         kinds.append("tad_setup")
     if len(kinds) > 1:
         return None  # independent domains are not certified by one group
@@ -126,7 +129,9 @@ def _label_matches(c, label, opposite):
     # table_rows serializes the label before the first colon. Require it;
     # an unlabeled cell or a neighboring operation is not evidence of a link.
     head, sep, body = c.text.partition(":")
-    return bool(sep and body.strip() and label.search(head) and not opposite.search(head))
+    # The parser prepends the page title and hierarchical table headers.
+    field = head.rsplit("›", 1)[-1].strip()
+    return bool(sep and body.strip() and label.search(field) and not opposite.search(field))
 
 
 def _terms(text):
@@ -222,8 +227,9 @@ def required(question, model, ranked, corpus):
         if _OTHER_MODE.search(question):
             return ()
         groups = []
-        for anchor in anchors:
-            if anchor.chunk_type not in {"text", "procedure"} or not cue.search(anchor.text):
+        # Search the existing ranked pool without moving any rank.
+        for anchor in ranked[:20]:
+            if not _scope(anchor, model) or anchor.chunk_type not in {"text", "procedure"} or not cue.search(anchor.text):
                 continue
             refs = list(_TABLE_REF.finditer(anchor.text))
             if len(refs) != 1:
@@ -342,13 +348,27 @@ def _scope_conflict(question, kind, c, group):
                     or (_OTHER_MEDIA.search(_leaf(c)) and not _PLAIN_MEDIA.search(_leaf(c))))
     if kind == "tad_setup":
         return bool(_TROUBLE_SECTION.search(section) and _TAD.search(c.text) and _RING.search(c.text))
-    if kind == "table_reference" and c.chunk_type == "table_row":
-        # The neighboring operation in the same manual receive-mode table
-        # must not take the target operation's only available slot.
+    if kind == "table_reference":
         label, opposite = ((_RECEIVER_LABEL, _TONE_LABEL) if _RECEIVER.search(question)
                            else (_TONE_LABEL, _RECEIVER_LABEL))
-        return bool(any(c.section == x.section and c.pdf_page == x.pdf_page for x in group)
-                    and _label_matches(c, opposite, label))
+        if not any(c.section == x.section and c.pdf_page == x.pdf_page for x in group):
+            return False
+        target = next((x for x in group if x.chunk_type == "table_row"), None)
+        if target is None:
+            return False
+        if c.chunk_type == "table_row":
+            return bool(_label_matches(c, opposite, label) or (
+                _label_matches(c, label, opposite)
+                and not set(c.applicable_models) & set(target.applicable_models)))
+        # An explicitly different operation's reference can also be replaced,
+        # but never a mixed reference or prerequisite.
+        if c.chunk_type in {"text", "procedure"}:
+            refs = list(_TABLE_REF.finditer(c.text))
+            if len(refs) != 1 or _PREREQUISITE.search(c.text):
+                return False
+            cue = _TONE if opposite is _TONE_LABEL else _RECEIVER
+            wanted = _RECEIVER if cue is _TONE else _TONE
+            return bool(cue.search(c.text) and not wanted.search(c.text))
     return False
 
 
@@ -416,7 +436,16 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
         not getattr(req, "item", None) or re.fullmatch(item_pattern, req.item, re.I)
         for req in requirements
     )
-    conflicts = {c.chunk_id for c in baseline if same_domain and _scope_conflict(question, kind, c, group)}
+    independent = {
+        "tray_orientation": r"무게|중량|평량|크기|사이즈|용량|매수|보증|지원\s*여부|속도",
+        "table_reference": r"보증|속도|해상도|무게|용량|벨(?:소리|울림)|메뉴\s*경로|코드|설정\s*방법",
+        "tad_setup": r"보증|속도|해상도|무게|용량|메뉴\s*경로|녹음\s*(?:길이|시간|방법)|코드",
+        "code_change": r"보증|속도|해상도|무게|용량|벨(?:소리|울림)",
+        "cause_procedure": r"$^",
+    }[kind]
+    same_domain = same_domain and not re.search(independent, question)
+    conflicts = {c.chunk_id for c in baseline if same_domain and _scope_conflict(question, kind, c, group)
+                 and not _PREREQUISITE.search(c.text)}
     relevant = [c for c in baseline if c.chunk_id not in conflicts]
     old_signals = [set().union(*(by_id[c.chunk_id] & ts for c in relevant)) for ts in terms]
     # Preserve the leading result unless it is demonstrably the other
