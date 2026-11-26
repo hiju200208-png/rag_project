@@ -337,6 +337,7 @@ def test_extract_page_keeps_real_footnote_after_unit_exponent():
 
 
 # ---- 11/26 강 심화 055 · 057: 나뉜 행 · 칸 이름과 값이 한 줄인 칸
+TARGETS = {"DCP-T530DW", "DCP-T730DW", "DCP-T830DW", "DCP-T835DW", "MFC-T930DW"}  # 대상 밖 T735 · T935는 투영에서 빠짐
 def _one_note_page(cell):
     return PageData(marked=[row(100, cell, [1])], blocks=[[note(200, 1, "297mm보다 큰 문서는 한 장씩")]],
                     lines=[cell_line(100, sup=True), cell_line(150)], tables=[T1])
@@ -349,7 +350,7 @@ def test_one_pdf_cell_split_into_model_group_lines_links_every_line():
         chunk("08", "문서 크기 › ADF 길이 1 (DCP-T830DW, MFC-T930DW): 148 - 355.6mm",
               models=("DCP-T830DW", "MFC-T930DW")),
         chunk("10", "1 297mm보다 큰 문서는 한 장씩", ctype="text",
-              models=("DCP-T730DW", "DCP-T830DW", "MFC-T930DW"))))
+              models=("DCP-T730DW", "DCP-T830DW", "MFC-T930DW"))), TARGETS)
     rows = rows_of(recs)
     for cid in ("07", "08"):
         r = rows[f"{DOC}#p1#{cid}/L1"]
@@ -384,3 +385,44 @@ def test_colon_free_match_is_fallback_only():
         chunk("01", "복사 1: 약 16W\n복사:속도 빠름"),
         chunk("02", "1 297mm보다 큰 문서는 한 장씩", ctype="text")))
     assert set(rows_of(recs)) == {f"{DOC}#p1#01/L1"}
+
+
+def _split(lines, sections=None):
+    """(줄, 적용 모델) → _split_row 후보."""
+    sections = sections or ["부록 > 사양 › 문서 크기 사양"] * len(lines)
+    return [({"applicable_models": list(models), "section": sec}, 0, ln)
+            for (ln, models), sec in zip(lines, sections)]
+
+
+T730_LINE = "ADF 길이 1 (DCP-T730DW, DCP-T735DW): 210mm"
+T830_LINE = "ADF 길이 1 (DCP-T830DW, MFC-T930DW, MFC-T935DW): 148mm"
+
+
+def test_split_row_projects_bracket_models_onto_targets():
+    assert sr._split_row(_split([(T730_LINE, ["DCP-T730DW"]), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])]), TARGETS)
+
+
+@pytest.mark.parametrize("lines,sections", [
+    # 괄호 모델과 적용 모델이 뒤바뀜 (#88 리뷰 P1 반례)
+    ([(T730_LINE, ["DCP-T830DW", "MFC-T930DW"]), (T830_LINE, ["DCP-T730DW"])], None),
+    # 적용 모델이 비어 있음
+    ([(T730_LINE, []), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])], None),
+    # 괄호가 대상 밖 모델뿐 (투영하면 빈 집합)
+    ([("ADF 길이 1 (DCP-T735DW): 210mm", []), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])], None),
+    # 같은 이름 · 다른 절의 표 행
+    ([(T730_LINE, ["DCP-T730DW"]), (T830_LINE, ["DCP-T830DW", "MFC-T930DW"])],
+     ["부록 > 사양 › 문서 크기 사양", "부록 > 사양 › 스캐너 사양"]),
+])
+def test_split_row_rejects_model_mismatch_empty_and_other_section(lines, sections):
+    assert not sr._split_row(_split(lines, sections), TARGETS)
+
+
+@pytest.mark.parametrize("line,key", [
+    ("첫 복사본 출력 시간 1: 23 °C 에서 10초 미만", "첫복사본출력시간23°C에서10초미만"),
+    ("비율: 1:2", "비율1:2"),          # 값 안의 콜론은 유지 (#88 리뷰 P2 반례)
+    ("시각 3: 10:30", "시각10:30"),
+    ("콜론 없는 줄", "콜론없는줄"),
+])
+def test_line_key_drops_only_first_separator_colon(line, key):
+    assert sr._line_key(line) == key
+    assert sr._line_key("비율: 1:2") != sr._line_key("비율12")
