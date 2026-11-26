@@ -370,6 +370,29 @@ def _scope_conflict(question, kind, c, group):
         return bool(c.chunk_type == "table_row" and _TROUBLE_SECTION.search(section)
                     and _TAD.search(c.text) and _RING.search(c.text)
                     and re.search(r"조정|줄이|낮추|테스트|장애", c.text))
+    if kind == "code_change":
+        # Remote access/retrieval codes are not activation/deactivation codes.
+        # Do not remove shared instructions, format facts or requested codes.
+        return bool(_REMOTE_ACCESS.search(_leaf(c)) and _REMOTE_ACCESS.search(c.text)
+                    and not _ACTIVATION.search(c.text) and not _DEACTIVATION.search(c.text)
+                    and not _REMOTE_ACCESS.search(question))
+    if kind == "cause_procedure":
+        # A completed action is history, not the requested next operation.
+        # Only a single-scope explanation of how to perform that old action
+        # can be replaced; diagnostic rows and procedures remain protected.
+        historical = re.search(r"(교체|설치|보충)\s*(?:한|했|하였|하고|해|된)?\s*(?:후|뒤|는데|지만|도|더라도)", question)
+        if not historical or c.chunk_type != "text":
+            return False
+        action = historical.group(1)
+        leaf = _leaf(c)
+        explicit_new = re.search(r"(재설정|초기화|리셋|청소)\s*(?:하는\s*)?(?:방법|절차|하려면|하는\s*법)", question)
+        if not explicit_new or not any(explicit_new.group(1) in _leaf(x) for x in group):
+            return False
+        if re.search(r"원인|오류|문제|경우|조건|주의|금지|재설정|초기화|리셋|청소", c.text):
+            return False
+        return bool(action in leaf and action in c.text
+                    and _question_terms(leaf) & _question_terms(question)
+                    and re.search(r"방법|하기|하는\s*법|절차", leaf))
     if kind == "table_reference":
         label, opposite = ((_RECEIVER_LABEL, _TONE_LABEL) if _RECEIVER.search(question)
                            else (_TONE_LABEL, _RECEIVER_LABEL))
@@ -402,6 +425,23 @@ def _identity(c):
             tuple(sorted(c.applicable_models)), c.chunk_type, c.text)
 
 
+def _covers_original(old, new):
+    """An exact verbatim source expansion, never a synonym/score judgment."""
+    if (old.document_id != new.document_id or old.section != new.section
+            or old.document_type != new.document_type or old.chunk_type != new.chunk_type
+            or set(old.applicable_models) != set(new.applicable_models)
+            or old.pdf_page != new.pdf_page
+            or (old.pdf_page_end or old.pdf_page) != (new.pdf_page_end or new.pdf_page)):
+        return False
+    # Do not treat a short incidental substring as a complete source.
+    # Only full original text at a line boundary can be subsumed.
+    original = old.text.strip()
+    if not original:
+        return False
+    expanded = new.text.strip()
+    return bool(re.search(r"(?:^|\n)" + re.escape(original) + r"(?=\n|$)", expanded))
+
+
 def _clauses(question, requirements):
     explicit = tuple(dict.fromkeys(r.clause for r in requirements if getattr(r, "clause", "")))
     # Also keep unparsed question segments: an unknown requirement is not
@@ -421,7 +461,8 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
     kind = classify(question)
     ids = {c.chunk_id for c in group}
     rank = {c.chunk_id: i for i, c in enumerate(ranked)}
-    limit = min(limit, len(baseline))
+    # Keep the configured limit, including any unused slots after the
+    # production baseline deduplicator. The byte budget is still unchanged.
     outside = [c for c in group if c.chunk_id not in rank]
     if not kind or not ids or len(ids) != len(group) or len(group) > limit or len(outside) > 3:
         return ()
@@ -455,7 +496,7 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
         "code_change": r"원격|코드|function:fax",
         "table_reference": r"송수화기|수화기|버튼|수신|function:fax",
         "tad_setup": r"외부|TAD|응답기|벨울림|벨소리|function:fax",
-        "cause_procedure": r"$^",
+        "cause_procedure": r"function:(?:fax|print|scan|copy)",
     }[kind]
     same_domain = same_domain and all(
         not getattr(req, "item", None) or re.fullmatch(item_pattern, req.item, re.I)
@@ -473,11 +514,10 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
                  and not _PREREQUISITE.search(c.text)}
     relevant = [c for c in baseline if c.chunk_id not in conflicts]
     old_signals = [set().union(*(by_id[c.chunk_id] & ts for c in relevant)) for ts in terms]
-    # Preserve the leading result unless it is demonstrably the other
-    # operating situation. Preserve all relevant structured/procedure sources
-    # and warnings, except truly identical source duplicates.
+    # Preserve original sources unless a complete verbatim expansion at the
+    # same source location subsumes them, or the situation is proven different.
     def removable(c, kept):
-        if any(_identity(c) == _identity(x) for x in kept):
+        if any(_identity(c) == _identity(x) or _covers_original(c, x) for x in kept):
             return True
         if c.chunk_id in conflicts:
             return True
