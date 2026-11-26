@@ -270,3 +270,55 @@ def test_positive_prerequisite_is_preserved(monkeypatch):
     guard = chunk("b", "교체한 경우에만 초기화해야 합니다.", heading, page=3)
     reset = chunk("c", "1. 가상 조작.", heading, "procedure", page=3)
     assert ids(se.required(q, MODEL, [anchor], [anchor, guard, reset])) == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("query", [
+    "외부 자동 전화 응답기를 설치할 때 벨이 몇 번 울리면 응답하도록 설정하나요?",
+    "TAD 초기 연결 시 벨 몇 번이 권장되나요?",
+    "수신 오류를 예방하려고 외부 TAD를 설치할 때 벨울림 횟수는?",
+])
+def test_tad_setup_paraphrases(query):
+    assert se.classify(query) == "tad_setup"
+
+
+@pytest.mark.parametrize("query", [
+    "외부 TAD 연결은 했는데 팩스 수신 장애가 생겼어요. 벨울림을 어떻게 설정하나요?",
+    "외부 자동 응답기 팩스 수신 실패 해결을 위해 벨울림 횟수를 줄이나요?",
+])
+def test_tad_real_fault_never_promoted_to_setup(query):
+    assert se.classify(query) != "tad_setup"
+
+
+def test_table_group_uses_parser_layout_and_replaces_only_wrong_operation(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "수동 모드에서 송수화기 대신 어떤 버튼을 누르나요?"
+    section = "가상 수신 안내 › 수동 모드"
+    def row(n, text, kind="text", models=None):
+        return chunk(f"synthetic#p1#{n:02d}", text, section, kind, models)
+    anchor = row(1, "수동 모드에서 송수화기 대신 테이블의 버튼을 선택.")
+    anchor.applicable_models = [MODEL, OTHER]
+    other_model = row(2, "가상 수신 안내 › 적용 모델 B › 송수화기를 드는 다른 방법: 가상 B",
+                      "table_row", [OTHER])
+    right = row(3, "가상 수신 안내 › 적용 모델 A › 송수화기를 드는 다른 방법: 가상 A",
+                "table_row")
+    opposite = row(4, "가상 수신 안내 › 적용 모델 A › 팩스를 수신하려면: " + "가상 조작 " * 60,
+                   "table_row")
+    keep = chunk("keep", "다른 필수 절차", "별도 절", "procedure")
+    ranked = [opposite, keep, *[chunk(f"extra{i}", "가상 무관 안내 " * 30) for i in range(4)], anchor, right]
+    group = se.required(q, MODEL, ranked, [*ranked, other_model])
+    assert ids(group) == ids([anchor, right])
+    chosen = se.pack(group, ranked, ranked[:3], limit=3, render=render, question=q)
+    assert set(ids(chosen)) == set(ids([keep, anchor, right]))
+    assert ranked.index(right) == 7
+    assert not se.pack(group, ranked, ranked[:3], limit=3, render=render,
+                       question=q + " 그리고 팩스 톤 이후의 수신 방법은?")
+    opposite.text += "\n다른 조건: 별도 정보"
+    assert not se.pack(group, ranked, ranked[:3], limit=3, render=render, question=q)
+
+
+def test_inline_positive_prerequisite_blocks_unconfirmed_reset(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    anchor = chunk("a", "오류 원인: 초기화 필요. 관련 정보: 급지 장치 초기화", kind="table_row")
+    reset = chunk("b", "교체한 경우에만 수행해야 합니다. 1. 가상 초기화.",
+                  "유지보수 > 급지 장치 초기화", "procedure", page=2)
+    assert not se.required("급지 장치 오류 원인과 초기화 절차는?", MODEL, [anchor], [anchor, reset])
