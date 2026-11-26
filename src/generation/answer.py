@@ -1298,8 +1298,26 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             input_tokens += exc.input_tokens
             output_tokens += exc.output_tokens
             return insufficient_result()
-        except (TimeoutError, GenerationError):
-            return insufficient_result()
+        except TimeoutError as exc:
+            return AgentResult(
+                status=Status.TIMEOUT,
+                requested_models=requested_models,
+                retrieved_chunk_ids=ids[:20],
+                answer="답변 재확인 시간이 제한을 초과했습니다.",
+                failed_stage="timeout",
+                error=str(exc),
+                metrics=current_metrics(),
+            )
+        except GenerationError as exc:
+            return AgentResult(
+                status=Status.GENERATION_ERROR,
+                requested_models=requested_models,
+                retrieved_chunk_ids=ids[:20],
+                answer="답변 재확인 단계에서 오류가 발생했습니다.",
+                failed_stage="generation",
+                error=str(exc),
+                metrics=current_metrics(),
+            )
         input_tokens += checked.input_tokens
         output_tokens += checked.output_tokens
         normalized = _normalize_citation_layout(checked.text, wider, requested_models)
