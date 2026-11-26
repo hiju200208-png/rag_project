@@ -309,7 +309,8 @@ def test_daily_representative_and_standing_match_official_guide():
     assert reps["2026-11-24"]["submission"] == 2 and reps["2026-11-24"]["composite"] == 89.98  # Day-2 대표 = 2차
     st = W.standing(res, W.load_scoring())
     # Day-3는 정정 후 최종 반영점수 93.01 (기본 91.37 + 토큰 +1.64)
-    assert st["secured"] == round(91.70 * 0.08 + 89.98 * 0.08 + 93.01 * 0.08, 4)
+    # Day-4는 1차 62.41까지 확정 (BEST_OF_DAY — 2차가 더 높으면 바뀜)
+    assert st["secured"] == round(91.70 * 0.08 + 89.98 * 0.08 + 93.01 * 0.08 + 62.41 * 0.08, 4)
     tie = [{"date": "d", "submission": 1, "composite": 90}, {"date": "d", "submission": 2, "composite": 90},
            {"date": "d", "submission": 3, "composite": 99, "status": "평가 중"}]
     assert W.daily_representatives(tie)["d"]["submission"] == 1  # 같으면 먼저 제출, 미확정은 제외

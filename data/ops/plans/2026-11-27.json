@@ -1,0 +1,596 @@
+{
+  "date": "2026-11-27",
+  "stage": "MAXIMUM",
+  "status": "분석 완료 (자료 안내 공지 기준 — 평가 안내 공지 대기)",
+  "analyzed_at": "2026-11-26",
+  "git_basis": {
+    "main": "3fc2787 (#96 · #98 병합 뒤, Day-4 2차 후보)",
+    "checked_at": "2026-11-26 20:00 KST",
+    "index": "청크 1,836 · fingerprint eb40072bd2dd — 브로슈어 2종 미포함",
+    "merged_today": [
+      {
+        "pr": 96,
+        "owner": "",
+        "title": "Day-4 2차 v2 grounding (hiju/day4-sub2-v2-grounding)",
+        "commit": "ca32f4e"
+      },
+      {
+        "pr": 98,
+        "owner": "",
+        "title": "Day-4 context coverage — TAD·표 행 복구 (retrieve/day4-context-coverage-tad)",
+        "commit": "95f2c98"
+      }
+    ],
+    "open_prs": [
+      {
+        "pr": 101,
+        "owner": "나경",
+        "title": "ops(config): Day-4 검증 추론 조합을 기본 ON",
+        "branch": "ops/day4-flags-default"
+      },
+      {
+        "pr": 93,
+        "owner": "희주",
+        "title": "fix(data): 문제 해결 장 표 행 복원 (1,836 → 1,800)",
+        "branch": null
+      }
+    ],
+    "flags_note": "브로슈어 처리 코드 없음: src/data·src/retrieval·src/generation 어디에도 BRO- 문서 처리가 없다. data/metadata.json·data/model_scope.csv에도 브로슈어 2종과 브로슈어 속 대상 밖 모델(DCP-T236·DCP-T436W·DCP-T536DW·HL-L2400D)이 없다."
+  },
+  "requirements": [
+    {
+      "key": "basic_spec",
+      "text": "기본 기능·사양 값",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-1~3 공식 결과"
+      ]
+    },
+    {
+      "key": "model_distinction",
+      "text": "모델별 정보 구분",
+      "area": "검색·생성",
+      "change": "강화",
+      "git_status": "개선 필요",
+      "evidence": [
+        "브로슈어 사양표에 대상 밖 모델 열(DCP-T236·T436W·T536DW·MFC-T935DW·HL-L2400D)이 섞임",
+        "src/retrieval/structure_matching.py는 설명서 모델 목록 기준"
+      ]
+    },
+    {
+      "key": "two_model_compare",
+      "text": "두 모델 비교",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-3 1위"
+      ]
+    },
+    {
+      "key": "multi_item",
+      "text": "복수 항목 질문",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/context_packing.py"
+      ]
+    },
+    {
+      "key": "docs",
+      "text": "공식 문서 범위 (v3 6종 · 1,122쪽)",
+      "area": "데이터",
+      "change": "변경",
+      "git_status": "미구현",
+      "evidence": [
+        "data/metadata.json에 BRO-INKJET-T830 · BRO-LASER-L2805 없음",
+        "index/manifest.json 4종 1,836청크"
+      ]
+    },
+    {
+      "key": "menu_path",
+      "text": "메뉴 경로",
+      "area": "검색·생성",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/manual_terms.py"
+      ]
+    },
+    {
+      "key": "body_numbers",
+      "text": "본문 수치",
+      "area": "검색",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "Day-2 이후 회귀"
+      ]
+    },
+    {
+      "key": "wider_search",
+      "text": "확대된 검색 범위 (설명서+가이드+브로슈어)",
+      "area": "검색",
+      "change": "강화",
+      "git_status": "미구현",
+      "evidence": [
+        "브로슈어 청크 없음 → 브로슈어 출처 질문은 검색 불가"
+      ]
+    },
+    {
+      "key": "usage_fields",
+      "text": "Usage 필드 필수",
+      "area": "API",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/evaluation/contract.py"
+      ]
+    },
+    {
+      "key": "reproducibility",
+      "text": "운영 재현성",
+      "area": "운영",
+      "change": "유지",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "src/ops/runtime_manifest.py",
+        "Day-4 1차 서버의 Day-4 플래그 미적용 의심 → PR #101"
+      ]
+    },
+    {
+      "key": "table_rows",
+      "text": "표의 행·열 관계 (브로슈어 사양표 행=항목 · 열=모델)",
+      "area": "데이터·검색",
+      "change": "강화",
+      "git_status": "미구현",
+      "evidence": [
+        "src/data/table_rows.py는 설명서 표 레이아웃 기준 — 브로슈어 다열 사양표 미검증"
+      ]
+    },
+    {
+      "key": "model_values",
+      "text": "모델별 사양값",
+      "area": "검색·생성",
+      "change": "강화",
+      "git_status": "개선 필요",
+      "evidence": [
+        "브로슈어 값과 설명서 값이 다를 수 있음"
+      ]
+    },
+    {
+      "key": "number_unit_condition",
+      "text": "숫자·단위·조건 (ESAT · 에코 모드 · A4/Letter · ISO)",
+      "area": "생성",
+      "change": "강화",
+      "git_status": "부분 구현",
+      "evidence": [
+        "src/generation/table_reasoning.py (설명서 표 기준)"
+      ]
+    },
+    {
+      "key": "footnote_exception",
+      "text": "각주 및 예외 (브로슈어 6쪽 각주 ↔ 7쪽 사양)",
+      "area": "데이터·생성",
+      "change": "강화",
+      "git_status": "미구현",
+      "evidence": [
+        "src/data/structure_records.py는 설명서 각주만"
+      ]
+    },
+    {
+      "key": "multi_page_table",
+      "text": "여러 페이지에 걸친 표",
+      "area": "데이터",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/data/structure_records.py"
+      ]
+    },
+    {
+      "key": "figure",
+      "text": "그림·도해",
+      "area": "데이터·검색",
+      "change": "유지",
+      "git_status": "기존 기능으로 충족",
+      "evidence": [
+        "src/retrieval/structure_figures.py"
+      ]
+    },
+    {
+      "key": "similar_models",
+      "text": "유사 모델 혼동 방지",
+      "area": "검색·생성",
+      "change": "강화",
+      "git_status": "개선 필요",
+      "evidence": [
+        "T730/T830/T930 같은 표 · 대상 밖 T536/T935 열 공존"
+      ]
+    },
+    {
+      "key": "evidence_page",
+      "text": "근거 페이지 정확성",
+      "area": "생성·평가",
+      "change": "유지",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "PR #70 열림"
+      ]
+    },
+    {
+      "key": "cross_document",
+      "text": "여러 문서 정보 결합 (설명서 설정 + 브로슈어 사양)",
+      "area": "검색·생성",
+      "change": "강화",
+      "git_status": "부분 구현",
+      "evidence": [
+        "src/retrieval/compound_context.py · fax_context.py (설명서 간만)"
+      ]
+    },
+    {
+      "key": "multi_step",
+      "text": "다단계 추론",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "PR #101: Day-4 조합 기본 ON"
+      ]
+    },
+    {
+      "key": "conditional_judgment",
+      "text": "조건에 따른 판단",
+      "area": "생성",
+      "change": "유지",
+      "git_status": "구현되었으나 검증 필요",
+      "evidence": [
+        "src/generation/decision_reasoning.py"
+      ]
+    },
+    {
+      "key": "precise_evidence",
+      "text": "정확한 근거 제시",
+      "area": "생성·평가",
+      "change": "유지",
+      "git_status": "개선 필요",
+      "evidence": [
+        "Day-4 1차 Evidence 73.1%"
+      ]
+    },
+    {
+      "key": "source_attribution",
+      "text": "출처·조건 명시 (\"브로슈어 사양표 기준\") · 자료 간 값 차이 구분",
+      "area": "검색·생성",
+      "change": "신규",
+      "git_status": "미구현",
+      "evidence": [
+        "질문의 출처 지정어로 문서를 거르는 검색 규칙 없음"
+      ]
+    },
+    {
+      "key": "brochure_scope_abstain",
+      "text": "브로슈어 없는 모델·대상 밖 모델 거부, 홍보 문구 조건 해석",
+      "area": "생성",
+      "change": "신규",
+      "git_status": "부분 구현",
+      "evidence": [
+        "범위 밖 모델 거부는 data/metadata.json out_of_scope_models 기준 — 브로슈어 대상 밖 모델 미등록"
+      ]
+    },
+    {
+      "key": "scoring_rule",
+      "text": "Day-5 채점·토큰 효율 규칙",
+      "area": "평가",
+      "change": "미확인",
+      "git_status": "확인 불가",
+      "evidence": [
+        "Day-5 평가 안내 공지 대기"
+      ]
+    },
+    {
+      "key": "submission_rule",
+      "text": "Day-5 제출 마감·회차",
+      "area": "운영",
+      "change": "미확인",
+      "git_status": "확인 불가",
+      "evidence": [
+        "Day-5 평가 안내 공지 대기"
+      ]
+    }
+  ],
+  "why_existing_is_not_enough": [
+    "색인에 브로슈어가 없어 브로슈어 출처 질문(자체 100문항 중 약 70문항)은 검색 자체가 불가능하다.",
+    "브로슈어 사양표는 한 표에 대상 밖 모델 열이 섞여 있어, 설명서 기준 모델 태깅으로는 다른 모델 값을 답할 위험이 크다.",
+    "'브로슈어 사양표 기준'처럼 출처를 지정한 질문을 출처별로 거르는 검색 규칙이 없다 — 설명서 값으로 답하면 오답·근거 0.",
+    "Day-4 1차가 62.41(보류 과다)로, 추론 기능이 운영 서버에 적용됐는지부터 확인해야 한다 (PR #101)."
+  ],
+  "strategies": [
+    {
+      "id": "S1",
+      "title": "브로슈어 2종 파싱·청킹·모델 태깅·증분 색인 (표 행=항목 × 열=모델)",
+      "reuse": "src/data/chunk.py · table_rows.py · build_index.py (증분 임베딩)",
+      "accuracy": "높음 (필수)",
+      "evidence_reliability": "높음",
+      "generalization": "높음",
+      "feasibility": "높음 (14쪽)",
+      "regression_risk": "낮음 (기존 4종 불변)",
+      "latency": "영향 작음",
+      "tokens": "영향 작음",
+      "cost": "임베딩 수십 건 — 승인 필요",
+      "today": "가능",
+      "how": "metadata.json에 2종 등록 → 사양표는 모델 열마다 한 줄 청크('항목: 값 (모델, 조건)'), 대상 밖 모델 열은 out_of_scope로 태깅. 각주(잉크젯 6쪽)를 7쪽 행에 연결. 기존 4종 청크 ID·지문 유지 확인."
+    },
+    {
+      "id": "S2",
+      "title": "출처 지정어('브로슈어 기준'·'설명서 기준') 문서 필터 + 브로슈어 대상 4종 밖 모델 거부",
+      "reuse": "src/retrieval/query_understanding.py · src/generation/scope_rules.py",
+      "accuracy": "높음",
+      "evidence_reliability": "높음",
+      "generalization": "중간",
+      "feasibility": "높음",
+      "regression_risk": "낮음 (지정어 있을 때만)",
+      "latency": "-",
+      "tokens": "-",
+      "cost": "없음",
+      "today": "가능",
+      "how": "질문에 브로슈어 지정어가 있으면 BRO-* 청크 우선, 해당 모델 브로슈어가 없으면(T530·T835·L2464·L2605·L2640·L2885) '브로슈어에 해당 모델 정보 없음'으로 보류."
+    },
+    {
+      "id": "S3",
+      "title": "Day-4 추론 조합 기본 ON 운영 반영 (PR #101) 후 Day-3·4 회귀",
+      "reuse": "PR #101",
+      "accuracy": "높음",
+      "evidence_reliability": "높음",
+      "generalization": "높음",
+      "feasibility": "높음",
+      "regression_risk": "중간",
+      "latency": "개선",
+      "tokens": "감소",
+      "cost": "평가 호출 — 승인 필요",
+      "today": "가능",
+      "how": "운영 서버 재시작 → /health?manifest=1 active 확인 → S7 같은 스냅샷 회귀"
+    },
+    {
+      "id": "S4",
+      "title": "브로슈어 전용 별도 검색 엔진·LLM 표 추출",
+      "reuse": "없음",
+      "accuracy": "불확실",
+      "evidence_reliability": "불확실",
+      "generalization": "낮음",
+      "feasibility": "낮음",
+      "regression_risk": "높음",
+      "latency": "증가",
+      "tokens": "증가",
+      "cost": "높음",
+      "today": "불가",
+      "how": "채택하지 않음 — 기존 파이프라인에 문서 2종 추가가 우선"
+    }
+  ],
+  "recommended_mix": {
+    "BASELINE": 5,
+    "SCALE": 10,
+    "STRUCTURE": 25,
+    "REASONING": 25,
+    "MAXIMUM": 35
+  },
+  "mix_rationale": "Day-5 신규 자료(브로슈어)·출처 구분을 MAXIMUM 35%로, Day-3 표 구조 25%·Day-4 추론 25% 회귀, 메뉴·가이드 10%, 기본 5%. 브로슈어 문항은 색인 전까지 생성기가 만들 수 없어 사용자 제공 자체 100문항(Day5_internal_eval_100)으로 대신 측정. 공식 비율 아님.",
+  "question_plan": {
+    "verify_today": [
+      "브로슈어 사양표 행·열",
+      "측정 조건·각주",
+      "설명서+브로슈어 결합",
+      "출처 지정 질문",
+      "브로슈어 없는 모델·대상 밖 모델 거부"
+    ],
+    "new_types": [
+      "MAXIMUM 프로필(브로슈어 단일·유사 모델 비교·측정 조건·문서 복합·출처 차이·근거 부족)"
+    ],
+    "keep_types": "기존 8개 주제 + R01~R12 추론 회귀",
+    "complexity_rule": "브로슈어 문항은 모델 열·조건(ESAT/에코/A4·Letter/ISO)까지 맞아야 정답. 출처 지정이 없으면 자료 간 값이 같은 항목만",
+    "evidence_structure": "잉크젯 7쪽 사양은 각주가 있는 6쪽을 함께 evidence_groups로",
+    "recommended_size": "자체 100문항(로컬 보관함 upload_Day5_internal_eval_100) → 색인 후 전량, 브로슈어 문항 생성은 색인 뒤",
+    "regression_scope": "공개 DEV10 + Day-3 integrated/advanced30 + Day-4 reasoning30"
+  },
+  "tasks": [
+    {
+      "id": "D5-H1",
+      "owner": "희주",
+      "priority": "P0",
+      "title": "브로슈어 2종 metadata 등록·파싱·사양표 청킹(모델 열별)·증분 색인",
+      "purpose": "Day-5 신규 자료 검색 가능화",
+      "target": "docs · table_rows · footnote_exception",
+      "notice_basis": "v3 6종 · 사양표 행·열 관계 유지 권장",
+      "code": [
+        "data/metadata.json",
+        "data/model_scope.csv",
+        "src/data/parse_pdf.py",
+        "src/data/table_rows.py",
+        "src/data/chunk.py",
+        "src/data/build_index.py"
+      ],
+      "prs": [],
+      "state": "미착수 (원본은 data/raw에 공지 SHA로 저장됨)",
+      "how": "BRO-INKJET-T830(8쪽)·BRO-LASER-L2805(6쪽) 등록 → 사양표 열=모델 행=항목으로 청크, 대상 밖 모델 열은 out_of_scope 태깅 → 기존 4종 청크 ID·지문 불변 확인 후 증분 임베딩",
+      "depends_on": [],
+      "co": [
+        "D5-N1"
+      ],
+      "followups": [
+        "D5-N1",
+        "D5-K1",
+        "D5-T1"
+      ],
+      "verify": "브로슈어 사양 질문 Hit@5 · 기존 1,836청크 지문 동일",
+      "done_when": "색인 manifest에 6종 · PR 병합"
+    },
+    {
+      "id": "D5-N1",
+      "owner": "나경",
+      "priority": "P0",
+      "title": "출처 지정어 문서 필터·브로슈어 대상 4종 판별 검색 규칙",
+      "purpose": "'브로슈어 사양표 기준' 질문이 설명서 값으로 답하지 않게",
+      "target": "source_attribution · similar_models",
+      "notice_basis": "출처·조건이 명확한 경우에만 출제",
+      "code": [
+        "src/retrieval/query_understanding.py",
+        "src/retrieval/hybrid.py"
+      ],
+      "prs": [],
+      "state": "미착수",
+      "how": "질문 출처 지정어 → 문서 범위 필터, 브로슈어 대상 모델 목록(4종) 밖이면 브로슈어 검색 결과 제외",
+      "depends_on": [
+        "D5-H1"
+      ],
+      "co": [
+        "D5-J1"
+      ],
+      "followups": [
+        "D5-T1"
+      ],
+      "verify": "자체 100문항 브로슈어 70문항 Hit@5 · 설명서 회귀 20문항 손실 0",
+      "done_when": "PR 병합"
+    },
+    {
+      "id": "D5-N2",
+      "owner": "나경",
+      "priority": "P0",
+      "title": "PR #101 (Day-4 조합 기본 ON) 리뷰·병합 → 운영 반영 확인",
+      "purpose": "Day-4 2차·Day-5 서버가 검증된 조합으로 뜨게",
+      "target": "reproducibility · multi_step",
+      "notice_basis": "Day-1~4 요구 유지",
+      "code": [
+        "src/common/config.py"
+      ],
+      "prs": [
+        101
+      ],
+      "state": "PR 열림",
+      "how": "병합 → 희주 님 서버 재시작 → /health?manifest=1 active 확인",
+      "depends_on": [],
+      "co": [
+        "D5-H2"
+      ],
+      "followups": [
+        "D5-T1"
+      ],
+      "verify": "manifest active 플래그 ON",
+      "done_when": "운영 서버 반영"
+    },
+    {
+      "id": "D5-J1",
+      "owner": "지나",
+      "priority": "P0",
+      "title": "브로슈어 답변 규칙: 출처·측정 조건 함께 답하기, 브로슈어 없는 모델·대상 밖 모델 보류, 홍보 문구 조건 해석",
+      "purpose": "False Answer 0 유지하며 조건 오답 제거",
+      "target": "brochure_scope_abstain · number_unit_condition",
+      "notice_basis": "브로슈어 주의점 1~4",
+      "code": [
+        "src/generation/scope_rules.py",
+        "src/generation/answer.py",
+        "src/generation/prompts"
+      ],
+      "prs": [],
+      "state": "미착수",
+      "how": "브로슈어 대상 모델 목록과 질문 출처를 대조해 보류 사유 구분, 값과 함께 ESAT/에코/A4·Letter/ISO 조건 인용",
+      "depends_on": [
+        "D5-H1"
+      ],
+      "co": [
+        "D5-N1"
+      ],
+      "followups": [
+        "D5-T1"
+      ],
+      "verify": "자체 100문항 근거 부족 10문항 False Answer 0 · 측정 조건 15문항 정답",
+      "done_when": "PR 병합"
+    },
+    {
+      "id": "D5-K1",
+      "owner": "강",
+      "priority": "P0",
+      "title": "Day-5 자체 100문항 채점 라벨 확정(key_facts·gold_evidence·answerable) 및 회귀 실행",
+      "purpose": "브로슈어·출처 문항을 자동 채점 가능하게",
+      "target": "자체 평가셋",
+      "notice_basis": "Day-5 평가 범위",
+      "code": [
+        "results/scratch/sets/upload_Day5_internal_eval_100.json (로컬)",
+        "src/evaluation/metrics.py"
+      ],
+      "prs": [],
+      "state": "S7 보관함 등록됨 · key_facts는 기대 정답에서 자동 분리 → 검수 필요",
+      "how": "S7 문항 관리 > 검수에서 key_facts 표기 보정, partial/qualified 문항 처리 방식 결정",
+      "depends_on": [],
+      "co": [
+        "D5-H1"
+      ],
+      "followups": [
+        "D5-T1"
+      ],
+      "verify": "100문항 미채점 0",
+      "done_when": "검수 완료 스냅샷"
+    },
+    {
+      "id": "D5-H2",
+      "owner": "희주",
+      "priority": "P0",
+      "title": "운영 서버 Day-4 플래그·근거 번들 env 점검 (1차 62.41 원인 확인)",
+      "purpose": "1차 보류 과다 원인 확정",
+      "target": "reproducibility",
+      "notice_basis": "운영 재현성",
+      "code": [
+        "src/ops/runtime_manifest.py",
+        "src/ops/check_endpoint.py"
+      ],
+      "prs": [
+        101
+      ],
+      "state": "확인 필요",
+      "how": "1차 제출 서버의 /health?manifest=1 active·env 기록 확인",
+      "depends_on": [],
+      "co": [
+        "D5-N2"
+      ],
+      "followups": [
+        "D5-T1"
+      ],
+      "verify": "active 플래그 기록",
+      "done_when": "원인 기록"
+    },
+    {
+      "id": "D5-T1",
+      "owner": "팀",
+      "priority": "P0",
+      "title": "Day-5 제출 조합 확정·리허설 (평가 안내 공지 확인 후)",
+      "purpose": "Day-5 제출",
+      "target": "전체",
+      "notice_basis": "Day-5 평가 안내 공지 (대기)",
+      "code": [
+        "src/evaluation/go_no_go.py"
+      ],
+      "prs": [],
+      "state": "대기",
+      "how": "S7 평가 실행 > 제출 리허설",
+      "depends_on": [
+        "D5-H1",
+        "D5-N1",
+        "D5-J1",
+        "D5-K1",
+        "D5-N2"
+      ],
+      "co": [],
+      "followups": [],
+      "verify": "GO · 공식 포털 사전 테스트는 사용자 직접",
+      "done_when": "제출 완료"
+    }
+  ],
+  "next_actions": [
+    "PR #101 병합 → 운영 서버 재시작 · manifest active 확인 (Day-4 2차 전에 가능하면)",
+    "브로슈어 2종 metadata 등록·청킹·증분 색인 (임베딩 소량 — 비용 승인 필요)",
+    "Day-5 자체 100문항 key_facts 검수 → 색인 후 회귀 실행 (평가 API 승인 필요)",
+    "Day-5 평가 안내 공지 확인 → data/notices/2026-11-27.json 범위·채점 확정, notice_status official"
+  ]
+}

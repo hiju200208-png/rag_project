@@ -140,5 +140,27 @@
     "token_efficiency_version": "token-efficiency-v1.1",
     "token_median": 193260,
     "note": "Day-3 2차 · 대표 제출 · 정정 86.50 → 91.37 · 토큰 조정 +1.64 → 최종 93.01 (1위)"
+  },
+  {
+    "date": "2026-11-26",
+    "set": "day4-2026-11-26",
+    "submission": 1,
+    "submitted_at": "2026-11-26 17:42",
+    "snapshot": "2026-11-26 19:43",
+    "commit": null,
+    "status": "FINALIZED",
+    "composite": 62.41,
+    "answer": 0.594,
+    "evidence": 0.731,
+    "hit5": 0.885,
+    "abstention": 0.8,
+    "false_answer": 0.0,
+    "p95_ms": 5547,
+    "tokens": 73115,
+    "rank": null,
+    "teams": null,
+    "ops_rank": 6,
+    "ops_teams": 6,
+    "note": "Day-4 1차 · 운영 리더보드(최근 확정 결과 기준, 공식 순위 아님) 19:43 6위/6. 토큰/비용 '비용 미산정'. Abstention 80% · False Answer 0% → 정답형 보류가 주 손실(로컬 사전 평가 Day-4 기능 OFF 61.53과 같은 양상)"
   }
 ]

@@ -53,7 +53,10 @@ def test_date_and_profile_are_independent():
 def test_allowed_documents_by_date():
     assert O.allowed_documents("2026-11-23") == ["MAN-INKJET-CVT830", "MAN-LASER-CVL2508"]
     assert len(O.allowed_documents("2026-11-24")) == 4 and len(O.allowed_documents("2026-11-26")) == 4
-    assert O.allowed_documents("2026-11-27") == O.allowed_documents("2026-11-26")  # 공지 전 = 직전 공지
+    d5 = O.allowed_documents("2026-11-27")  # Day-5 v3: 4종 + 브로슈어 2종 (11/26 자료 안내 공지)
+    assert len(d5) == 6 and {"BRO-INKJET-T830", "BRO-LASER-L2805"} <= set(d5)
+    assert "BRO-INKJET-T830" not in O.allowed_documents("2026-11-26")  # 새 자료가 과거 날짜 범위를 바꾸지 않음
+    assert O.allowed_documents("2026-11-28") == d5  # 공지 전 = 직전 공지
 
 
 def test_load_chunks_scope(tmp_path):
@@ -160,7 +163,7 @@ def test_official_scores_day3_correction_and_summary():
     assert {c["before"] for c in d3["corrections"] if c["field"] == "final_score"} == {88.14}
     assert days["2026-11-24"]["rank"] == 4 and days["2026-11-26"]["final_score"] is None
     s = O.score_summary(O.daily_scores())
-    assert round(s["avg"], 2) == 91.56 and s["secured"] == 21.9752 and s["pending"] == ["2026-11-26"]
+    assert round(s["avg"], 2) == 91.56 and s["secured"] == 21.9752 and s["pending"] == ["2026-11-26", "2026-11-27"]
     assert days["2026-11-25"]["leaderboard"][1]["team"] == "DNFLWHGHKDLXLD"
 
 
@@ -179,8 +182,10 @@ def test_add_submission_refuses_duplicate(tmp_path):
     shutil.copy(W.OFFICIAL_RESULTS_PATH, path)
     with pytest.raises(ValueError):
         O.add_submission("2026-11-25", {"submission": 2, "composite": 1}, path)
-    O.add_submission("2026-11-26", {"submission": 1, "composite": None}, path)
-    assert json.loads(path.read_text(encoding="utf-8"))[-1]["date"] == "2026-11-26"
+    with pytest.raises(ValueError):  # Day-4 1차는 이미 기록됨
+        O.add_submission("2026-11-26", {"submission": 1, "composite": 1}, path)
+    O.add_submission("2026-11-26", {"submission": 2, "composite": None}, path)
+    assert json.loads(path.read_text(encoding="utf-8"))[-1]["submission"] == 2
 
 
 def test_rule_versions_by_date_do_not_rewrite_past():
@@ -213,3 +218,20 @@ def test_weakness_mix_counts_failed_reasoning_types():
     w = O.weakness_mix([{"type": "compound", "reasoning_types": ["numerical", "multi_hop"], "ok": False},
                         {"type": "spec", "reasoning_types": [], "ok": False}, {"type": "spec", "ok": True}])
     assert w == {"numerical": 0.5, "multi_hop": 0.5, "spec": 1}
+
+
+def test_day4_first_result_and_day5_registration():
+    from src.ui import workspace as W
+
+    r = next(x for x in W.load_official_results() if x["date"] == "2026-11-26" and x["submission"] == 1)
+    assert r["composite"] == 62.41 and r["abstention"] == 0.80 and r["rank"] is None and r["ops_rank"] == 6
+    day4 = next(d for d in O.daily_scores() if d["date"] == "2026-11-26")
+    assert day4["final_score"] is None and day4["ops_snapshots"][-1]["rows"][-1]["team"] == "YG920"
+    reg = {d["document_id"]: d for d in O.documents()}
+    assert reg["BRO-LASER-L2805"]["pages"] == 6 and reg["BRO-INKJET-T830"]["eval_from"] == "2026-11-27"
+    assert reg["BRO-INKJET-T830"]["sha256"].startswith("9e91abc9")
+    assert not {p.date: p for p in W.profiles()}["2026-11-27"].confirmed  # 평가 안내 공지 전 → PASS 없음
+    t = O.profile_targets("MAXIMUM", 30)
+    assert sum(t.values()) == 30
+    tasks = O.day_tasks("2026-11-27")
+    assert {t.owner for t in tasks} >= {"나경", "희주", "지나", "강"}

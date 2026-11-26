@@ -1,12 +1,18 @@
 {
   "date": "2026-11-26",
   "stage": "REASONING",
-  "status": "분석 완료 (공지 원문 미확보 — 참고 정리본 기준)",
+  "status": "1차 결과 반영 (62.41 · 운영 리더보드 6/6) · 2차 준비",
   "analyzed_at": "2026-11-26",
   "git_basis": {
     "main": "125b697 (PR #94 ADF·USB 산술 검증 병합) ← bdb4019 (PR #92 팩스 복합 근거) ← f99eb63 (PR #90 Day-4 통합 후보)",
     "index": "청크 1,836 · fingerprint eb40072bd2dd (index/manifest.json, 만든 커밋 41b31ce)",
     "open_prs": [
+      {
+        "pr": 101,
+        "owner": "나경",
+        "title": "ops(config): Day-4 검증 추론 조합을 기본 ON",
+        "branch": "ops/day4-flags-default"
+      },
       {
         "pr": 93,
         "owner": "희주",
@@ -621,10 +627,23 @@
     }
   ],
   "next_actions": [
+    "PR #101 병합 → 운영 서버 재시작 → /health?manifest=1 active 플래그 확인 후 2차 제출",
+    "2차 전 같은 스냅샷(day4-reasoning30 + Day-3 30)으로 리허설 (평가 API 승인 필요)",
     "공지 원문을 받으면 data/notices/2026-11-26.json 값 대조 → notice_status official",
     "PR #93 (청크 1,836→1,800) 병합 여부 결정 — 병합하면 재색인 후 비교 기준을 새 색인으로 통일",
     "REASONING 30문항 생성 (생성 API 비용 승인 필요) → 강 님 검수",
     "같은 스냅샷·같은 색인으로 Day-4 플래그 OFF/ON 비교 (평가 API 비용 승인 필요)",
     "제출 조합(커밋 125b697 이후·플래그·색인) 확정 → 리허설"
-  ]
+  ],
+  "first_result": {
+    "composite": 62.41,
+    "answer": 0.594,
+    "evidence": 0.731,
+    "hit5": 0.885,
+    "abstention": 0.8,
+    "false_answer": 0.0,
+    "p95_ms": 5547,
+    "tokens": 73115,
+    "diagnosis": "Hit@5 88.5%인데 Abstention 80% · False Answer 0% → 정답형 보류가 주 손실. 로컬 사전 평가의 Day-4 기능 OFF(61.53, 보류 15/30)와 같은 양상 → 1차 서버에 Day-4 env 미적용 의심 (PR #101)"
+  }
 }

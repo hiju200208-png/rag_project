@@ -1,42 +1,152 @@
 {
   "_note": "S7 출제 프로필. 평가 날짜(공지·채점 규칙)와 분리된 '무엇을 검증하는 문항을 만들까'의 정의. 팀 자체 검증 분류이며 공식 Hidden 출제 유형·비율이 아니다. 새 평가 단계가 생기면 profiles에 항목 하나를 추가한다.",
-  "version": "profiles-v1 (2026-11-26)",
-  "topic_types": ["spec", "procedure", "troubleshooting", "model_distinction", "compound", "condition", "insufficient_info", "figure"],
+  "version": "profiles-v2 (2026-11-26, MAXIMUM 추가)",
+  "topic_types": [
+    "spec",
+    "procedure",
+    "troubleshooting",
+    "model_distinction",
+    "compound",
+    "condition",
+    "insufficient_info",
+    "figure"
+  ],
   "reasoning_types": {
-    "multi_hop": {"code": "R01", "label": "다단계 추론", "verifies": "여러 사실을 결합한 결론", "min_groups": 2, "seed": "same_model_two_pages"},
-    "cross_document": {"code": "R02", "label": "문서 간 결합", "verifies": "서로 다른 문서(설명서↔빠른 설정 가이드) 정보 결합", "min_groups": 2, "seed": "cross_document"},
-    "multi_page": {"code": "R03", "label": "복수 페이지 결합", "verifies": "같은 문서의 서로 다른 쪽 정보 결합", "min_groups": 2, "seed": "same_model_two_pages"},
-    "conditional": {"code": "R04", "label": "조건 판단", "verifies": "사용자 환경·모델에 따른 가능/불가능 판단", "min_groups": 1, "seed": "condition"},
-    "constraint": {"code": "R05", "label": "복합 조건 충족", "verifies": "여러 요구사항을 모두 충족하는 모델 판단", "min_groups": 2, "seed": "constraint"},
-    "causal": {"code": "R06", "label": "원인·결과", "verifies": "설정·동작의 결과와 후속 조치", "min_groups": 1, "seed": "effect"},
-    "numerical": {"code": "R07", "label": "수치 계산", "verifies": "수치 차이·합계·비율·단위 환산", "min_groups": 1, "seed": "numeric_pair", "arithmetic": true},
-    "compatibility": {"code": "R08", "label": "기능 호환성", "verifies": "기능·설정의 동시 사용 가능 여부", "min_groups": 1, "seed": "relation"},
-    "procedure_reasoning": {"code": "R09", "label": "절차 추론", "verifies": "상황별 조치 순서와 선행 조건", "min_groups": 1, "seed": "procedure_pair"},
-    "exception": {"code": "R10", "label": "예외 조건", "verifies": "일반 규칙의 예외·적용 범위", "min_groups": 1, "seed": "condition"},
-    "false_premise": {"code": "R11", "label": "잘못된 전제", "verifies": "질문 속 잘못된 전제(미지원 기능 등) 수정", "min_groups": 1, "seed": "false_premise"},
-    "evidence_boundary": {"code": "R12", "label": "근거 범위 판단", "verifies": "확인 가능 정보와 미지원·정보 부족 구분", "min_groups": 1, "seed": "boundary"}
+    "multi_hop": {
+      "code": "R01",
+      "label": "다단계 추론",
+      "verifies": "여러 사실을 결합한 결론",
+      "min_groups": 2,
+      "seed": "same_model_two_pages"
+    },
+    "cross_document": {
+      "code": "R02",
+      "label": "문서 간 결합",
+      "verifies": "서로 다른 문서(설명서↔빠른 설정 가이드) 정보 결합",
+      "min_groups": 2,
+      "seed": "cross_document"
+    },
+    "multi_page": {
+      "code": "R03",
+      "label": "복수 페이지 결합",
+      "verifies": "같은 문서의 서로 다른 쪽 정보 결합",
+      "min_groups": 2,
+      "seed": "same_model_two_pages"
+    },
+    "conditional": {
+      "code": "R04",
+      "label": "조건 판단",
+      "verifies": "사용자 환경·모델에 따른 가능/불가능 판단",
+      "min_groups": 1,
+      "seed": "condition"
+    },
+    "constraint": {
+      "code": "R05",
+      "label": "복합 조건 충족",
+      "verifies": "여러 요구사항을 모두 충족하는 모델 판단",
+      "min_groups": 2,
+      "seed": "constraint"
+    },
+    "causal": {
+      "code": "R06",
+      "label": "원인·결과",
+      "verifies": "설정·동작의 결과와 후속 조치",
+      "min_groups": 1,
+      "seed": "effect"
+    },
+    "numerical": {
+      "code": "R07",
+      "label": "수치 계산",
+      "verifies": "수치 차이·합계·비율·단위 환산",
+      "min_groups": 1,
+      "seed": "numeric_pair",
+      "arithmetic": true
+    },
+    "compatibility": {
+      "code": "R08",
+      "label": "기능 호환성",
+      "verifies": "기능·설정의 동시 사용 가능 여부",
+      "min_groups": 1,
+      "seed": "relation"
+    },
+    "procedure_reasoning": {
+      "code": "R09",
+      "label": "절차 추론",
+      "verifies": "상황별 조치 순서와 선행 조건",
+      "min_groups": 1,
+      "seed": "procedure_pair"
+    },
+    "exception": {
+      "code": "R10",
+      "label": "예외 조건",
+      "verifies": "일반 규칙의 예외·적용 범위",
+      "min_groups": 1,
+      "seed": "condition"
+    },
+    "false_premise": {
+      "code": "R11",
+      "label": "잘못된 전제",
+      "verifies": "질문 속 잘못된 전제(미지원 기능 등) 수정",
+      "min_groups": 1,
+      "seed": "false_premise"
+    },
+    "evidence_boundary": {
+      "code": "R12",
+      "label": "근거 범위 판단",
+      "verifies": "확인 가능 정보와 미지원·정보 부족 구분",
+      "min_groups": 1,
+      "seed": "boundary"
+    }
   },
   "profiles": {
     "BASELINE": {
       "label": "BASELINE · 기본 사양·모델 구분·복수 항목",
       "stage_date": "2026-11-23",
       "kind": "topic",
-      "counts": {"spec": 38, "model_distinction": 17, "compound": 15, "procedure": 17, "insufficient_info": 13},
-      "instructions": ["기본 사양·기능 값을 부록 사양표 위주로 묻는다", "두 모델 비교·두 항목 질문을 섞는다"]
+      "counts": {
+        "spec": 38,
+        "model_distinction": 17,
+        "compound": 15,
+        "procedure": 17,
+        "insufficient_info": 13
+      },
+      "instructions": [
+        "기본 사양·기능 값을 부록 사양표 위주로 묻는다",
+        "두 모델 비교·두 항목 질문을 섞는다"
+      ]
     },
     "SCALE": {
       "label": "SCALE · 4종 자료·메뉴 경로·본문 수치",
       "stage_date": "2026-11-24",
       "kind": "topic",
-      "counts": {"spec": 30, "procedure": 20, "troubleshooting": 5, "model_distinction": 15, "compound": 15, "condition": 5, "insufficient_info": 10},
+      "counts": {
+        "spec": 30,
+        "procedure": 20,
+        "troubleshooting": 5,
+        "model_distinction": 15,
+        "compound": 15,
+        "condition": 5,
+        "insufficient_info": 10
+      },
       "style": "hidden",
-      "instructions": ["설명서 2종과 빠른 설정 가이드 2종을 모두 출제 범위로 쓴다", "설명서 메뉴 경로·본문 수치를 고르게 묻는다"]
+      "instructions": [
+        "설명서 2종과 빠른 설정 가이드 2종을 모두 출제 범위로 쓴다",
+        "설명서 메뉴 경로·본문 수치를 고르게 묻는다"
+      ]
     },
     "STRUCTURE": {
       "label": "STRUCTURE · 표 행·열·각주·그림·유사 모델",
       "stage_date": "2026-11-25",
       "kind": "topic",
-      "counts": {"spec": 25, "model_distinction": 20, "condition": 15, "compound": 15, "figure": 10, "procedure": 10, "insufficient_info": 5},
+      "counts": {
+        "spec": 25,
+        "model_distinction": 20,
+        "condition": 15,
+        "compound": 15,
+        "figure": 10,
+        "procedure": 10,
+        "insufficient_info": 5
+      },
       "table_rows": true,
       "similar_models": true,
       "instructions": [
@@ -52,8 +162,18 @@
       "stage_date": "2026-11-26",
       "kind": "reasoning",
       "counts": {
-        "regression": 10, "multi_hop": 12, "cross_document": 12, "multi_page": 8, "conditional": 10, "constraint": 8,
-        "causal": 8, "numerical": 6, "compatibility": 6, "procedure_reasoning": 6, "exception": 5, "false_premise": 5,
+        "regression": 10,
+        "multi_hop": 12,
+        "cross_document": 12,
+        "multi_page": 8,
+        "conditional": 10,
+        "constraint": 8,
+        "causal": 8,
+        "numerical": 6,
+        "compatibility": 6,
+        "procedure_reasoning": 6,
+        "exception": 5,
+        "false_premise": 5,
         "evidence_boundary": 4
       },
       "regression_note": "regression = 기존 검색·구조 회귀 문항 (STRUCTURE 프로필 유형으로 생성). 'REASONING만'을 고르면 0으로 두고 나머지 비율로 재배분한다.",
@@ -67,7 +187,38 @@
     "MIXED": {
       "label": "MIXED · 여러 프로필 혼합 (비율 직접 지정)",
       "kind": "mixed",
-      "default_weights": {"BASELINE": 10, "SCALE": 10, "STRUCTURE": 30, "REASONING": 50}
+      "default_weights": {
+        "BASELINE": 10,
+        "SCALE": 10,
+        "STRUCTURE": 30,
+        "REASONING": 50
+      }
+    },
+    "MAXIMUM": {
+      "label": "MAXIMUM · v3 브로슈어 사양표·측정 조건·출처 구분",
+      "stage_date": "2026-11-27",
+      "kind": "topic",
+      "counts": {
+        "spec": 40,
+        "model_distinction": 15,
+        "condition": 15,
+        "compound": 20,
+        "insufficient_info": 10
+      },
+      "requires_documents": [
+        "BRO-INKJET-T830",
+        "BRO-LASER-L2805"
+      ],
+      "note": "브로슈어가 색인되기 전에는 생성기가 브로슈어 근거 문항을 만들 수 없다 — 그동안 기존 4종 문항만 나오고, 브로슈어 문항은 사용자 제공 자체 100문항으로 측정",
+      "table_rows": true,
+      "similar_models": true,
+      "instructions": [
+        "제품 사양표의 행(항목)과 열(모델)을 정확히 구분해야 답할 수 있게 묻는다 (대상 밖 모델 열과 혼동 유도)",
+        "측정 조건·단위·각주(ESAT·에코 모드·A4/Letter·ISO 기준)를 함께 답해야 하게 묻는다",
+        "자료끼리 값이 다를 수 있는 항목은 질문에 출처('브로슈어 사양표 기준')나 조건을 밝힌다",
+        "설명서 설정·조건과 브로슈어 사양을 함께 써야 하는 질문을 섞는다",
+        "브로슈어가 없는 모델·대상 밖 모델은 근거 없음/범위 밖으로 처리해야 하는 질문을 섞는다"
+      ]
     }
   },
   "legacy": {
@@ -82,12 +233,27 @@
       "set_glob": "*ADVANCED*"
     }
   },
-  "sizes": [10, 30, 50, 100, 200],
+  "sizes": [
+    10,
+    30,
+    50,
+    100,
+    200
+  ],
   "difficulty": {
     "_note": "객관 속성 하한. 생성 목표를 맞추려고 쉬운 문항으로 바꾸지 않는다 — 하한 미달이면 버리고 부족분은 '부족'으로 보고한다.",
-    "REASONING": {"min_required_facts": 2, "min_reasoning_depth": 2},
-    "STRUCTURE": {"min_required_facts": 1},
-    "SCALE": {"min_required_facts": 1},
-    "BASELINE": {"min_required_facts": 1}
+    "REASONING": {
+      "min_required_facts": 2,
+      "min_reasoning_depth": 2
+    },
+    "STRUCTURE": {
+      "min_required_facts": 1
+    },
+    "SCALE": {
+      "min_required_facts": 1
+    },
+    "BASELINE": {
+      "min_required_facts": 1
+    }
   }
 }
