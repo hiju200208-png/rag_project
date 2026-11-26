@@ -31,7 +31,7 @@ _REMOTE_ACCESS = re.compile(r"원격\s*(?:액세스|접근|검색)\s*코드")
 _ACTIVATION = re.compile(r"(?<!비)활성화\s*코드")
 _DEACTIVATION = re.compile(r"비활성화\s*코드")
 _DEFAULT_CODE = re.compile(r"기본값|기본\s*코드|사전\s*설정|초기\s*(?:값|코드)")
-_TAD = re.compile(r"외부\s*(?:TAD|자동\s*(?:전화\s*)?응답기|전화\s*응답기)|자동\s*(?:전화\s*)?응답기\s*\(?TAD\)?|(?<![A-Za-z])TAD(?![A-Za-z])", re.I)
+_TAD = re.compile(r"외부\s*(?:TAD|자동\s*(?:전화\s*)?응답기|전화\s*응답기)|자동\s*(?:전화\s*)?응답기|(?<![A-Za-z])TAD(?![A-Za-z])", re.I)
 _RING = re.compile(r"벨\s*(?:소리|울림|울리|횟수|은|을|이)|벨\s*몇|링\s*(?:횟수|지연|카운트)|(?:몇\s*(?:번|회)|[0-9]+\s*(?:번|회))\s*울")
 _RING_DELAY = re.compile(r"벨\s*(?:소리|울림)?\s*지연|링\s*지연")
 _SETUP = re.compile(r"설치|연결|설정|권장|몇\s*(?:회|번)|이내|응답|받도록|받아야")
@@ -55,7 +55,7 @@ def classify(question: str) -> str | None:
     """Trigger only explicit concepts; never infer a device or operating mode."""
     # "Instead of lifting the handset" is an explicit alternative action,
     # not an exclusion of the requested operation.
-    polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*것\s*)?대신|들지\s*않고)", "송수화기", question)
+    polarity = re.sub(r"(?:송수화기|수화기)(?:를)?\s*(?:(?:드는\s*(?:것\s*)?)?대신|들지\s*않고)", "송수화기", question)
     # Only explicit prevention is not an actual troubleshooting request.
     polarity = _FAULT_CONTEXT.sub("예방", polarity)
     if _NEGATIVE.search(polarity):
@@ -343,6 +343,13 @@ def _question_terms(text):
     }
 
 
+def _completed_action(question):
+    """Only an explicitly completed action may justify dropping old instructions."""
+    if re.search(r"예정|하려고|할\s*계획|하지\s*않|아직|한다면|할\s*경우|하면", question):
+        return None
+    return re.search(r"(교체|설치|보충)\s*(?:했(?:는데|지만|고|습니다|어요)|하였(?:는데|지만|고|습니다)|완료(?:했|한)|한\s*(?:후|뒤)(?:에도|에도 불구하고))", question)
+
+
 def _single_scope_unit(c):
     """Do not discard a merged row, procedure, or multi-condition paragraph.
 
@@ -361,7 +368,23 @@ def _single_scope_unit(c):
 def _scope_conflict(question, kind, c, group):
     """Only explicit alternate situations, not a generic relevance score."""
     section = c.section or ""
-    if not _single_scope_unit(c) or not any(c.document_id == x.document_id for x in group):
+    if not any(c.document_id == x.document_id for x in group):
+        return False
+    if kind == "tad_setup" and c.chunk_type == "table_row" and _TROUBLE_SECTION.search(section):
+        # A newline alone is not a second fact. Accept a single diagnostic
+        # row wrapped across lines; reject additional labelled fields/conditions.
+        lines = [line.strip() for line in c.text.splitlines() if line.strip()]
+        if len(lines) > 1:
+            if any(re.search(r"[:：]|[•;；]|^\d+[.)]\s|전화선|수신\s*모드|연결\s*조건|다른\s*조건|주의|경고|(?:및|또한|그리고)\s", line)
+                   for line in lines[1:]):
+                return False
+            flat = " ".join(lines)
+            if not _PREREQUISITE.search(flat) and not re.search(r"전화선|수신\s*모드|연결\s*조건|다른\s*조건|주의|경고", flat):
+                return bool(_TAD.search(flat) and _RING.search(flat)
+                            and re.search(r"조정|줄이|낮추|테스트|장애", flat)
+                            and all(_TAD.search(line) or _RING.search(line) or re.fullmatch(r"(?:조정|줄이|낮추|테스트)[^:：]*", line)
+                                    for line in lines))
+    if not _single_scope_unit(c):
         return False
     if kind == "tray_orientation":
         return bool(_OTHER_FEED.search(section) or _TRAY_VARIANT.search(section)
@@ -380,7 +403,7 @@ def _scope_conflict(question, kind, c, group):
         # A completed action is history, not the requested next operation.
         # Only a single-scope explanation of how to perform that old action
         # can be replaced; diagnostic rows and procedures remain protected.
-        historical = re.search(r"(교체|설치|보충)\s*(?:한|했|하였|하고|해|된)?\s*(?:후|뒤|는데|지만|도|더라도)", question)
+        historical = _completed_action(question)
         if not historical or c.chunk_type != "text":
             return False
         action = historical.group(1)
@@ -525,19 +548,45 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
         # preserve synonyms, unstated requirements and unique source facts.
         return False
 
+    # A second, bounded candidate policy: rank is only a tie-breaker AFTER
+    # the certified group and retained baseline cover the question signals.
+    # This is a heuristic, not a proof of semantic coverage; validate on
+    # independent cases. Never remove a footnote, procedure or safety guard.
+    group_models = set().union(*(set(c.applicable_models) for c in group))
+    def candidate_removable(c, kept):
+        if removable(c, kept):
+            return True
+        if not same_domain or c is baseline[0] or c.chunk_type != "text":
+            return False
+        if not set(c.applicable_models) <= group_models:
+            return False
+        if _PREREQUISITE.search(c.text) or re.search(
+                r"주의|경고|위험|금지|반드시|필수|조건|제한|예외|(?:전|후)에만|하지\s*않|할\s*수\s*없|(?:최대|최소|이상|이하|이내)|[0-9]", c.text):
+            return False
+        # Only ordinary explanatory text in a distinct section. Do not
+        # remove the same-operation source or a source with unique signals.
+        if not _single_scope_unit(c) or not c.section or any(
+                c.document_id == x.document_id and _norm(_leaf(c)) == _norm(_leaf(x)) for x in group):
+            return False
+        retained = set().union(*(by_id[x.chunk_id] for x in kept))
+        return bool(by_id[c.chunk_id] & set().union(*terms)) and all(
+            (by_id[c.chunk_id] & ts) <= retained for ts in terms)
+
     optional = [c for c in baseline if c.chunk_id not in ids]
     if len(optional) > 10:  # bound subset enumeration even if settings change
         return ()
-    for n in range(min(len(optional), limit - len(group)), -1, -1):
-        for fill in combinations(optional, n):
-            kept = order((*group, *fill))
-            selected = {c.chunk_id for c in kept}
-            if any(not removable(c, kept) for c in optional if c.chunk_id not in selected):
-                continue
-            if any(not old <= set().union(*(by_id[c.chunk_id] & ts for c in kept
-                                            if c.chunk_id not in conflicts))
-                   for old, ts in zip(old_signals, terms, strict=True)):
-                continue
-            if size(kept) <= budget:
-                return kept
+    for can_remove in (removable, candidate_removable):
+        for n in range(min(len(optional), limit - len(group)), -1, -1):
+            # combinations preserves the original high-to-low ranking.
+            for fill in combinations(optional, n):
+                kept = order((*group, *fill))
+                selected = {c.chunk_id for c in kept}
+                if any(not can_remove(c, kept) for c in optional if c.chunk_id not in selected):
+                    continue
+                if any(not old <= set().union(*(by_id[c.chunk_id] & ts for c in kept
+                                                if c.chunk_id not in conflicts))
+                       for old, ts in zip(old_signals, terms, strict=True)):
+                    continue
+                if size(kept) <= budget:
+                    return kept
     return ()
