@@ -89,7 +89,7 @@ def search_with(query: str, *, method: str, k: int, models: list[str] | None,
     # 축약형·표기 변형(T830DW, dcp t830dw)은 정식 코드로 바꾼 질문으로 검색한다 (BM25 모델 토큰·벡터 질의 코드 제거·재정렬
     # 프롬프트가 같은 코드를 보게). 범위 밖·미해결 언급이 섞이면 원문 그대로. 결과의 query는 항상 원문.
     search_query = rec.normalized_query or query
-    analysis = analyze(query)
+    analysis = telemetry.observe("query_understanding", analyze, query)
     hits: Hits = []
     decomp = None
     family_groups: list[list[str]] = []

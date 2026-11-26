@@ -9,6 +9,20 @@ MODEL = "MFC-L2885DW"
 OTHER = "MFC-L2805DW"
 
 
+@pytest.mark.parametrize(("question", "expected"), [
+    ("급지 장치를 교체했는데 오류가 계속 표시됩니다.", "completed"),
+    ("급지 장치를 교체할 예정입니다. 교체 후에는 어떻게 하나요?", "planned"),
+    ("아직 급지 장치를 교체하지 않았습니다.", "not_done"),
+    ("급지 장치를 교체했는지 모릅니다.", "unknown"),
+    ("급지 장치를 교체한 뒤 초기화할 예정입니다.", "unknown"),
+    ("교체했다고 들었지만 실제 여부를 모릅니다.", "unknown"),
+    ("급지 장치 교체 및 초기화 중 무엇이 필요합니까?", "unknown"),
+])
+def test_replacement_state_is_only_a_stated_premise(question, expected):
+    assert se.replacement_state(question) == expected
+    assert (se._completed_operation(question) == "교체") == (expected == "completed")
+
+
 def chunk(cid, text, section="일반", kind="text", models=None, page=1, doc="synthetic"):
     return NS(chunk_id=cid, text=text, section=section, chunk_type=kind,
               applicable_models=[MODEL] if models is None else models,
@@ -21,6 +35,20 @@ def ids(cs):
 
 def render(cs):
     return "\n".join(c.chunk_id + ":" + c.text for c in cs)
+
+
+def test_linked_continuation_requires_model_source_link_and_budget():
+    question = f"{MODEL} 배율과 스캔 해상도는 어떻게 설정하나요?"
+    anchor = chunk("a", "배율은 조작 화면에서 설정합니다.", section="스캔 설정", page=5)
+    unrelated = chunk("x", "스캔 해상도는 스캔 메뉴에서 설정합니다.", section="인쇄 설정", page=6)
+    other = chunk("b", unrelated.text, section="스캔 설정", page=6, models=[OTHER])
+    exact = chunk("c", unrelated.text, section="스캔 설정", page=6)
+    baseline = [anchor]
+    ranked = [anchor, unrelated, other, exact]
+    assert se.add_linked_continuation(question, [MODEL], ranked, baseline,
+                                      render=render, budget=1) is baseline
+    assert se.add_linked_continuation(question, [MODEL], ranked, baseline,
+                                      render=render, budget=500) == [anchor, exact]
 
 
 @pytest.mark.parametrize(("query", "kind"), [

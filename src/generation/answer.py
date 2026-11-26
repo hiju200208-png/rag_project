@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import hashlib
+from collections import Counter
 from contextvars import ContextVar
 import re
 import time
@@ -92,9 +93,9 @@ GROUNDING_RETRY_INSTRUCTION = """
 </검증 실패 답변>
 
 위 답변은 출처 ID, 모델 적용 범위, 수치·항목 연결 또는 줄별 근거 검증을 통과하지 못했다.
-제공된 근거만 사용하여 답변 전체를 처음부터 한 번 다시 작성하라.
-각 주장 바로 뒤에 정확한 [chunk_id]를 붙이고, 근거가 충분하지 않으면 다른 설명 없이
-INSUFFICIENT_EVIDENCE만 출력하라.
+질문에 답하는 근거 있는 사실은 유지하고 잘못된 모델·값·조건·인용만 고쳐라.
+모든 요구사항을 확인하고 각 주장 뒤에 정확한 [chunk_id]를 붙여라.
+요청 항목 중 입증 가능한 답이 하나도 없으면 INSUFFICIENT_EVIDENCE만 출력하라.
 """.strip()
 LABEL_STOPWORDS = {
     "각각", "모델", "제품", "경우", "대한", "대해", "에서", "으로", "입니다", "합니다",
@@ -278,8 +279,14 @@ def _select_context(chunks, limit: int) -> list:
     return picked
 
 
-def _context(chunks) -> str:
+def _context(chunks, *, shared_scope: bool = False) -> str:
+    scopes = [tuple(chunk.applicable_models) for chunk in chunks] if shared_scope else []
+    counts = Counter(scopes)
+    aliases = {scope: f"M{index}" for index, scope in enumerate(
+        (scope for scope in counts if counts[scope] > 1 and len(scope) >= 2), 1)}
     blocks = []
+    if aliases:
+        blocks.append("모델 범위\n" + "\n".join(f"{alias}: {', '.join(scope)}" for scope, alias in aliases.items()))
     for chunk in chunks:
         # The canonical chunk ID already contains the document and PDF page.
         # Keep the explicit line for legacy/mismatched IDs so provenance is
@@ -288,11 +295,13 @@ def _context(chunks) -> str:
             f"{chunk.document_id}#p{chunk.pdf_page}#"
         )
         source_line = "" if has_source_in_id else f"문서: {chunk.document_id} / PDF {chunk.pdf_page}쪽\n"
+        scope = tuple(chunk.applicable_models)
+        model_label = aliases.get(scope) or ", ".join(scope)
         blocks.append(
             f"[{chunk.chunk_id}]\n"
             f"{source_line}"
             f"절: {chunk.section or '-'}\n"
-            f"적용 모델: {', '.join(chunk.applicable_models)}\n"
+            f"적용 모델: {model_label}\n"
             f"본문: {chunk.text}"
         )
     return "\n\n".join(blocks)
@@ -468,6 +477,85 @@ INDETERMINATE_RE = re.compile(
 
 ITEM_LABEL_RE = re.compile(r"^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?\*\*[^*\n]{1,60}\*\*\s*:?\s*")
 
+_SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
+_MEASURE_ABSENCE = re.compile(
+    r"(?:상한|하한|기준|주기|간격|횟수|소요\s*시간|시간|매수|분\s*수|수치|정량)"
+    r".{0,50}(?:제시|지정|규정|명시|기재|정하|정해|확인|알)"
+    r"(?:하(?:지\s*않|지\s*못)|지\s*않|져\s*있지\s*않|되어\s*있지\s*않|할\s*수\s*없)"
+)
+_OTHER_REQUEST = re.compile(r"각각|그리고|아울러|또한|및|동시에|어떻게|무엇|어떤|어디|왜|여부|방법|가능한[가지]|가능합니까")
+_NUMERIC_ANSWER = re.compile(
+    r"\d|(?<![가-힣A-Za-z])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|반)\s*"
+    r"(?:분|초|시간|일|개월|매|장|회|번|페이지|센티미터|그램)"
+)
+_REMAINING_TIME = re.compile(r"남(?:은\s*시간|았(?:나요|습니까)|았는지)")
+_UNCALCULABLE_REMAINDER = re.compile(
+    r"남은\s*시간(?:은|을|이|에는)?[^.!?\n]{0,42}(?:계산|확인|추정|측정)할\s*수\s*없"
+    r"|남은\s*시간(?:은|을|이|에는)?[^.!?\n]{0,42}(?:제시|기재|명시)되어\s*있지\s*않"
+)
+_UNIT_ONLY_REQUEST = re.compile(r"(?:초|분|시간)\s*단위(?:로)?\s*(?:숫자|수치)\s*하나(?:로|를)?\s*알려")
+_TOTAL_VALIDITY = re.compile(r"발급\s*(?:후|시점부터)[^.!?\n]{0,24}\d+\s*(?:시간|분|일)\s*(?:동안)?\s*유효")
+_LITERAL_REQUEST = re.compile(
+    r"(?:정확한|실제)\s*(?P<value>주소|식별자|일련\s*번호|번호|코드|파일명)(?:\s*문자열)?"
+    r"|(?:[일이삼사오육칠팔구십한두세네다섯여섯일곱여덟아홉]+|\d+)\s*자리\s*(?P<digits>숫자|번호|코드)"
+)
+_LITERAL_ASK = re.compile(r"(?:정확히\s*)?(?:알려|제시해|무엇인가|어떤\s*값인가|몇인가)")
+_SECOND_ASK = re.compile(r"[?？].*\S|(?:,|고|며)\s*[^.?？\n]*(?:방법|설정|형식|위치|조건)(?:은|는|이|가)\s*(?:무엇|어디|어떻게)")
+_LITERAL_REFUSAL = re.compile(
+    r"(?:확인|특정|결정|정|계산|예측|판단|알)(?:할|하실)\s*수\s*없"
+    r"|(?:기재|명시|제시|제공)되어\s*있지\s*않|(?:자료|근거|기록)(?:에는|에|이|가)\s*없"
+)
+_CONCRETE_ADDRESS = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\b", re.I)
+_CONCRETE_CODE = re.compile(r"(?<![a-z0-9])[a-z]*\d[a-z0-9-]{2,}(?![a-z0-9])", re.I)
+
+
+def _declines_remaining_time(question: str, plain_reply: str) -> bool:
+    """Do not confuse a static validity term with measured time remaining."""
+    if not _REMAINING_TIME.search(question):
+        return False
+    single_exact = len(list(_SINGLE_MEASURE.finditer(question))) == 1 and question.count("?") + question.count("？") == 1
+    numeric_only = _UNIT_ONLY_REQUEST.search(question) and question.count("?") + question.count("？") == 0
+    if not (single_exact or numeric_only) or _OTHER_REQUEST.search(question):
+        return False
+    if not _UNCALCULABLE_REMAINDER.search(plain_reply):
+        return False
+    return not _NUMERIC_ANSWER.search(_TOTAL_VALIDITY.sub("", plain_reply))
+
+
+def _declines_only_requested_measure(question: str, text: str) -> bool:
+    """A qualitative caveat is not an answer to a single unreported quantity."""
+    plain = INLINE_CITATION_RE.sub("", text)
+    if _declines_remaining_time(question, plain):
+        return True
+    matches = list(_SINGLE_MEASURE.finditer(question))
+    if len(matches) != 1 or question.count("?") + question.count("？") != 1:
+        return False
+    query = question[:matches[0].start()] + question[matches[0].end():]
+    if _OTHER_REQUEST.search(query):
+        return False
+    return not _NUMERIC_ANSWER.search(plain) and bool(_MEASURE_ABSENCE.search(plain))
+
+
+def _declines_requested_literal(question: str, text: str) -> bool:
+    """Treat a refused concrete value separately from its documented format."""
+    # Only the final request is considered. Earlier sentences describe the
+    # device, inputs, or missing records needed to determine the value.
+    request = re.split(r"(?<=[.!?？])\s+", question.strip())[-1]
+    targets = list(_LITERAL_REQUEST.finditer(request))
+    if len(targets) != 1 or not _LITERAL_ASK.search(request) or _SECOND_ASK.search(question):
+        return False
+    target = targets[0]
+    plain = MODEL_CODE_RE.sub("", INLINE_CITATION_RE.sub("", text))
+    label = target["value"] or target["digits"]
+    if not any(label.replace(" ", "") in clause.replace(" ", "") and _LITERAL_REFUSAL.search(clause)
+               for clause in re.split(r"[!?\n]|\.\s", plain)):
+        return False
+    if label == "주소":
+        return not _CONCRETE_ADDRESS.search(plain)
+    # A stated width ("마지막 6자리") describes the format, not the value.
+    without_width = re.sub(r"\b\d+\s*자리", "", plain)
+    return not _CONCRETE_CODE.search(without_width)
+
 
 def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
     """첫 결론 줄이 "확인할 수 없습니다"류면 문장으로 쓴 보류다 → 보류 표식으로 돌려준다.
@@ -495,6 +583,15 @@ def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
     if ITEM_LABEL_RE.match(lines[0]) and len(labeled) >= 2:
         return all(lead_is_indeterminate(line) for line in labeled)
     return lead_is_indeterminate(lines[0])
+
+
+def _is_unanswered_reply(question: str, text: str, models: list[str]) -> bool:
+    return (
+        _is_insufficient(text)
+        or _leads_with_indeterminate(text, models)
+        or _declines_only_requested_measure(question, text)
+        or _declines_requested_literal(question, text)
+    )
 
 
 def _is_compound_question(question: str) -> bool:
@@ -1228,7 +1325,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     try:
         ranked = get_chunks(ids[:max(CONTEXT_POOL, context_limit)])
-        chunks = _select_context(ranked, context_limit)
+        chunks = telemetry.observe("context_selection", _select_context, ranked, context_limit)
         selection = integration.ContextSelection(tuple(chunks))
         if integration.enabled():
             try:
@@ -1356,8 +1453,32 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if (table_plan is None and derived_plan is None and recovery_plan is None
                     and source_plan is None and composed_plan is None and not selection.protected_ids):
                 chunks = list(context_budget.deduplicate(chunks))
-        context_text = _context(chunks)
-        prompt = _prompt(GENERATION["prompt_version"]).format(
+        if (GENERATION.get("day4_section_completion") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.complete)):
+            from src.retrieval.scoped_evidence import complete_section
+
+            completed = telemetry.observe("section_completion", complete_section, question, requested_models,
+                                          ranked, chunks, render=_context)
+            if completed is not chunks:
+                chunks = completed
+                selection = integration.ContextSelection(tuple(chunks), "section_completion")
+        share_model_scope = (selection.policy == "baseline" and GENERATION["prompt_version"] == "v2_compact")
+        if (share_model_scope and integration.packing_requested() and not selection.protected_ids
+                and (recovery_plan is None or not recovery_plan.complete)):
+            from src.retrieval.scoped_evidence import add_linked_continuation
+
+            baseline_bytes = len(_context(chunks).encode("utf-8"))
+            continuation = telemetry.observe(
+                "linked_continuation", add_linked_continuation, question, requested_models, ranked, chunks,
+                render=lambda selected: _context(selected, shared_scope=True),
+                budget=baseline_bytes + 700,
+            )
+            if continuation is not chunks:
+                chunks = continuation
+                selection = integration.ContextSelection(tuple(chunks), "ranked_continuation")
+        context_text = telemetry.observe("context_rendering", _context, chunks, shared_scope=share_model_scope)
+        prompt = telemetry.observe(
+            "prompt_construction", _prompt(GENERATION["prompt_version"]).format,
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,
             context=context_text,
@@ -1450,7 +1571,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if integration.enabled():
                     telemetry.record_generation_draft(phase, response.text, normalized,
                                                       insufficient=_is_insufficient(normalized))
-                normalized = repair_text(normalized, phase)
+                normalized = telemetry.observe("structured_repair", repair_text, normalized, phase)
                 if (integration.enabled() and GENERATION.get("day4_derived_reasoning")
                         and derived_reasoning.pure_unknown(normalized)):
                     normalized = INSUFFICIENT_MARKER
@@ -1551,11 +1672,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if c.chunk_id not in seen:
                 wider.append(c)
                 seen.add(c.chunk_id)
-        rendered = _context(wider)
+        rendered = _context(wider, shared_scope=share_model_scope)
         # Bound added input without discarding selected evidence.
         while len(wider) > len(chunks) and len(rendered.encode("utf-8")) > 2 * len(context_text.encode("utf-8")):
             wider.pop()
-            rendered = _context(wider)
+            rendered = _context(wider, shared_scope=share_model_scope)
         return wider, rendered
 
     def expanded_prompt(rendered):
@@ -1571,8 +1692,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
     )
-    if (_is_insufficient(reply.text) or cleaned_reply is None
-            or _leads_with_indeterminate(cleaned_reply, requested_models)):
+    if cleaned_reply is None or _is_unanswered_reply(question, cleaned_reply, requested_models):
         if not fast_recheck_enabled():
             return insufficient_result()
         wider, wider_text = expanded_context()
@@ -1645,8 +1765,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return _claims_are_grounded(text, models, evidence, question=question)
 
     evidence_chunks = _cited_chunks(reply.text, chunks)
-    first_failed = not evidence_chunks or not grounded(
-        reply.text, grounding_models, chunks
+    first_failed = not evidence_chunks or not telemetry.observe(
+        "grounding_validation", grounded, reply.text, grounding_models, chunks
     )
     if first_failed:
         # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
@@ -1724,8 +1844,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         cleaned_corrected, corrected_models = _without_missing_value_lines(
             question, corrected.text, requested_models
         )
-        if cleaned_corrected is None or _leads_with_indeterminate(cleaned_corrected, requested_models):
-            return insufficient_result()
+        if cleaned_corrected is None or _is_unanswered_reply(question, cleaned_corrected, requested_models):
+            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
+                      if integration.enabled() else None)
+            if not subset:
+                return insufficient_result()
+            cleaned_corrected, corrected_models = subset, grounding_models
         cleaned_corrected = _propagate_block_citations(cleaned_corrected)
         if cleaned_corrected != corrected.text:
             corrected = LlmReply(
@@ -1734,8 +1858,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 output_tokens=corrected.output_tokens,
             )
         corrected_evidence = _cited_chunks(corrected.text, chunks)
-        if not corrected_evidence or not grounded(
-            corrected.text, corrected_models, chunks
+        if not corrected_evidence or not telemetry.observe(
+            "grounding_validation", grounded, corrected.text, corrected_models, chunks
         ):
             # 교정 답변도 실패하면 근거를 통과한 줄만 남긴 부분 답변 (교정 답변 우선, 다음 첫 답변)
             subset = (_grounded_subset(corrected.text, corrected_models, chunks, PARTIAL_KEEP_MIN, question=question)
@@ -1752,6 +1876,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Recheck the final accepted draft without another SDK call.
         final_text = repair_text(reply.text, "final")
         reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
+    if _is_unanswered_reply(question, reply.text, requested_models):
+        return insufficient_result()
     evidence_chunks = _cited_chunks(reply.text, chunks)
     if integration.enabled():
         telemetry.record_protected_evidence(selection.protected_ids,
@@ -1766,7 +1892,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks[:5], 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks, 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )

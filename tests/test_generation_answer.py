@@ -471,6 +471,77 @@ def test_missing_requested_value_abstains_even_when_related_value_is_cited(monke
     assert result.citations == []
 
 
+def test_single_unreported_duration_with_background_returns_runner_abstention(monkeypatch):
+    from src.api import to_runner
+
+    c = chunk()
+    c.text = "포장재를 개봉한 뒤에는 장시간 빛에 노출하지 마십시오."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    text = f"장시간 빛에 노출하지 마십시오. 노출 상한은 지정하지 않습니다. [{c.chunk_id}]"
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(text, 20, 7))
+    result = module.answer("MFC-L2885DW의 노출 상한은 몇 분인가요?")
+    assert to_runner(result).abstained is True
+    assert result.citations == []
+
+
+@pytest.mark.parametrize(("question", "reply"), [
+    ("노출 상한은 몇 분이고 보관 방법은 무엇인가요?", "보관은 그늘에서 합니다. 상한은 지정하지 않습니다."),
+    ("최대 몇 장을 넣나요?", "주기는 지정하지 않습니다. 한 장만 넣습니다."),
+    ("몇 매까지 넣을 수 있나요?", "직접 급지는 지원하지 않습니다."),
+])
+def test_missing_measure_conservatively_preserves_other_answer_content(question, reply):
+    assert not module._declines_only_requested_measure(question, reply)
+
+
+@pytest.mark.parametrize(("question", "reply", "abstain"), [
+    ("지금 정확히 몇 분 남았나요?",
+     "인증서는 발급 후 48시간 동안 유효하지만, 현재 남은 시간을 계산할 수 없습니다.", True),
+    ("남은 시간을 초 단위 숫자 하나로 알려주세요.",
+     "남은 시간은 설명서에 제시되어 있지 않습니다. 완료될 때까지 기다립니다.", True),
+    ("지금 몇 분 남았고 유효기간은 얼마인가요?",
+     "인증서는 발급 후 48시간 동안 유효하지만 남은 시간을 계산할 수 없습니다.", False),
+    ("지금 정확히 몇 분 남았나요?",
+     "남은 시간은 설명서에 제시되어 있지 않습니다. 기기의 현재 표시상 2분 남았습니다.", False),
+    ("접수 시각은 모릅니다. 지금 정확히 몇 분 남았나요?",
+     "시작 시각이 없으므로 남은 시간을 정확한 분 단위로 계산할 수 없습니다.", True),
+    ("지금 정확히 몇 분 남았나요?",
+     "남은 시간은 설명서에 제시되어 있지 않습니다. 기기 표시에는 한 분 남았습니다.", False),
+])
+def test_remaining_time_distinguishes_validity_and_numeric_requests(question, reply, abstain):
+    assert module._declines_only_requested_measure(question, reply) is abstain
+
+
+@pytest.mark.parametrize(("question", "reply", "abstain"), [
+    ("다음 작업의 다섯 자리 번호를 정확히 알려 주세요.",
+     "형식은 LOG_#####입니다. 그 번호는 기록 없이 확인할 수 없습니다.", True),
+    ("이 지점의 실제 주소 문자열은 무엇인가요?",
+     "설정 위치는 네트워크 메뉴입니다. 실제 주소는 확인할 수 없습니다.", True),
+    ("이 지점의 실제 주소 문자열은 무엇인가요?",
+     "주소 확인 방법은 모릅니다. 지정된 주소는 node.example.net입니다.", False),
+    ("다섯 자리 번호를 알려 주세요. 설정 방법은 무엇인가요?",
+     "번호를 확인할 수 없습니다. 설정은 네트워크 메뉴에서 합니다.", False),
+    ("다음 작업의 다섯 자리 번호를 알려 주세요.",
+     "기록 확인은 할 수 없지만 화면에 나온 번호는 09876입니다.", False),
+])
+def test_concrete_value_decline_preserves_supported_facts(question, reply, abstain):
+    assert module._declines_requested_literal(question, reply) is abstain
+
+
+def test_shared_model_scope_keeps_source_bodies_and_meaning():
+    first = chunk()
+    second = chunk("another")
+    models = ["MFC-L2805DW", "MFC-L2885DW"]
+    first.applicable_models = models
+    second.applicable_models = models
+    second.text = "용지가 걸린 경우 전면 커버를 열지 마십시오."
+    packed = module._context([first, second], shared_scope=True)
+    assert packed.count(", ".join(models)) == 1
+    assert packed.count("적용 모델: M1") == 2
+    for source in (first, second):
+        assert f"[{source.chunk_id}]" in packed
+        assert source.text in packed
+
+
 def test_missing_requested_value_on_separate_line_still_abstains(monkeypatch):
     c = chunk("MAN-INKJET-CVT830#p460#01")
     c.applicable_models = ["DCP-T830DW"]

@@ -287,7 +287,7 @@ def required(question, model, ranked, corpus):
     # a retrieved cause row. The target must be a real section heading and
     # share a non-generic question term. No guessed neighbouring pages.
     qterms = _terms(question)
-    after_event = re.search(r"(교체|설치|보충)\s*(?:한|했|하였|하고|해|된)?\s*(?:후|뒤|는데|지만|도|더라도)", question)
+    after_event = _completed_action(question)
     requested_actions = set(re.findall(
         r"(재설정|초기화|리셋|교체|청소)\s*(?:하는\s*)?(?:방법|절차|하려면|하는\s*법)", question))
     groups = {}
@@ -361,8 +361,102 @@ def _question_terms(text):
     }
 
 
+def complete_section(question, models, ranked, baseline, *, render):
+    """Consider one same-section complementary source within the baseline budget."""
+    if len(models) != 1 or not baseline:
+        return baseline
+    query = _question_terms(question)
+    if len(query) < 3:
+        return baseline
+    budget = len(render(baseline).encode("utf-8"))
+    present = {c.chunk_id for c in baseline}
+    for anchor in baseline:
+        if not anchor.section or len(query & _question_terms(anchor.text + " " + anchor.section)) < 2:
+            continue
+        for source in ranked:
+            if (source.chunk_id in present or source.chunk_type == anchor.chunk_type
+                    or source.document_id != anchor.document_id or source.section != anchor.section
+                    or abs(source.pdf_page - anchor.pdf_page) > 1 or not _scope(source, models[0])):
+                continue
+            if len(query & _question_terms(source.text)) < 2:
+                continue
+            for old in reversed(baseline[1:]):
+                if (old == anchor or old.section == anchor.section or old.chunk_type != "text"
+                        or not _single_scope_unit(old) or _PREREQUISITE.search(old.text)
+                        or query & _question_terms(old.text)):
+                    continue
+                trial = [source if c == old else c for c in baseline]
+                if len(render(trial).encode("utf-8")) <= budget:
+                    return trial
+    return baseline
+
+
+def add_linked_continuation(question, models, ranked, baseline, *, render, budget):
+    """Add at most one adjacent source with a new, explicit query anchor."""
+    if len(models) != 1 or not baseline:
+        return baseline
+    from src.retrieval.manual_terms import manual_expansion_terms
+
+    query = _question_terms(question)
+    named_terms = query | _question_terms(" ".join(manual_expansion_terms(question)))
+    anchor_terms = [_question_terms(c.text) for c in baseline]
+    missing = query - set().union(*anchor_terms)
+    present = {c.chunk_id for c in baseline}
+    candidates = []
+    for rank, source in enumerate(ranked):
+        if source.chunk_id in present or not _scope(source, models[0]) or not source.section:
+            continue
+        terms = _question_terms(source.text)
+        novel = terms & missing
+        if len(terms & named_terms) < 2:
+            continue
+        for i, anchor in enumerate(baseline):
+            if source.document_id != anchor.document_id or abs(source.pdf_page - anchor.pdf_page) > 1:
+                continue
+            sections = (source.section.split(" › ")[0], (anchor.section or "").split(" › ")[0])
+            if sections[0] != sections[1] or not (query & (anchor_terms[i] | _question_terms(sections[1]))):
+                continue
+            title_words = _question_terms(sections[1].rsplit(" > ", 1)[-1])
+            named_pair = (source.pdf_page == anchor.pdf_page and anchor.chunk_type == "text"
+                          and source.chunk_type == "procedure" and re.match(r"^\s*1\.\s", source.text)
+                          and len(title_words) >= 3 and title_words <= named_terms)
+            if not (novel or named_pair):
+                continue
+            position = i + ((source.pdf_page, source.chunk_id) > (anchor.pdf_page, anchor.chunk_id))
+            candidates.append((not named_pair, -len(novel), rank, position, source))
+            break
+    for generic, _, _, position, source in sorted(candidates, key=lambda candidate: candidate[:3]):
+        trial = [*baseline[:position], source, *baseline[position:]]
+        if len(render(trial).encode("utf-8")) <= budget + (0 if generic else 200):
+            return trial
+    return baseline
+
+
+_REPLACED = re.compile(r"(교체)\s*(?:했|하였|됐|되었|완료\s*(?:했|하였|한)|(?:한|된)\s*(?:상태|(?:뒤|후)(?:에도|\s+(?=오류|고장|문제))))")
+_REPLACEMENT_PLANNED = re.compile(r"교체\s*(?:할\s*(?:예정|계획|생각|때|경우)|하려|하기\s*전|하게\s*되면|하면)")
+_REPLACEMENT_NOT_DONE = re.compile(r"교체\s*(?:하지\s*않|안\s*(?:했|함)|못\s*했)|(?:아직\s*)?(?:안|못)\s*교체")
+_REPLACEMENT_UNCERTAIN = re.compile(
+    r"교체\s*(?:했는지|됐는지|여부|됐을\s*수|했을\s*수|했다고\s*(?:들었|추정))"
+    r"|교체\s*(?:한|된)\s*(?:뒤|후).{0,46}(?:예정|계획|하려고|하면|될까요)"
+)
+
+
+def replacement_state(question: str) -> str:
+    """Read the stated premise, preserving uncertainty and mixed premises."""
+    states = [state for state, pattern in (("completed", _REPLACED), ("planned", _REPLACEMENT_PLANNED),
+                                          ("not_done", _REPLACEMENT_NOT_DONE)) if pattern.search(question)]
+    return states[0] if len(states) == 1 and not _REPLACEMENT_UNCERTAIN.search(question) else "unknown"
+
+
+def _completed_operation(question: str) -> str | None:
+    match = _completed_action(question)
+    return match.group(1) if match else None
+
+
 def _completed_action(question):
     """Only an explicitly completed action may justify dropping old instructions."""
+    if "교체" in question:
+        return _REPLACED.search(question) if replacement_state(question) == "completed" else None
     if re.search(r"예정|하려고|할\s*계획|하지\s*않|아직|한다면|할\s*경우|하면", question):
         return None
     return re.search(r"(교체|설치|보충)\s*(?:했(?:는데|지만|고|습니다|어요)|하였(?:는데|지만|고|습니다)|완료(?:했|한)|한\s*(?:후|뒤)(?:에도|에도 불구하고))", question)

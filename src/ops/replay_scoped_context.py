@@ -104,11 +104,23 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
             raise ValueError("SDK prompt hash mismatch")
         # A fragment in the question is not evidence. Verify the exact
         # original Context text against the observed context hash and prompt.
-        rendered = _context(store.get_many(attempt["chunk_ids"]))
+        dispatched = store.get_many(attempt["chunk_ids"])
+        rendered = _context(dispatched)
         exact = (hashlib.sha256(rendered.encode("utf-8")).hexdigest() == attempt["content_sha256"]
                  and rendered in prompt)
-        if not exact and attempt["policy"] in {"baseline", "scoped_original", "compound_ranked",
-                                                "verified_conditional"}:
+        shared = False
+        scope_aliases = {}
+        if not exact and attempt["policy"] in {"baseline", "ranked_continuation", "bounded_recheck"}:
+            rendered = _context(dispatched, shared_scope=True)
+            shared = (hashlib.sha256(rendered.encode("utf-8")).hexdigest() == attempt["content_sha256"]
+                      and rendered in prompt)
+            if shared and rendered.startswith("모델 범위\n"):
+                scope_aliases = {scope: alias for alias, scope in (
+                    line.split(": ", 1) for line in rendered.split("\n\n", 1)[0].splitlines()[1:]
+                )}
+        verified = exact or shared
+        if not verified and attempt["policy"] in {"baseline", "ranked_continuation", "scoped_original",
+                                                   "compound_ranked", "verified_conditional"}:
             raise ValueError("original Context hash or prompt inclusion mismatch")
         # Report individual original evidence blocks, including their model
         # metadata and text, not merely an ID or a keyword in the question.
@@ -117,14 +129,18 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
             source = store.get_many([cid])[0]
             pos = attempt["chunk_ids"].index(cid) + 1 if cid in attempt["chunk_ids"] else None
             block = _context([source])
+            scope = ", ".join(source.applicable_models)
+            dispatched_block = (block.replace(f"적용 모델: {scope}\n", f"적용 모델: {scope_aliases[scope]}\n", 1)
+                                if scope in scope_aliases else block)
             source_checks.append({
                 "chunk_id": cid,
                 "original_hybrid_rank": ids.index(cid) + 1 if cid in ids else None,
                 "sdk_context_position": pos,
                 "applicable_models": list(source.applicable_models),
                 "original_block_sha256": hashlib.sha256(block.encode("utf-8")).hexdigest(),
-                "full_original_block_in_sdk": bool(pos is not None and block in rendered and block in prompt)
-                    if exact else None,
+                "full_original_block_in_sdk": bool(
+                    pos is not None and dispatched_block in rendered and dispatched_block in prompt
+                ) if verified else None,
             })
         checks.append({"phase": attempt["phase"], "chunk_ids": attempt["chunk_ids"],
                        "required_source_checks": source_checks,
@@ -132,8 +148,9 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
                        "prompt_sha256": attempt["prompt_sha256"],
                        "context_sha256": attempt["content_sha256"],
                        "exact_original_context_verified": exact,
-                       "required_ids_present": [cid in attempt["chunk_ids"] if exact else None for cid in required],
-                       "required_fragments_present": [fragment in rendered if exact else None
+                       "lossless_scope_context_verified": shared,
+                       "required_ids_present": [cid in attempt["chunk_ids"] if verified else None for cid in required],
+                       "required_fragments_present": [fragment in rendered if verified else None
                                                       for fragment in fragments]})
     return {"status": "dispatched", "answer_status": result.status.value, "attempts": checks}
 

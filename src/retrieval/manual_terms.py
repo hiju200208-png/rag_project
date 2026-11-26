@@ -19,6 +19,7 @@ MAN_RULES: tuple[tuple[str, str], ...] = (
     (r"조작\s*(?:부|패널)|컨트롤\s*패널|control\s+panel", "제어판"),
     (r"수동\s*(?:급지구|공급\s*슬롯)", "수동 급지 슬롯"),
     (r"드럼\s*유닛|drum\s+unit", "드럼 유니트"),
+    (r"신분증|신원\s*확인\s*카드|\bidentification\s+card\b", "ID 카드"),
     (r"슬립\s*모드|sleep\s+mode", "절전 모드"),
     (r"정숙\s*모드|저소음\s*모드|quiet\s+mode", "정숙 모드 저소음 모드"),
     (r"자동\s*전원\s*(?:off|꺼짐|끄기|차단)", "자동 전원 끄기 자동 전원 Off 모드"),
