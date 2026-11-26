@@ -1,0 +1,226 @@
+"""Bounded, opt-in recovery of explicitly scoped manual evidence.
+
+No question IDs, page/answer constants, extra embeddings, or generated facts.
+Ambiguous source links and incomplete groups leave the baseline unchanged.
+"""
+from __future__ import annotations
+
+import re
+
+from src.retrieval.tokenizer import tokenize
+
+_ACTION = re.compile(r"변경|바꾸|재설정|초기화|리셋|교체|청소|설정|조작|절차|방법|어떻게")
+_CAUSE = re.compile(r"원인|이유|왜|때문|무엇이 문제")
+_REFERENCE = re.compile(r"관련\s*(?:정보|내용)\s*[:：]\s*([^:\n\r•]+)")
+_NEGATIVE = re.compile(r"아니라|아닌|말고|대신|제외|하지\s*않|없이")
+_ORIENTATION = re.compile(r"인쇄\s*(?:면|할\s*면)|어느\s*면|어떤\s*면")
+_TRAY = re.compile(r"용지함")
+_OTHER_FEED = re.compile(r"수동\s*(?:공급|급지)|다용도\s*용지함|후면\s*급지")
+_OTHER_MEDIA = re.compile(r"봉투|라벨|엽서|투명|사진|포토|photo|A3|Legal", re.I)
+_REMOTE_CODE = re.compile(r"원격\s*(?:(?:활성화|비활성화)\s*)?코드")
+_REMOTE_ACCESS = re.compile(r"원격\s*(?:액세스|접근|검색)\s*코드")
+_CHANGE = re.compile(r"변경|바꾸|바꿀|수정|새\s*코드")
+_TABLE_REF = re.compile(r"(?:테이블|표)(?:의|에\s*있는|에서)\s*(?:버튼|키)")
+_RECEIVER = re.compile(r"송수화기|수화기")
+_TONE = re.compile(r"팩스\s*톤|비프음")
+_GENERIC = {"설정", "방법", "절차", "원인", "관련", "정보", "내용", "제품", "모델", "사용", "교체",
+            "변경", "재설정", "초기화", "드라이버", "확인", "오류", "단계", "다음"}
+
+
+def classify(question: str) -> str | None:
+    """Trigger only explicit concepts; never infer a device or operating mode."""
+    if _NEGATIVE.search(question):
+        return None
+    if (_TRAY.search(question) and _ORIENTATION.search(question)
+            and not _OTHER_FEED.search(question) and not _OTHER_MEDIA.search(question)):
+        return "tray_orientation"
+    if _REMOTE_CODE.search(question) and _CHANGE.search(question) and not _REMOTE_ACCESS.search(question):
+        return "code_change"
+    if re.search(r"버튼|(?:누르|눌러)|키", question) and bool(_RECEIVER.search(question)) != bool(_TONE.search(question)):
+        return "table_reference"
+    if _CAUSE.search(question) and _ACTION.search(question):
+        return "cause_procedure"
+    return None
+
+
+def _scope(c, model):
+    return c.document_type == "pdf" and model in c.applicable_models
+
+
+def _leaf(c):
+    # Model headings and local subheadings follow the main breadcrumb.
+    return (c.section or "").split("›", 1)[0].split(">")[-1].strip()
+
+
+def _norm(s):
+    return re.sub(r"\s+", "", s).casefold()
+
+
+def _unique(chunks):
+    items = {c.chunk_id: c for c in chunks}
+    return tuple(items.values()) if len(items) == 1 else ()
+
+
+def _ordered(chunks):
+    return sorted(chunks, key=lambda c: (c.pdf_page, c.chunk_id))
+
+
+def _terms(text):
+    return {t for t in tokenize(text) if len(t) >= 2 and t not in _GENERIC}
+
+
+def _procedure_group(pool, document_id, title):
+    found = [c for c in pool if c.document_id == document_id
+             and _norm(_leaf(c)) == _norm(title) and c.chunk_type == "procedure"]
+    # Multiple fragments are kept together, but never guess among distinct
+    # model-local procedures or unbounded groups.
+    if not found or len(found) > 3 or len({c.section for c in found}) != 1:
+        return ()
+    ordered = _ordered(found)
+    if any(b.pdf_page - (a.pdf_page_end or a.pdf_page) > 1 for a, b in zip(ordered, ordered[1:])):
+        return ()
+    return tuple(ordered)
+
+
+def required(question, model, ranked, corpus):
+    """Find a complete, bounded group in the original model-scoped corpus."""
+    kind = classify(question)
+    if not kind or not ranked:
+        return ()
+    pool = [c for c in corpus if _scope(c, model)]
+    anchors = [c for c in ranked[:5] if _scope(c, model)]
+    if kind == "tray_orientation":
+        return _unique(c for c in pool
+                       if c.chunk_type in {"procedure", "text"}
+                       and _TRAY.search(_leaf(c)) and re.search(r"넣기|적재", _leaf(c))
+                       and not _OTHER_FEED.search(c.section or "")
+                       and not re.search(r"봉투|라벨|엽서|A3|Legal", _leaf(c), re.I)
+                       and _ORIENTATION.search(c.text) and re.search(r"향하|향하도|방향", c.text))
+    if kind == "code_change":
+        # The operation heading, not the unrelated remote-access code.
+        sections = {(c.document_id, _leaf(c)) for c in pool
+                    if _REMOTE_CODE.search(_leaf(c)) and _CHANGE.search(_leaf(c))
+                    and not _REMOTE_ACCESS.search(_leaf(c))}
+        if len(sections) != 1:
+            return ()
+        doc, title = next(iter(sections))
+        steps = _procedure_group(pool, doc, title)
+        if not steps:
+            return ()
+        info = [c for c in pool if c.document_id == doc and _norm(_leaf(c)) == _norm(title)
+                and _REMOTE_CODE.search(c.text) and re.search(r"자리|숫자|문자|사전\s*설정", c.text)
+                and c.chunk_id not in {s.chunk_id for s in steps}
+                and c.chunk_type == "text"]
+        if len(info) > 1:
+            return ()
+        return tuple(_ordered([*info, *steps]))
+    if kind == "table_reference":
+        cue = _RECEIVER if _RECEIVER.search(question) else _TONE
+        groups = []
+        for anchor in anchors:
+            if anchor.chunk_type not in {"text", "procedure"} or not cue.search(anchor.text):
+                continue
+            if len(_TABLE_REF.findall(anchor.text)) != 1:
+                continue
+            # Follow only the contiguous table immediately after this text.
+            # Keep other-model rows for boundary detection, never for packing.
+            siblings = _ordered(c for c in corpus if c.document_id == anchor.document_id
+                                and c.pdf_page == anchor.pdf_page and c.section == anchor.section)
+            pos = next((i for i, c in enumerate(siblings) if c.chunk_id == anchor.chunk_id), None)
+            if pos is None:
+                continue
+            rows = []
+            for c in siblings[pos + 1:pos + 6]:
+                if c.chunk_type != "table_row":
+                    break
+                if _scope(c, model):
+                    rows.append(c)
+            # Require exactly one explicitly model-scoped row; a whole
+            # unscoped table or two possible rows is not a reliable link.
+            if len(rows) == 1 and set(rows[0].applicable_models) < set(anchor.applicable_models):
+                groups.append((anchor, rows[0]))
+        unique = {tuple(c.chunk_id for c in g): g for g in groups}
+        return next(iter(unique.values())) if len(unique) == 1 else ()
+
+    # A cause+procedure question may resolve a literal cross-reference on
+    # a retrieved cause row. The target must be a real section heading and
+    # share a non-generic question term. No guessed neighbouring pages.
+    qterms = _terms(question)
+    groups = {}
+    for anchor in anchors:
+        if anchor.chunk_type not in {"table_row", "text"}:
+            continue
+        if not re.search(r"원인|경우|때문|않|실패|문제", anchor.text):
+            continue
+        for ref in _REFERENCE.findall(anchor.text):
+            targets = {(c.document_id, _leaf(c)) for c in pool
+                       if c.document_id == anchor.document_id and c.chunk_type == "procedure"
+                       and _norm(ref).startswith(_norm(_leaf(c))) and _leaf(c)
+                       and qterms & _terms(_leaf(c))}
+            # Only a uniquely matching heading; a literal reference is not
+            # permission to merge an unrelated procedure.
+            if len(targets) != 1:
+                continue
+            doc, title = next(iter(targets))
+            explicit_actions = set(re.findall(r"재설정|초기화|리셋|교체|청소", question))
+            if explicit_actions and not any(action in title for action in explicit_actions):
+                continue
+            steps = _procedure_group(pool, doc, title)
+            if steps and anchor.chunk_id not in {s.chunk_id for s in steps}:
+                group = (anchor, *steps)
+                groups[tuple(c.chunk_id for c in group)] = group
+    return next(iter(groups.values())) if len(groups) == 1 else ()
+
+
+def recover(question, model, hits, store, k):
+    """Protect original Top5; reserve tail slots only for a resolved group."""
+    if k < 20 or not classify(question) or not hits:
+        return hits
+    ranked = [store.get(cid) for cid, _ in hits]
+    group = required(question, model, ranked, store.all())
+    if not group:
+        return hits
+    present = {cid for cid, _ in hits}
+    missing = [c.chunk_id for c in group if c.chunk_id not in present]
+    if not missing or len(missing) > 3:
+        return hits
+    protected = {c.chunk_id for c in group}
+    out = list(hits)
+    for cid in missing:
+        if len(out) >= k:
+            pos = next((i for i in range(len(out) - 1, 4, -1) if out[i][0] not in protected), None)
+            if pos is None:
+                return hits
+            out.pop(pos)
+        # Preserve rank order and do not invent a relevance score.
+        out.append((cid, 0.0))
+    return out
+
+
+def pack(group, ranked, baseline, *, limit, render):
+    """Keep original source chunks, existing count and rendered byte budget."""
+    ids = {c.chunk_id for c in group}
+    rank = {c.chunk_id: i for i, c in enumerate(ranked)}
+    if not ids or len(ids) != len(group) or len(group) > limit or not ids <= rank.keys():
+        return ()
+    if ids <= {c.chunk_id for c in baseline}:
+        return ()
+    size = lambda cs: len(render(cs).encode("utf-8"))
+    order = lambda cs: tuple(sorted(cs, key=lambda c: rank[c.chunk_id]))
+    if any(c.chunk_id not in rank for c in baseline):
+        return ()
+    budget = size(baseline)
+    chosen = order(group)
+    if size(chosen) > budget:
+        return ()
+    for c in baseline:
+        if len(chosen) >= limit:
+            break
+        if c.chunk_id in {x.chunk_id for x in chosen}:
+            continue
+        if any(c.text == x.text and set(c.applicable_models) == set(x.applicable_models) for x in chosen):
+            continue
+        trial = order((*chosen, c))
+        if size(trial) <= budget:
+            chosen = trial
+    return chosen
