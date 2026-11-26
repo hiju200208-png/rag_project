@@ -586,3 +586,83 @@ def test_same_phone_line_tad_setup_and_fault_pair():
     assert se.classify("같은 전화선에 자동 응답기를 달고 벨울림 횟수는?") == "tad_setup"
     assert se.classify("같은 전화선에 자동 응답기를 연결하고 벨소리 횟수는?") == "tad_setup"
     assert se.classify("같은 전화선에 자동 응답기를 달았는데 수신 장애가 발생했어요. 벨울림을 줄이나요?") != "tad_setup"
+
+
+@pytest.mark.parametrize("scenario", ["model_table", "tad_installation"])
+def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
+    """Synthetic production-path regression, not an operating-corpus replay."""
+    from src.common import config
+    from src.common.schemas import Chunk
+    from src.generation import integration
+    from src.ops.replay_scoped_context import replay
+    from src.retrieval.corpus import ChunkStore
+
+    def source(n, text, section, kind="text", models=None, page=1):
+        return Chunk(chunk_id=f"synthetic#p{page}#{n:02d}", document_id="synthetic",
+                     applicable_models=[MODEL] if models is None else models,
+                     source_url="https://example.test/manual.pdf", title="가상 설명서",
+                     pdf_page=page, version="test", collected_at="2026-01-01",
+                     text=text, section=section, chunk_type=kind)
+
+    scope = [MODEL, OTHER]
+    if scenario == "model_table":
+        section = "가상 수동 모드"
+        anchor = source(1, "수동 모드에서 송수화기를 드는 대신 테이블의 버튼을 선택.",
+                        section, models=scope)
+        header = source(2, "적용 가능한 모델: 송수화기를 드는 다른 방법",
+                        section, "table_row", scope)
+        other = source(3, "적용 가능한 모델 B › 송수화기를 드는 다른 방법: 가상 버튼 B",
+                       section, "table_row", [OTHER])
+        right = source(4, "적용 가능한 모델 A › 송수화기를 드는 다른 방법: 가상 버튼 A",
+                       section, "table_row")
+        next_anchor = source(5, "팩스 톤을 듣고 테이블의 버튼을 선택.",
+                             section, models=scope)
+        wrong = source(6, "팩스를 수신하려면: " + "가상 수신 동작 " * 80,
+                       section, "table_row")
+        ranked = [anchor, wrong, right]
+        corpus = [anchor, header, other, right, next_anchor, wrong]
+        targets = [right]
+        fragments = ["가상 버튼 A"]
+        q = MODEL + " 수동 모드에서 송수화기를 드는 대신 어떤 버튼을 누르나요?"
+    else:
+        section = "팩스 > 외부 TAD(자동 응답기)"
+        setup = source(1, "외부 TAD 벨울림 권장 응답 조건 가상 안내.", section)
+        connect = source(2, "외부 TAD 연결 시 제품 벨울림 지연은 적용되지 않습니다.",
+                         section + " > 외부 TAD 연결")
+        fault_section = "문제 해결 > 전화 및 팩스 문제"
+        wrong = source(3, "외부 TAD 벨울림 장애 안내 " * 80, fault_section, "table_row")
+        wrong2 = source(4, "외부 TAD 벨울림 조정 안내 " * 80, fault_section, "table_row")
+        ranked = [wrong, wrong2, setup, connect]
+        corpus = ranked
+        targets = [setup, connect]
+        fragments = ["권장 응답 조건", "벨울림 지연은 적용되지 않습니다"]
+        q = MODEL + " 같은 전화선에 자동 응답기를 달고 권장 벨울림 횟수와 제품 벨울림 지연 적용 여부는?"
+    for key in tuple(config.GENERATION):
+        if key.startswith(("day4_", "pr86_")) and isinstance(config.GENERATION[key], bool):
+            monkeypatch.setitem(config.GENERATION, key, False)
+    monkeypatch.setitem(config.GENERATION, "day4_integration", True)
+    monkeypatch.setitem(config.GENERATION, "day4_compact_verified", True)
+    monkeypatch.setitem(config.GENERATION, "verified_context_records", "synthetic")
+    monkeypatch.setitem(config.GENERATION, "prompt_version", "v2")
+    monkeypatch.setattr(integration, "analyze", lambda _: NS(
+        requested_models=(MODEL,), unresolved_mentions={}, compared_families=(),
+        fallback_required=True, fallback_reasons=("no_intent_matched",), relation_types=(),
+        requirements=()))
+    monkeypatch.setattr(integration, "context_requirements", lambda _: ())
+    monkeypatch.setattr(integration, "load_bundle", lambda: NS(
+        lookup={c.chunk_id: c for c in corpus}, fingerprint="synthetic"))
+    result = replay({"question": q, "ranked_ids": ids(ranked), "context_limit": 2,
+                     "required_chunk_ids": ids(targets), "required_text_fragments": fragments},
+                    ChunkStore(corpus), check_dispatch=True)
+    assert result["off"]["initial_sdk_evidence_verified"] is False
+    assert result["on"]["initial_sdk_evidence_verified"] is True
+    assert result["on"]["missing_required_ids"] == []
+    assert result["on"]["context_bytes"] <= result["off"]["context_bytes"]
+    initial = next(a for a in result["on"]["mock_sdk"]["attempts"] if a["phase"] == "initial")
+    assert initial["policy"] == "scoped_original"
+    assert wrong.chunk_id not in initial["chunk_ids"]
+    for check in initial["required_source_checks"]:
+        assert check["full_original_block_in_sdk"] is True
+        assert check["original_hybrid_rank"] > 2
+        assert 1 <= check["sdk_context_position"] <= 2
+        assert MODEL in check["applicable_models"]
