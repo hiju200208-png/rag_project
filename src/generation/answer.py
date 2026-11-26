@@ -60,6 +60,8 @@ VALUE_REQUEST_RE = re.compile(
 )
 MISSING_VALUE_RE = re.compile(
     r"(?:명시|기재|제공)되어\s*있지\s*않|나와\s*있지\s*않|"
+    # v2 프롬프트 표현: "제공된 근거에 없습니다", "근거에서 확인되지 않습니다" (Day-4 2차 28번 시험)
+    r"(?:근거|설명서|문서|자료)(?:에는|에서는|에|에서)\s*없|확인되지\s*않|"
     r"(?:설명서|문서|근거|제공된\s*자료).{0,40}(?:확인|찾).*수\s*없"
 )
 QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|「[^」\n]*」")
@@ -447,11 +449,93 @@ def _without_missing_value_lines(question: str, answer_text: str,
     kept_models = [model for model in requested_models if model in cleaned]
     # 단일 모델·단일 항목 질문에서 값 없음 줄만 제거하면 교체품 등 대체 수치가 답으로 남을 수 있다.
     # 동일 모델의 복수 항목 질문은 질문에 복수 연결 표현이 있을 때만 근거가 있는 항목을 유지한다.
-    if len(requested_models) == 1 and not MULTI_VALUE_REQUEST_RE.search(question):
+    # 물음표가 둘 이상인 복합 질문은 하위 질문마다 따로 답한다: 한 하위 질문의 값이 없다고 근거가 있는
+    # 다른 하위 질문의 답까지 버리지 않는다 (Day-4 1차 4번 진단). 단일 질문은 그대로 보류한다.
+    if (len(requested_models) == 1 and not MULTI_VALUE_REQUEST_RE.search(question)
+            and not _is_compound_question(question)):
         return None, []
     if kept_models:
         return cleaned, kept_models
     return cleaned, requested_models
+
+
+INDETERMINATE_RE = re.compile(
+    r"(?:확인|확정|단정|판단|예측|식별|특정|기재|알)(?:할|하실)?\s*수\s*(?:는|가|도)?\s*없|"
+    r"(?:안내|언급|설명|명시|기재|제공)되어\s*있지\s*않|나와\s*있지\s*않|확인되지\s*않|"
+    r"(?:근거|설명서|문서|자료)(?:에는|에서는|에|에서)\s*없"
+)
+
+
+ITEM_LABEL_RE = re.compile(r"^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?\*\*[^*\n]{1,60}\*\*\s*:?\s*")
+
+
+def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
+    """첫 결론 줄이 "확인할 수 없습니다"류면 문장으로 쓴 보류다 → 보류 표식으로 돌려준다.
+
+    v2 프롬프트는 답 없는 질문에도 "정확히 몇 초인지는 안내되어 있지 않습니다"처럼 문장으로 답해,
+    심화 100문항 보류 문항 26개 중 11~14개가 '답변'으로 나갔다 (v1은 보류 표식). 첫 결론 줄만 보므로
+    아는 부분을 먼저 답하고 모르는 부분을 뒤에 밝힌 복합 질문 답은 그대로 둔다.
+    """
+    if not integration.enabled():
+        return False
+    lines = [line for line in text.splitlines()
+             if line.strip() and not _is_heading_line(line, requested_models)]
+    if not lines:
+        return False
+
+    def lead_is_indeterminate(line: str) -> bool:
+        plain = INLINE_CITATION_RE.sub("", QUOTED_RE.sub("", ITEM_LABEL_RE.sub("", line)))
+        sentences = re.split(r"(?<=[.!?])\s+", plain.strip())
+        # "아니요." / "네." 같은 짧은 첫 문장은 다음 문장까지 결론으로 본다
+        lead = " ".join(sentences[:2]) if len(sentences[0]) <= 6 else sentences[0]
+        return bool(INDETERMINATE_RE.search(lead))
+
+    # "- **항목:** …"으로 하위 질문마다 답했으면 모든 항목이 판단 불가일 때만 보류 (심화 080·098: 한 항목만 근거 없음)
+    labeled = [line for line in lines if ITEM_LABEL_RE.match(line)]
+    if ITEM_LABEL_RE.match(lines[0]) and len(labeled) >= 2:
+        return all(lead_is_indeterminate(line) for line in labeled)
+    return lead_is_indeterminate(lines[0])
+
+
+def _is_compound_question(question: str) -> bool:
+    return integration.enabled() and len(re.findall(r"[?？]", question)) >= 2
+
+
+LIST_ITEM_RE = re.compile(r"^\s*(?:\d{1,2}[.)]|[-*•·])\s+")
+CHUNK_ID_SHAPE_RE = re.compile(r"#p\d+#")
+
+
+def _propagate_block_citations(text: str) -> str:
+    """절차 목록의 출처를 단계 줄에도 붙인다: 블록 끝 줄에만 [chunk_id]가 있는 번호 목록은 흔한 정상 형식이다.
+
+    출처 없는 줄이 이어지다 출처 있는 줄이 나오면, 그 사이 줄이 모두 목록 항목이거나 목록을 여는 줄
+    (콜론으로 끝나거나 "다음"을 포함)일 때만 그 출처를 붙인다. 붙인 뒤에도 줄별 근거 검사(수치·모델)는
+    그대로 받는다. 지금까지는 단계 줄에 출처가 없어 교정 호출이 한 번 더 일어나고 단계가 잘렸다
+    (Day-4 1차 7·12·18·22번 진단).
+    """
+    if not integration.enabled():
+        return text
+    lines = text.split("\n")
+    pending: list[int] = []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # [설정] 같은 메뉴명도 대괄호라 chunk_id 모양("#p쪽")만 출처로 본다
+        ids = [cid for cid in INLINE_CITATION_RE.findall(line) if CHUNK_ID_SHAPE_RE.search(cid)]
+        if ids:
+            if pending:
+                tail = " " + " ".join(f"[{cid}]" for cid in dict.fromkeys(ids))
+                for j in pending:
+                    lines[j] = lines[j].rstrip() + tail
+            pending = []
+            continue
+        plain = stripped.strip("*").strip()
+        if (LIST_ITEM_RE.match(line) or plain.endswith((":", "：")) or "다음" in plain):
+            pending.append(i)
+        else:
+            pending = []
+    return "\n".join(lines)
 
 
 BOTH_MODELS_MARKERS = ("두 모델", "두 제품", "두 기종", "둘 다", "양쪽 모두", "모두 같", "모두 동일")
@@ -805,6 +889,10 @@ def _numeric_pairs_are_supported(
             if not adf_verdict:
                 return False
             continue
+        if _identifier_token_supported(normalized_claim, match, chunks):
+            continue
+        if _question_condition_value(number, unit, normalized_claim, match.start(), question):
+            continue
         answer_tokens = _word_tokens(clause)
         supported = False
         for cited_text in cited_texts:
@@ -847,6 +935,48 @@ def _numeric_pairs_are_supported(
         ):
             return False
     return True
+
+
+# IEEE 802.11g/n · 802.1x 같은 규격 표기만: 세 자리 이상 숫자.숫자 뒤에 소문자 규격 문자가 붙고, 그 문자가 단위가 아닐 때
+IDENTIFIER_TOKEN_RE = re.compile(r"(?<![\w.])\d{3,}\.\d+(?P<suffix>[a-z]+(?:/[a-z]+)*)")
+UNIT_ONLY_RE = re.compile(rf"(?:{NUMERIC_UNIT_PATTERN})", re.IGNORECASE)
+QUESTION_CONDITION_MARKERS = ("해도", "하더라도", "되더라도", "라도", "하면", "할 때", "경우")
+
+
+def _identifier_token_supported(claim: str, match, chunks) -> bool:
+    """규격·버전 식별자("IEEE 802.11g/n")는 수치가 아니라 이름이다. 근거 원문에 같은 표기가 그대로 있으면 통과.
+
+    "/"가 답변 쪽 구분자라 "802.11g/n"이 잘려 항목명 비교에서 거부되던 문제(Day-4 1차 20번 진단).
+    점이 들어간 숫자 뒤에 영문이 바로 붙은 토큰만 대상으로 한다 (일반 수치·단위는 기존 검사 그대로).
+    """
+    for token in IDENTIFIER_TOKEN_RE.finditer(claim):
+        if token.start() <= match.start() < token.end():
+            suffix = token.group("suffix")
+            # "g/n"처럼 규격 문자를 나열하면 식별자, "g" 하나만 붙으면 무게 단위일 수 있어 기존 검사로 넘긴다
+            if "/" not in suffix and UNIT_ONLY_RE.fullmatch(suffix):
+                return False
+            value = token.group(0)
+            return any(value in chunk.text for chunk in chunks)
+    return False
+
+
+def _question_condition_value(number: str, unit: str | None, claim: str, position: int, question) -> bool:
+    """질문이 준 값("자동 전원 끄기를 1시간으로 해 두면")을 조건으로 되풀이한 문장은 근거 수치 주장이 아니다.
+
+    같은 숫자·단위가 질문에 있고, 그 숫자가 든 문장에 조건 표지("~해도", "~하면", "경우")가 있을 때만 통과.
+    "네, 1시간 뒤 꺼집니다"처럼 조건 없이 단정하면 기존 검사 그대로 근거 수치가 필요하다 (Day-4 1차 25번 진단).
+    """
+    if not question:
+        return False
+    question_text = _normalize_numeric_text(question)
+    if not any(_same_number(m.group("number"), number)
+               and _normalize_unit(m.group("unit")) == unit
+               for m in NUMBER_RE.finditer(question_text)):
+        return False
+    start = max(claim.rfind(sep, 0, position) for sep in (".", "!", "?", "\n")) + 1
+    ends = [i for i in (claim.find(sep, position) for sep in (". ", "!", "?", "\n")) if i >= 0]
+    sentence = claim[start:min(ends) if ends else len(claim)]
+    return any(marker in sentence for marker in QUESTION_CONDITION_MARKERS)
 
 
 def _as_float(text: str) -> float | None:
@@ -1436,7 +1566,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
     )
-    if _is_insufficient(reply.text) or cleaned_reply is None:
+    if (_is_insufficient(reply.text) or cleaned_reply is None
+            or _leads_with_indeterminate(cleaned_reply, requested_models)):
         if not fast_recheck_enabled():
             return insufficient_result()
         wider, wider_text = expanded_context()
@@ -1490,6 +1621,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         cleaned_reply, grounding_models = cleaned, checked_models
         chunks, context_text, prompt = wider, wider_text, recheck_prompt
         recovery_plan = None  # old scalar certification covered a different Context
+    cleaned_reply = _propagate_block_citations(cleaned_reply)
     if cleaned_reply != reply.text:
         reply = LlmReply(
             text=cleaned_reply,
@@ -1587,8 +1719,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         cleaned_corrected, corrected_models = _without_missing_value_lines(
             question, corrected.text, requested_models
         )
-        if cleaned_corrected is None:
+        if cleaned_corrected is None or _leads_with_indeterminate(cleaned_corrected, requested_models):
             return insufficient_result()
+        cleaned_corrected = _propagate_block_citations(cleaned_corrected)
         if cleaned_corrected != corrected.text:
             corrected = LlmReply(
                 text=cleaned_corrected,
