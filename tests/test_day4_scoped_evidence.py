@@ -30,7 +30,7 @@ def render(cs):
     ("용지함에 봉투 인쇄면 방향은?", None),
     ("원격 비활성화 코드 변경 방법은?", "code_change"),
     ("원격 액세스 코드 변경 방법은?", None),
-    ("송수화기 대신 누르는 버튼은?", None),
+    ("송수화기 대신 누르는 버튼은?", "table_reference"),
     ("송수화기를 들 때 어떤 버튼을 누르나요?", "table_reference"),
     ("송수화기와 팩스 톤에서 각각 어떤 버튼을 누르나요?", None),
     ("급지 장치 오류 원인과 조작 절차는?", "cause_procedure"),
@@ -138,3 +138,14 @@ def test_integration_flag_and_invalid_pin(monkeypatch):
     monkeypatch.setattr(integration, "load_bundle", invalid)
     with pytest.raises(ValueError, match="pin mismatch"):
         integration.select(q, ranked, baseline, limit=5, render=render, models=[MODEL])
+
+
+def test_historical_replacement_is_not_requested_action(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "급지 장치 교체했는데 오류 원인과 조작 절차는?"
+    anchor = chunk("a", "오류 원인: 가상 문제. 관련 정보: 급지 장치 교체\n"
+                   "급지 장치 교체한 후에도 오류가 표시되는 경우 가상 조치. 관련 정보: 급지 장치 초기화",
+                   kind="table_row")
+    replace = chunk("b", "1. 가상 교체.", "유지보수 > 급지 장치 교체", "procedure", page=2)
+    reset = chunk("c", "1. 가상 조작.", "유지보수 > 급지 장치 초기화", "procedure", page=3)
+    assert ids(se.required(q, MODEL, [anchor], [anchor, replace, reset])) == ["a", "c"]
