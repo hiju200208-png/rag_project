@@ -414,7 +414,7 @@ def test_code_change_replaces_only_explicit_other_code_scope(monkeypatch):
 
 def test_completed_operation_not_next_action(monkeypatch):
     monkeypatch.setattr(se, "tokenize", lambda s: s.split())
-    q = "급지 장치 교체한 후 오류 원인과 초기화 방법은?"
+    q = "급지 장치 교체했는데 오류 원인과 초기화 방법은?"
     anchor = chunk("anchor", "급지 장치 교체한 후에도 오류가 표시되는 경우 초기화. 관련 정보: 급지 장치 초기화",
                    kind="table_row")
     step = chunk("step", "1. 가상 초기화.", "급지 장치 초기화", "procedure", page=2)
@@ -488,3 +488,56 @@ def test_production_baseline_and_mock_sdk_replay(monkeypatch):
     assert initial["exact_original_context_verified"]
     assert initial["required_ids_present"] == [True]
     assert initial["required_fragments_present"] == [True]
+
+
+@pytest.mark.parametrize("q", [
+    "송수화기를 드는 대신 어떤 버튼을 누르나요?",
+    "송수화기를 드는 것 대신 어떤 키를 누르나요?",
+    "수화기를 대신하여 어떤 버튼을 누르나요?",
+])
+def test_handset_alternative_variants(q):
+    assert se.classify(q) == "table_reference"
+
+
+def test_plain_tad_name_and_actual_fault():
+    assert se.classify("자동 응답기 설치 시 벨울림 횟수는?") == "tad_setup"
+    assert se.classify("자동 전화 응답기 연결 시 권장 벨소리 횟수는?") == "tad_setup"
+    assert se.classify("자동 응답기 수신 장애가 발생했어요. 벨울림을 줄이나요?") != "tad_setup"
+
+
+@pytest.mark.parametrize("q,completed", [
+    ("급지 장치를 교체했는데 오류 원인과 초기화 방법은?", True),
+    ("급지 장치를 교체한 후에도 오류 원인과 초기화 방법은?", True),
+    ("급지 장치를 교체한 후 초기화 방법은?", False),
+    ("급지 장치를 교체할 예정인데 초기화 방법은?", False),
+    ("아직 교체하지 않았는데 초기화 방법은?", False),
+])
+def test_completed_action_requires_actual_state(q, completed):
+    assert bool(se._completed_action(q)) == completed
+
+
+def test_wrapped_single_tad_row_not_multifield(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "자동 응답기 설치 권장 벨울림 횟수는?"
+    setup = chunk("setup", "자동 응답기 벨울림 권장 응답 조건", "팩스 > 외부 TAD(자동 응답기)")
+    old = chunk("old", "자동 응답기 장애 안내: 벨울림을 조정합니다.\n벨울림 횟수를 줄이고 테스트합니다. " * 1,
+                "문제 해결 > 전화 및 팩스 문제", "table_row")
+    assert se._scope_conflict(q, "tad_setup", old, (setup,))
+    old.text += "\n전화선 연결 상태를 확인합니다."
+    assert not se._scope_conflict(q, "tad_setup", old, (setup,))
+
+
+def test_ranked_fallback_preserves_other_scope_guards(monkeypatch):
+    monkeypatch.setattr(se, "tokenize", lambda s: s.split())
+    q = "원격 활성화 코드 변경 방법은?"
+    first = chunk("first", "원격 활성화 코드 관련 설명", "가상 정보")
+    lower = chunk("lower", "원격 활성화 코드 가상 설명 " * 20, "가상 별도 안내")
+    target = chunk("target", "1. 원격 활성화 코드를 입력.", "원격 코드 변경", "procedure")
+    assert set(ids(se.pack((target,), [first, lower, target], [first, lower],
+                           limit=2, render=render, question=q))) == {"first", "target"}
+    lower.text += "반드시 확인"
+    assert not se.pack((target,), [first, lower, target], [first, lower],
+                       limit=2, render=render, question=q)
+    lower.text = "원격 활성화 코드 가상 설명 " * 20
+    assert not se.pack((target,), [first, lower, target], [first, lower],
+                       limit=2, render=render, question=q + " 그리고 보증 기간은?")
