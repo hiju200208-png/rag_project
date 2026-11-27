@@ -5,6 +5,7 @@ import pytest
 from src.common.errors import GenerationError, RetrievalError
 from src.common.schemas import Candidate, Chunk, RetrievalResult, Status
 from src.generation import answer as module
+from tests.chunk_index import patch_chunk_index
 
 
 def chunk(cid="MAN-LASER-CVL2508#p622#02"):
@@ -196,8 +197,8 @@ def _b_path_by_default(monkeypatch, request):
 def patch_retrieval(monkeypatch, ids, chunks=None):
     from src.retrieval import base
 
+    patch_chunk_index(monkeypatch, [chunk()] if chunks is None else chunks)
     monkeypatch.setattr(base, "retrieve", lambda *a, **k: retrieval(ids))
-    monkeypatch.setattr(base, "get_chunks", lambda got: list(chunks or [chunk()]))
 
 
 def test_answer_uses_b_hybrid_and_real_usage(monkeypatch):
@@ -1893,7 +1894,7 @@ def test_c_rerank_usage_is_added_to_generation_usage(monkeypatch):
         llm_usage=LlmUsage(input_tokens=30, output_tokens=4, calls=1),
     )
     monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
-    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    patch_chunk_index(monkeypatch, [c])
     monkeypatch.setattr(
         module,
         "_call_llm",
@@ -1926,7 +1927,7 @@ def test_c_rerank_usage_is_preserved_when_initial_generation_fails(
         llm_usage=LlmUsage(input_tokens=500, output_tokens=40, calls=1),
     )
     monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
-    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    patch_chunk_index(monkeypatch, [c])
     monkeypatch.setattr(module, "_call_llm", lambda prompt: (_ for _ in ()).throw(failure))
 
     result = module.answer("MFC-L2885DW LCD 크기는?", config="C_rerank")
@@ -1970,7 +1971,7 @@ def test_c_rerank_and_empty_answer_usage_survive_retry_failure(monkeypatch):
         llm_usage=LlmUsage(input_tokens=500, output_tokens=40, calls=1),
     )
     monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **k: outcome)
-    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    patch_chunk_index(monkeypatch, [c])
     calls = 0
 
     def call(prompt):

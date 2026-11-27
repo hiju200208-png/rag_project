@@ -8,6 +8,7 @@ import pytest
 
 from src.common.schemas import Status
 from src.generation import answer as module
+from tests.chunk_index import patch_chunk_index
 from tests.test_generation_answer import chunk, patch_retrieval, retrieval
 
 
@@ -62,7 +63,7 @@ def test_c_rerank_can_still_be_selected(monkeypatch):
 
     monkeypatch.setattr(base, "retrieve_detailed", fake_detailed)
     monkeypatch.setattr(base, "retrieve", lambda *a, **k: pytest.fail("C를 지정했는데 B 경로를 탔음"))
-    monkeypatch.setattr(base, "get_chunks", lambda got: [c])
+    patch_chunk_index(monkeypatch, [c])
     monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(f"2.7인치입니다. [{c.chunk_id}]", 20, 7))
 
     result = module.answer("MFC-L2885DW LCD 크기는?", config="C_rerank")

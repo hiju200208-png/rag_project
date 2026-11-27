@@ -8,6 +8,7 @@ from src.generation import answer
 from src.retrieval import base, requirement_coverage as coverage, runtime, telemetry
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
+from tests.chunk_index import patch_chunk_index
 
 A, B = "DCP-T830DW", "MFC-T930DW"
 QUESTION = f"{A}의 브로슈어에서 송풍 장치 배열은? {B}의 사용자 설명서에서 밀봉 레버 각도는?"
@@ -141,7 +142,7 @@ def test_runner_respects_existing_scalar_plan_even_when_packing_returns_unchange
                              candidates=[Candidate(chunk_id=cid, rank=i, score=1) for i,cid in enumerate(ids, 1)])
     assert coverage.requests(question, [B])
     monkeypatch.setattr(base, "retrieve", lambda *a, **k: lookup)
-    monkeypatch.setattr(base, "get_chunks", ChunkStore(chunks).get_many)
+    patch_chunk_index(monkeypatch, chunks)
     monkeypatch.setattr(coverage, "requests", lambda *a: pytest.fail("existing scalar plan owns these sources"))
     monkeypatch.setitem(GENERATION, "day4_integration", True)
     monkeypatch.setitem(GENERATION, "day4_claim_recovery", True)
