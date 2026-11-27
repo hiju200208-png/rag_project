@@ -1,14 +1,16 @@
 """Day-5 offline specification-to-evidence adapter; no runtime activation."""
 from __future__ import annotations
 
-from collections.abc import Collection
-from dataclasses import dataclass
+import hmac
+import re
+from collections.abc import Collection, Mapping
+from dataclasses import asdict, dataclass
 
 from pydantic import ValidationError
 
 from src.common.schemas import RequirementSource
-from src.retrieval.corpus import ChunkStore, chunks_fingerprint
-from src.retrieval.source_query import ScopedRequirement, _conditions
+from src.retrieval.corpus import ChunkStore, chunks_fingerprint, evidence_fingerprint
+from src.retrieval.source_query import ScopedRequirement, _conditions, measurement_excluded
 from src.retrieval.structure_engine import EvidenceGroup, find_structure_evidence
 from src.retrieval.structure_loader import Bundle
 from src.retrieval.structure_matching import FactRequirement
@@ -34,9 +36,41 @@ class SpecSelection:
     group: EvidenceGroup | None = None
 
 
+@dataclass(frozen=True)
+class EvidencePin:
+    """Expected digest and source hashes from an independently reviewed manifest.
+
+    A computed digest is not authorization. Synthetic fixtures may create pins
+    only for testing; runtime must obtain the expected value independently.
+    """
+    source_hashes: Mapping[str, str]
+    expected_fingerprint: str
+
+
+def source_evidence_digest(store: ChunkStore, bundle: Bundle,
+                           source_hashes: Mapping[str, str]) -> str:
+    """Reuse evidence-v1 digest, including citation metadata and structure."""
+    hashes = dict(source_hashes)
+    if set(hashes) != {c.document_id for c in store.all()} or not hashes or any(
+            not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v) for v in hashes.values()):
+        raise ValueError("invalid source hashes")
+    return evidence_fingerprint(store.all(), hashes, structure=asdict(bundle))
+
+
+def _pin_matches(store: ChunkStore, bundle: Bundle, pin: EvidencePin | None) -> bool:
+    if pin is None or not isinstance(pin.expected_fingerprint, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", pin.expected_fingerprint):
+        return False
+    try:
+        return hmac.compare_digest(pin.expected_fingerprint,
+                                   source_evidence_digest(store, bundle, pin.source_hashes))
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, *,
                 bundle: Bundle, store: ChunkStore,
-                ready_document_ids: Collection[str]) -> SpecSelection:
+                ready_document_ids: Collection[str], pin: EvidencePin | None = None) -> SpecSelection:
     """Match one atomic specification and its explicit relations offline.
 
     The existing loader does not yet authorize atomic v3 records. Synthetic
@@ -75,6 +109,13 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     # measurement axis (e.g. A4 and Letter) or silently add a default condition.
     query_axes = {k: set(v) for k, v in _conditions(" ".join(req.conditions)).items()}
     bound_axes = {k: set(v) for k, v in _conditions(fact.condition_text or "").items()}
+    # A keyword set alone cannot prove polarity. Excluded/negative condition
+    # labels are deliberately unsupported, not automatically inverted.
+    if (measurement_excluded(req.clause) or measurement_excluded(" ".join(req.conditions))
+            or measurement_excluded(fact.condition_text or "")
+            or re.search(r"제외|아닌|아니라|아니고|말고|빼고|미적용|미지원|"
+                         r"\b(?:not|except|excluding|without)\b", fact.condition_text or "", re.I)):
+        return result("unresolved", "measurement_polarity_unresolved")
     if query_axes != bound_axes:
         return result("unresolved", "measurement_axis_mismatch")
     if fact.document_id not in ready:
@@ -84,6 +125,8 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
         return result("not_ready", "atomic_structure_unavailable")
     if bundle.corpus_fingerprint != chunks_fingerprint(store.all()):
         return result("not_ready", "structure_corpus_mismatch")
+    if not _pin_matches(store, bundle, pin):
+        return result("not_ready", "evidence_pin_missing_or_mismatch")
     matched = find_structure_evidence(bundle, [fact], [])
     if matched.state != "candidate":
         return result("missing", matched.reason)

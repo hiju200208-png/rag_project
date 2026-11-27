@@ -11,7 +11,7 @@ from src.common.schemas import Chunk
 from src.retrieval.corpus import ChunkStore, chunks_fingerprint
 from src.retrieval.source_query import analyze_sources
 from src.retrieval.source_spec_query import query_for_requirement
-from src.retrieval.source_specs import ReviewedSpecBinding, select_spec
+from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, select_spec, source_evidence_digest
 from src.retrieval.source_handoff import rehearse_source_handoff
 from src.retrieval.structure_loader import Bundle, Edge, Record, Span
 from src.retrieval.structure_matching import FactRequirement
@@ -69,10 +69,17 @@ def binding(scoped, *, doc=None, condition=None, unit="ipm"):
         unit, doc or scoped.source.allowed_document_ids[0]))
 
 
+def synthetic_pin(store, bundle):
+    # Deliberately synthetic, not a trusted production approval manifest.
+    hashes = {doc: "a" * 64 for doc in {c.document_id for c in store.all()}}
+    return EvidencePin(hashes, source_evidence_digest(store, bundle, hashes))
+
+
 def select(scoped, b, prepared, **kw):
     store, bundle = prepared
     return select_spec(scoped, b, bundle=bundle, store=store,
-                       ready_document_ids=kw.get("ready", [MAN, BRO]))
+                       ready_document_ids=kw.get("ready", [MAN, BRO]),
+                       pin=kw.get("pin", synthetic_pin(store, bundle)))
 
 
 def a4_letter():
@@ -168,9 +175,10 @@ def handoff(prepared, *, context=("a4", "bro", "note"), bundle_override=None, re
     store, bundle = prepared
     a = two_sources()
     assert not a.reasons and len(a.requirements) == 2
+    selected_bundle = bundle_override or bundle
     return rehearse_source_handoff(a, bindings={r.requirement.requirement_id: binding(r) for r in a.requirements},
-           bundle=bundle_override or bundle, store=store, ready_document_ids=ready,
-           context_chunks=store.get_many(context))
+           bundle=selected_bundle, store=store, ready_document_ids=ready,
+           context_chunks=store.get_many(context), pin=synthetic_pin(store, selected_bundle))
 
 
 def test_two_sources_independent_complete_groups(prepared):
@@ -207,3 +215,41 @@ def test_context_wrong_value_or_duplicate_rejected(prepared):
         with pytest.raises(ValueError, match="context chunk"):
             rehearse_source_handoff(a, bindings={}, bundle=bundle, store=store,
                                    ready_document_ids=[MAN,BRO], context_chunks=context)
+
+
+@pytest.mark.parametrize("condition", ["A4가 아닌 양면", "A4 제외 양면", "A4 양면이 아닌",
+                                       "not A4 양면", "A4 양면 미적용"])
+def test_negative_record_binding_rejected_even_if_reviewed(prepared, condition):
+    store, bundle = prepared
+    r = a4_letter().requirements[0]
+    changed = replace(bundle, records=(replace(bundle.records[0], condition_text=condition), *bundle.records[1:]))
+    out = select(r, binding(r, condition=condition), (store, changed))
+    assert out.state == "unresolved" and out.reason == "measurement_polarity_unresolved"
+
+
+@pytest.mark.parametrize("field,value", [("source_url", "https://changed.invalid"),
+                                        ("title", "changed title"), ("pdf_page", 99),
+                                        ("version", "changed version")])
+def test_citation_metadata_mutation_rejected_by_independent_pin(prepared, field, value):
+    store, bundle = prepared
+    original = synthetic_pin(store, bundle)
+    chunks = store.all()
+    mutated = ChunkStore([chunks[0].model_copy(update={field: value}), *chunks[1:]])
+    assert chunks_fingerprint(mutated.all()) == bundle.corpus_fingerprint
+    r = a4_letter().requirements[0]
+    out = select(r, binding(r), (mutated, bundle), pin=original)
+    assert out.state == "not_ready" and out.reason == "evidence_pin_missing_or_mismatch"
+
+
+def test_pin_required_and_structure_and_source_hashes_bound(prepared):
+    store, bundle = prepared
+    original = synthetic_pin(store, bundle)
+    r = a4_letter().requirements[0]
+    for altered, pin in [(bundle, None),
+                         (replace(bundle, records=(replace(bundle.records[0], value_text="999"), *bundle.records[1:])), original),
+                         (replace(bundle, edges=()), original),
+                         (bundle, replace(original, source_hashes={MAN: "b"*64, BRO: "a"*64})),
+                         (bundle, replace(original, source_hashes={MAN: "a"*64}))]:
+        out = select(r, binding(r), (store, altered), pin=pin)
+        assert out.state == "not_ready" and out.reason == "evidence_pin_missing_or_mismatch"
+    assert select(r, binding(r), prepared, pin=original).state == "candidate"

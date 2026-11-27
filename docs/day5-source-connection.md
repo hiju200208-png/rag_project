@@ -26,3 +26,7 @@ Installation attempted separately for kiwipiepy, rank-bm25, chromadb, psycopg[bi
 6. Verify old and new evidence/answer regressions and API contract. Team merge and deployment only after separate approval.
 
 No changes to main, #107/#108 branches, official API, generation code, scoring, existing structure loader, runtime configuration, raw PDFs or operating DB. No paid API.
+
+
+## F02/F03 review follow-up
+Reject negative/excluded measurement bindings even if reviewed labels contain the same positive tokens. Reuse evidence_fingerprint with asdict(Bundle) and independently supplied source hashes and expected digest (EvidencePin). This pins source/citation metadata, atomic records and edges, in addition to the existing ranking fingerprint. No pin or mismatch => not_ready. The caller must obtain the pin from independent approval; do not compute the expected digest from the runtime bundle and call that verification. Tests use explicit synthetic pins only. Actual reviewed binding, v3 loader/manifest and production authorization remain HOLD.
