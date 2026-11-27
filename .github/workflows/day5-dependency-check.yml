@@ -1,0 +1,179 @@
+name: Day 5 real dependency check
+on:
+  pull_request:
+    branches: [main, 'retrieve/day5-*']
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-backends:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      pgvector:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: day5_ci
+          POSTGRES_PASSWORD: day5_ci_local_only
+          POSTGRES_DB: day5_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U day5_ci -d day5_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      OPENAI_API_KEY: ''
+      SUPABASE_DB_URL: ''
+      RAG_TEST_PG_URL: ''
+      RAG_INDEX_BACKEND: chroma
+      ANONYMIZED_TELEMETRY: 'False'
+      DAY5_TEST_LOCAL_PG: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install locked runtime and selected local test dependencies
+        run: |
+          python -m pip install uv==0.10.0
+          uv sync --locked --no-default-groups --group dev
+          uv export --locked --all-groups --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/day5-constraints.txt"
+          uv pip install --constraint "$RUNNER_TEMP/day5-constraints.txt" chromadb tiktoken pymupdf
+          uv pip check
+      - name: Verify real package imports
+        run: |
+          .venv/bin/python -c 'import kiwipiepy, rank_bm25, chromadb, psycopg; from importlib.metadata import version; print({p: version(p) for p in ("kiwipiepy", "rank-bm25", "chromadb", "psycopg")})'
+      - name: Run source contracts, real dependency checks and existing regression tests
+        run: |
+          .venv/bin/python -m pytest -q -rA \
+            tests/test_day5_contracts.py \
+            tests/test_day5_source_query.py \
+            tests/test_day5_source_hybrid.py \
+            tests/test_day5_source_connection.py \
+            tests/test_day5_source_consumer.py \
+            tests/test_day5_coverage_safety.py \
+            tests/test_day5_real_dependencies.py \
+            tests/test_bm25.py \
+            tests/test_vector_index.py \
+            tests/test_supabase_backend.py \
+            tests/test_structure_loader.py \
+            tests/test_structure_matching.py \
+            tests/test_structure_relations.py \
+            tests/test_structure_engine.py \
+            tests/test_day5_baseline.py \
+            tests/test_day5_brochure_layout.py \
+            tests/test_day5_brochure_facts.py \
+            tests/test_day5_review_gate.py \
+            tests/test_day5_candidate_chunks.py \
+            tests/test_day5_cross_stack.py \
+            tests/test_day5_draft_bundle.py \
+            tests/test_day5_review_hardening.py \
+            tests/test_day5_reviewed_registry.py \
+            tests/test_day5_generation_runtime.py \
+            tests/test_day5_review_package.py \
+            tests/test_day5_enrichment_rebind.py \
+            tests/test_day5_final_corpus.py \
+            tests/test_day5_unmarked.py \
+            tests/test_day5_reproduce_private.py \
+            tests/test_day5_private_retrieval.py \
+            tests/test_day5_legacy_bridge.py \
+            tests/test_verified_integration_candidates.py \
+            tests/test_chunks.py \
+            tests/test_contracts.py \
+            tests/test_generation_number_forms.py \
+            tests/test_runner_evidence_pages.py \
+            tests/test_day5_combined_catalog.py \
+            tests/test_generation_selection_network.py \
+            tests/test_day5_reviewed_rehearsal.py \
+            tests/test_day5_brochure_marketing.py \
+            tests/test_generation_dash_cells.py \
+            tests/test_day5_live_scoped.py
+
+      - name: Run full non-S7 runtime regression without external network
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        run: |
+          .venv/bin/python - <<'PY'
+          import ipaddress
+          import sys
+          def local(host):
+              if host is None or host in ("", "localhost", b"localhost"):
+                  return True
+              try:
+                  return ipaddress.ip_address(host).is_loopback
+              except (ValueError, TypeError):
+                  return False
+          def audit(event, args):
+              if event == "socket.getaddrinfo" and not local(args[0]):
+                  raise RuntimeError("external DNS blocked during offline tests")
+              if event in ("socket.connect", "socket.sendto"):
+                  address = args[1]
+                  if isinstance(address, tuple) and not local(address[0]):
+                      raise RuntimeError("external connection blocked during offline tests")
+          sys.addaudithook(audit)
+          import pytest
+          raise SystemExit(pytest.main(["-q", "-ra", "tests",
+              "--ignore=tests/test_s7_ops.py",
+              "--ignore=tests/test_ui_consult.py",
+              "--ignore=tests/test_ui_qgen.py",
+              "--ignore=tests/test_ui_workspace.py"]))
+          PY
+
+      - name: Package isolated offline runtime (code and dependencies only)
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/version-a-portable"
+          mkdir -p "$bundle/wheels"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git archive --format=tar.gz --output="$bundle/source.tar.gz" HEAD src tests pyproject.toml uv.lock data/metadata.json data/metadata.day5.baseline.json data/metadata.day5.draft.json data/model_scope.csv data/notices data/questions.json
+          uv pip freeze > "$bundle/requirements.txt"
+          python -m pip wheel --wheel-dir "$bundle/wheels" -r "$bundle/requirements.txt"
+          python -m venv "$RUNNER_TEMP/day5-offline-verify"
+          "$RUNNER_TEMP/day5-offline-verify/bin/python" -m pip install --no-index --find-links "$bundle/wheels" -r "$bundle/requirements.txt"
+          "$RUNNER_TEMP/day5-offline-verify/bin/python" -c 'import kiwipiepy,rank_bm25,chromadb,psycopg,pydantic; print("Offline dependency install/import PASS")'
+          git rev-parse HEAD > "$bundle/HEAD.txt"
+          python -c 'import sys,platform; print(sys.version); print(platform.platform()); print(platform.machine())' > "$bundle/platform.txt"
+          (cd "$bundle" && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          du -sh "$bundle"
+      - name: Upload private-data-free offline runtime
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: version-a-offline-linux-py313
+          path: ${{ runner.temp }}/version-a-portable/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  fact-judge-pinned-review:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPENAI_API_KEY: ''
+      SUPABASE_DB_URL: ''
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: 0cad9d6eba5789f84758bf1b8da94deacdac04bf
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install pinned test tools only
+        run: python -m pip install pytest==9.2.0 ruff==0.17.6
+      - name: Verify exact #123 HEAD and run synthetic fact judge regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "0cad9d6eba5789f84758bf1b8da94deacdac04bf"
+          git rev-parse HEAD
+          python -m pytest -q -rA tests/test_fact_judge.py
+          python -m ruff check src/evaluation/fact_judge.py tests/test_fact_judge.py
+          python -m ruff format --check src/evaluation/fact_judge.py tests/test_fact_judge.py

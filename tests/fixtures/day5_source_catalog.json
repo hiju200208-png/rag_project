@@ -1,0 +1,107 @@
+{
+  "note": "공식 문서 적용 범위만 (#104). 원문/색인/정답 미포함.",
+  "documents": [
+    {
+      "document_id": "MAN-INKJET-CVT830",
+      "target_models": [
+        "DCP-T530DW",
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "DCP-T835DW",
+        "MFC-T930DW"
+      ],
+      "out_of_scope_models": [
+        "DCP-T535DW",
+        "DCP-T536DW",
+        "DCP-T735DW",
+        "MFC-T935DW"
+      ]
+    },
+    {
+      "document_id": "MAN-LASER-CVL2508",
+      "target_models": [
+        "HL-L2464DW",
+        "DCP-L2605DW",
+        "DCP-L2640DW",
+        "MFC-L2805DW",
+        "MFC-L2885DW"
+      ],
+      "out_of_scope_models": [
+        "HL-L2480DW",
+        "DCP-L2680DW",
+        "MFC-L2800DW",
+        "MFC-L2820DW",
+        "MFC-L2880DW",
+        "MFC-L2880DWXL",
+        "MFC-L2920DW"
+      ]
+    },
+    {
+      "document_id": "QSG-INKJET-CVT830",
+      "kind": "qsg",
+      "target_models": [
+        "DCP-T530DW",
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "DCP-T835DW",
+        "MFC-T930DW"
+      ],
+      "out_of_scope_models": [
+        "DCP-T535DW",
+        "DCP-T536DW",
+        "DCP-T735DW",
+        "MFC-T935DW"
+      ]
+    },
+    {
+      "document_id": "QSG-LASER-CVL2480",
+      "kind": "qsg",
+      "target_models": [
+        "HL-L2464DW",
+        "DCP-L2605DW",
+        "DCP-L2640DW",
+        "MFC-L2805DW",
+        "MFC-L2885DW"
+      ],
+      "out_of_scope_models": [
+        "HL-L2480DW",
+        "DCP-L2680DW",
+        "MFC-L2800DW",
+        "MFC-L2820DW",
+        "MFC-L2880DW",
+        "MFC-L2880DWXL",
+        "MFC-L2920DW",
+        "DCP-L2600D",
+        "DCP-L2625DW",
+        "MFC-L2806DW",
+        "MFC-L2861DW",
+        "MFC-L2886DW"
+      ]
+    },
+    {
+      "document_id": "BRO-INKJET-T830",
+      "kind": "brochure",
+      "target_models": [
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "MFC-T930DW"
+      ],
+      "out_of_scope_models": [
+        "DCP-T236",
+        "DCP-T436W",
+        "DCP-T536DW",
+        "MFC-T935DW"
+      ]
+    },
+    {
+      "document_id": "BRO-LASER-L2805",
+      "kind": "brochure",
+      "target_models": [
+        "MFC-L2805DW"
+      ],
+      "out_of_scope_models": [
+        "HL-L2400D"
+      ]
+    }
+  ]
+}

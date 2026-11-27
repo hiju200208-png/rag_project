@@ -62,6 +62,7 @@ class Edge:
     source_spans: tuple[Span, ...]
     verified: bool
     review_status: str
+    applies_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,8 +174,9 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
     """Validate against actual loaded chunks and caller-supplied source metadata.
 
     All three optional trusted digests must be supplied from an independent
-    manifest for v2 offline candidate eligibility. Never trust self-declared hashes
-    as approval. Draft G03 remains disabled, regardless of its flag. Document
+    manifest for v2 or day5-atomic-reviewed-v1 offline candidate eligibility.
+    The expected digests must be independently authorized by the caller; they
+    are not derived from the input in this loader. Draft G03 remains disabled. Document
     metadata is the trusted input; this function does not read PDF bytes.
     """
     try:
@@ -192,14 +194,18 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
         data = _dict(_json(raw), "bundle")
         v2 = type(data.get("version")) is int and data["version"] == 2 and "schema_version" not in data
         draft = data.get("schema_version") == "0.1-draft" and "version" not in data
-        _require(v2 or draft, "unsupported_schema")
-        schema = "v2" if v2 else "0.1-draft"
+        atomic = data.get("schema_version") == "day5-atomic-reviewed-v1" and "version" not in data
+        _require(v2 or draft or atomic, "unsupported_schema")
+        schema = "v2" if v2 else "0.1-draft" if draft else "day5-atomic-reviewed-v1"
         saved = data.get("chunks_fingerprint" if v2 else "corpus_fingerprint")
         _require(_sha(saved, "saved_fingerprint") == fp, "corpus_fingerprint_mismatch")
-        if draft:
+        if draft or atomic:
             _require(_sha(data.get("chunks_sha256"), "saved_chunks_sha256") == chunk_sha,
                      "chunks_sha256_mismatch")
             _require(not _flag(data.get("production_enabled"), "production_enabled"), "draft_activation_forbidden")
+            if atomic:
+                _require(data.get("semantic_approval") is True, "independent_review_required")
+                _text(data.get("review_reference"), "review_reference")
             declared = _dict(data.get("documents"), "documents")
             _require(set(declared) == set(documents), "document_set_mismatch")
             for doc_id, entry in declared.items():
@@ -225,7 +231,8 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
             models = _strings(r.get("applicable_models"), "models")
             _require(set(models) <= set(metadata["target_models"]), "model_outside_document")
             ctype = _text(r.get("content_type"), "content_type")
-            _require(ctype in ({"table_row", "footnote"} if v2 else _TYPES), "invalid_content_type")
+            allowed_types = {"table_row", "footnote"} if v2 else (_TYPES | {"support_statement"} if atomic else _TYPES)
+            _require(ctype in allowed_types, "invalid_content_type")
             pages = _pages(r.get("source_pages"), maximum)
             if v2:
                 anchors = (_text(r.get("parent_chunk_id"), "parent_chunk_id"),)
@@ -242,6 +249,13 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
             else:
                 anchors = _strings(r.get("anchor_chunk_ids"), "anchors", empty=True)
                 verified, status = _review(r)
+                if atomic:
+                    _require(verified and status == "reviewed", "atomic_record_unreviewed")
+                    _text(r.get("reviewer"), "reviewer")
+                    _text(r.get("review_reason"), "review_reason")
+                    _require(bool(anchors), "missing_anchor")
+                    if ctype in {"table_cell", "figure_fact", "support_statement"}:
+                        _text(r.get("value_text"), "value_text")
                 spans = _spans(r.get("source_spans"), maximum)
                 _require(tuple(sorted({s.pdf_page for s in spans})) == pages, "span_page_mismatch")
                 evidence = _text(r.get("evidence_text"), "evidence_text")
@@ -258,6 +272,10 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
                 if v2:
                     end = c.pdf_page_end or c.pdf_page
                     _require(all(c.pdf_page <= p <= end for p in pages), "legacy_anchor_page_mismatch")
+            if atomic:
+                covered = {p for a in anchors for p in pages
+                           if by_chunk[a].pdf_page <= p <= (by_chunk[a].pdf_page_end or by_chunk[a].pdf_page)}
+                _require(covered == set(pages), "atomic_anchor_page_mismatch")
             records[rid] = Record(rid, doc, _text(r.get("scope_id"), "scope_id"), models, ctype,
                                   _strings(r.get("item_path"), "item_path"), anchors, spans, pages,
                                   evidence, origin, verified, status,
@@ -293,13 +311,27 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
             else:
                 models = _strings(e.get("applicable_models"), "edge_models")
                 verified, status = _review(e)
+                if atomic:
+                    _require(verified and status == "reviewed", "atomic_edge_unreviewed")
+                    _text(e.get("reviewer"), "reviewer")
+                    _text(e.get("review_reason"), "review_reason")
                 spans = _spans(e.get("source_spans"), documents[a.document_id]["pages"])
+                if atomic:
+                    _require({s.pdf_page for s in spans} <= set(a.source_pages + b.source_pages),
+                             "atomic_edge_page_mismatch")
             _require(bool(models) and set(models) <= intersection, "edge_model_mismatch")
             _require(not verified or (a.verified and b.verified), "edge_endpoint_unverified")
             key = (src, dst, rel, tuple(sorted(models)))
             _require(key not in seen, "duplicate_edge")
             seen.add(key)
-            edges.append(Edge(src, dst, rel, models, spans, verified, status))
+            target = None if v2 else _optional(e.get("applies_to"), "applies_to")
+            if target is not None:
+                _require(rel == "has_footnote" and a.content_type == "table_cell"
+                         and a.value_text is not None and target in a.value_text,
+                         "invalid_footnote_application_scope")
+            edges.append(Edge(src, dst, rel, models, spans, verified, status, target))
+        if atomic:
+            _require(bool(records), "empty_atomic_bundle")
         if draft or not trusted:
             return Bundle("disabled", "draft_schema" if draft else "trusted_manifest_required", schema, fp)
         # Only the offline engine may consume these. No runtime activation.

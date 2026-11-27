@@ -1,0 +1,43 @@
+name: Day 5 data candidate check
+on:
+  pull_request:
+    branches: [main, 'data/day5-*', 'retrieve/day5-prestep-source-registration']
+    paths:
+      - 'src/data/day5_*.py'
+      - 'tests/test_day5_*'
+      - '.github/workflows/day5-data-check.yml'
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+permissions:
+  contents: read
+jobs:
+  synthetic-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OPENAI_API_KEY: ''
+      SUPABASE_DB_URL: ''
+      RAG_TEST_PG_URL: ''
+      RAG_INDEX_BACKEND: chroma
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install locked test environment
+        run: |
+          python -m pip install uv==0.10.0
+          uv sync --locked --no-default-groups --group dev
+          uv export --locked --all-groups --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/day5-constraints.txt"
+          uv pip install --constraint "$RUNNER_TEMP/day5-constraints.txt" pymupdf
+          uv pip check
+      - name: Run available Day 5 data synthetic regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cases=(tests/test_day5_baseline.py)
+          for file in tests/test_day5_brochure_layout.py tests/test_day5_brochure_facts.py tests/test_day5_review_gate.py tests/test_day5_candidate_chunks.py tests/test_day5_draft_bundle.py tests/test_day5_review_hardening.py tests/test_day5_enrichment_rebind.py tests/test_day5_final_corpus.py tests/test_day5_unmarked.py tests/test_day5_reproduce_private.py; do
+            if [[ -f "$file" ]]; then cases+=("$file"); fi
+          done
+          .venv/bin/python -m pytest -q -rA "${cases[@]}"

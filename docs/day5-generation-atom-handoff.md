@@ -1,0 +1,3 @@
+# Atomic generation handoff (offline candidate)
+
+Only a complete admitted requirement receives reviewed_group. Its normalized value, unit, condition, model, original source pages and exact linked note records/relations are explicit. Table cell text is not marked wholly approved; inline search notes must not be used as blanket conditions. Missing/partial/unresolved groups receive null. The packet digest and final-render guard include the structured contract, and token budgets are recalculated including it. This is NOT actual generation dispatch, approval of the private H11 data, or evidence of answer accuracy. Generation owner must integrate and measure real output. No provider calls or runtime flag changes.

@@ -46,10 +46,27 @@ def out_of_scope_model_codes() -> list[str]:
     return list(dict.fromkeys(code for d in metadata()["documents"] for code in d["out_of_scope_models"]))
 
 
+def document_kind(document: dict) -> str | None:
+    """Classify official PDF families; MAN has no kind in legacy metadata."""
+    prefix = document["document_id"].partition("-")[0]
+    expected = {"MAN": "manual", "QSG": "qsg", "BRO": "brochure"}.get(prefix)
+    return expected if expected and document.get("kind", expected) == expected else None
+
+
+def documents_for_model(code: str | None, kind: str | None = None, *,
+                        documents: list[dict] | None = None) -> list[str]:
+    """Official applicability, NOT index readiness. Explicit empty stays empty."""
+    docs = metadata()["documents"] if documents is None else documents
+    return list(dict.fromkeys(d["document_id"] for d in docs
+                              if document_kind(d) is not None
+                              and (kind is None or document_kind(d) == kind)
+                              and (code is None or code in d["target_models"])))
+
+
 def document_for_model(code: str) -> str | None:
     """모델의 온라인 사용자 설명서(MAN) 문서 ID. QSG는 같은 모델을 다루는 보조 문서라 고르지 않는다."""
     for d in metadata()["documents"]:
-        if d.get("kind") != "qsg" and code in d["target_models"]:
+        if document_kind(d) == "manual" and code in d["target_models"]:
             return d["document_id"]
     return None
 
@@ -140,6 +157,10 @@ GENERATION = {
     "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
     "rev51_reasoning_effort": os.environ.get("RAG_REV51_REASONING_EFFORT", ""),
     # Local experiment only. Defaults preserve the validated baseline.
+    "day5_scoped_candidate": os.environ.get("RAG_DAY5_SCOPED_CANDIDATE") == "1",
+    "day5_single_brochure_candidate": os.environ.get("RAG_DAY5_SINGLE_BROCHURE_CANDIDATE") == "1",
+    "day5_corpus_pin": os.environ.get("RAG_DAY5_CORPUS_PIN", ""),
+    "day5_evidence_pin": os.environ.get("RAG_DAY5_EVIDENCE_PIN", ""),
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
     "day4_scoped_context": os.environ.get("RAG_DAY4_SCOPED_CONTEXT") == "1",
     "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",

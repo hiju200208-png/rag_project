@@ -24,6 +24,7 @@ from src.common.schemas import (
     InvokeResponse,
     Status,
     Usage,
+    runner_citations,
 )
 
 
@@ -81,16 +82,11 @@ def health(manifest: bool = False) -> dict:
 
 def to_runner(r: AgentResult) -> InvokeResponse:
     abstained = r.status in ABSTAIN_STATUSES
-    evidence = []
-    seen_pages = set()
-    for c in () if abstained else r.citations:
-        page = (c.document_id, c.pdf_page)
-        if page not in seen_pages:
-            seen_pages.add(page)
-            evidence.append(Evidence(document_id=c.document_id, pdf_page=c.pdf_page,
-                                     title=c.document_title, section=c.section, url=c.source_url))
-        if len(evidence) == 5:
-            break
+    evidence = [] if abstained else [
+        Evidence(document_id=c.document_id, pdf_page=c.pdf_page, title=c.document_title,
+                 section=c.section, url=c.source_url)
+        for c in runner_citations(r.citations)
+    ]
     usage = Usage(
         model=GENERATION["model"],
         embedding_model=EMBEDDING["model"],

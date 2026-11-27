@@ -104,3 +104,12 @@ class ChunkStore:
     def ids_for_model(self, model: str) -> set[str]:
         """그 모델에 적용되는 청크만 (applicable_models에 모델 코드가 있는 것)."""
         return {i for i, c in self._by_id.items() if model in c.applicable_models}
+
+    def ids_for_scope(self, *, models: Sequence[str] | None = None,
+                      document_ids: Sequence[str] | None = None) -> set[str]:
+        """Model OR within a group, intersected with an explicit document set."""
+        docs = None if document_ids is None else set(document_ids)
+        wanted = set(models or ())
+        return {cid for cid, c in self._by_id.items()
+                if (docs is None or c.document_id in docs)
+                and (not wanted or wanted.intersection(c.applicable_models))}
