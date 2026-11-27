@@ -75,3 +75,40 @@ def test_unproven_or_contradictory_ranges_do_not_pass(mismatch):
         claim = claim.replace("평량은", "999 mm 제품에서 평량은")
     claim += "".join(f" [{item.chunk_id}]" for item in others)
     assert not answer._claims_are_grounded(claim, [A], [c, *others], question=q)
+
+
+@pytest.mark.parametrize("extra,location", [
+    ("사용할 수 없지만", "prefix"), ("쓸 수 없지만", "prefix"), ("급지가 안 되지만", "prefix"),
+    ("부적합합니다,", "prefix"), ("실제 상한", "bridge"), ("최소 허용 평량은", "bridge"),
+    ("쓸 수 없지만", "bridge"),
+])
+def test_extra_assertions_do_not_inherit_range_evidence(extra, location):
+    c = source(A, "수동 급지대", "65-200")
+    line = comparison(c, "수동 급지대", "65-200")
+    anchor = "평량은" if location == "prefix" else "180g"
+    line = line.replace(anchor, f"{extra} {anchor}")
+    assert not answer._claims_are_grounded(line, [A], [c], question=QUESTION)
+
+
+@pytest.mark.parametrize("change,expected", [
+    ("", True), ("with_size", False), ("punched", False), ("missing_medium", False),
+    ("range_only", False), ("source_excludes_medium", False), ("over_limit", False),
+])
+def test_positive_feeding_requires_expressly_permitted_material_and_pure_weight_question(change, expected):
+    c = source(A, "수동 급지대", "65-200")
+    q = f"{A}에서 180g/m² 광택지를 수동 급지대에 넣을 수 있나요? 브로슈어의 평량 범위와 판단을 알려 주세요."
+    line = (f"{A}: 수동 급지대는 광택지 사용 가능, 평량 65–200g/m²이므로 "
+            f"180g/m² 광택지를 넣을 수 있습니다. [{c.chunk_id}]")
+    if change == "with_size":
+        q = q.replace("광택지", "25mm 광택지")
+    elif change == "punched":
+        q = q.replace("광택지", "구멍 난 광택지")
+    elif change == "missing_medium":
+        q = q.replace("광택지", "용지")
+    elif change == "range_only":
+        line = line.replace("광택지 사용 가능,", "")
+    elif change == "source_excludes_medium":
+        c.text += " (광택지는 사용할 수 없음)"
+    elif change == "over_limit":
+        q, line = q.replace("180", "210"), line.replace("180", "210")
+    assert answer._claims_are_grounded(line, [A], [c], question=q) is expected
