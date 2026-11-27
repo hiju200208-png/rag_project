@@ -410,6 +410,8 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         # (11/23 공식 DEV 진단: 정답 사양 행 BM25 29·33위). 같은 BM25 질의를 사양 절 안에서만 한 번 더 돌려
         # 상위 k개를 세 번째 목록으로 RRF에 넣는다. 추가 API 호출 없음. 근거: docs/search-comparison.md "DEV-2"절
         spec_ids = store.ids_in_section(spec["prefix"])
+        if scoped and any(d.startswith("BRO-") for d in document_ids):
+            spec_ids |= store.ids_in_section("제품 브로슈어 사양표")
         spec_allowed = spec_ids & eligible if eligible is not None else spec_ids
         # 사양 목록에는 모델군 토큰('mfc')을 붙이지 않는다: 모델 필터로 이미 범위가 정해졌고, 붙이면 "이 기능은 MFC 모델에서
         # 사용할 수 있습니다" 같은 짧은 각주가 사양 행보다 앞선다 (DEV-02 사양 목록 2위 → 1위)

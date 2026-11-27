@@ -1277,7 +1277,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     try:
         rerank_input_tokens = 0
         rerank_output_tokens = 0
-        if config == "C_rerank" or (config == "B_hybrid" and RETRIEVAL[config].get("adaptive_retrieval", False)):
+        from src.retrieval.day5_live_scoped import maybe_route
+        day5_route = maybe_route(question, requested_models, config, context_limit)
+        if day5_route is not None:
+            retrieval = day5_route.retrieval
+        elif config == "C_rerank" or (config == "B_hybrid" and RETRIEVAL[config].get("adaptive_retrieval", False)):
             search = retrieve_detailed(question, method=config, models=requested_models or None)
             retrieval = search.result
             rerank_input_tokens = search.llm_usage.input_tokens
@@ -1335,9 +1339,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     try:
         ranked = get_chunks(ids[:max(CONTEXT_POOL, context_limit)])
-        chunks = _select_context(ranked, context_limit)
-        selection = integration.ContextSelection(tuple(chunks))
-        if integration.enabled():
+        if day5_route is not None:
+            chunks = list(ranked[:context_limit])
+            selection = integration.ContextSelection(tuple(chunks), "day5_scoped_candidate",
+                "independent_ranked_candidates", day5_route.protected_ids)
+        else:
+            chunks = _select_context(ranked, context_limit)
+            selection = integration.ContextSelection(tuple(chunks))
+        if day5_route is None and integration.enabled():
             try:
                 selection = telemetry.observe("verified_context", integration.select, question, ranked, chunks,
                                               limit=context_limit, render=_context, models=requested_models)
@@ -1469,7 +1478,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             question=question,
             context=context_text,
         )
-        if selection.policy == "compound_ranked" and selection.protected_ids:
+        if day5_route is not None:
+            prompt += "\n\n" + day5_route.guidance
+        elif selection.policy == "compound_ranked" and selection.protected_ids:
             protected = ", ".join(f"[{cid}]" for cid in selection.protected_ids)
             prompt += ("\n\n<근거 관계>\n" + protected +
                        "는 질문의 서로 다른 정보 항목에 대응하는 후보 근거입니다. "

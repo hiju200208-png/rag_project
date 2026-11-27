@@ -91,4 +91,5 @@ jobs:
             tests/test_generation_selection_network.py \
             tests/test_day5_reviewed_rehearsal.py \
             tests/test_day5_brochure_marketing.py \
-            tests/test_generation_dash_cells.py
+            tests/test_generation_dash_cells.py \
+            tests/test_day5_live_scoped.py

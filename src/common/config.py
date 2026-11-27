@@ -157,6 +157,9 @@ GENERATION = {
     # 되돌릴 때 RAG_PROMPT_VERSION=v1
     "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
     # Local experiment only. Defaults preserve the validated baseline.
+    "day5_scoped_candidate": os.environ.get("RAG_DAY5_SCOPED_CANDIDATE") == "1",
+    "day5_corpus_pin": os.environ.get("RAG_DAY5_CORPUS_PIN", ""),
+    "day5_evidence_pin": os.environ.get("RAG_DAY5_EVIDENCE_PIN", ""),
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
     "day4_scoped_context": os.environ.get("RAG_DAY4_SCOPED_CONTEXT") == "1",
     "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",
