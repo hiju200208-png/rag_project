@@ -576,7 +576,10 @@ def test_run_provenance_question_set_changed_missing_duplicate():
     extra = fj.run_provenance(
         rows + [{"query_id": "X-9", "question": "?", "usage": {"model": "m-1"}}], GOOD, meta, labels
     )
-    assert extra["comparable"] and extra["warnings"] == ["rows_without_label"]
+    assert not extra["comparable"] and extra["reasons"] == ["rows_without_label"]
+    assert extra["warnings"] == ["rows_without_label"]
+    assert extra["question_issues"]["extra"] == ["X-9"]
+    assert not fj.repeat_provenance([extra, extra])["comparable"]
     held = labels + [{**case([SPEED], question="보류?"), "query_id": "H-1", "scoring_state": "hold"}]
     assert fj.run_provenance(rows, GOOD, meta, held)["comparable"]  # hold 문항은 안 돌려도 된다
 

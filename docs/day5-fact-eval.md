@@ -38,7 +38,7 @@ uv run python -m src.evaluation.fact_judge \
 | `subset_run` | 채점 대상 문항 일부만 실행 (hold 문항은 빠져도 됨) → `subset: true` 진단 |
 | `question_set_differs` | 위에 해당하지 않는데 질문셋 지문이 다름 |
 
-라벨에 없는 문항이 실행에 더 있으면 `rows_without_label` 경고만 남긴다.
+라벨에 없는 문항이 실행에 더 있으면 `rows_without_label`을 비교 불가 사유와 기존 경고에 모두 남긴다. 해당 실행과 반복 비교는 진단 전용이다. 라벨에 포함된 HOLD 문항은 선택적으로 실행할 수 있다.
 반복 비교는 각 실행이 모두 비교 가능하고 코퍼스·commit·모델·질문셋이 서로 같을 때만 비교 가능이다.
 같은 잘못(옛 코퍼스 2회, 바뀐 질문셋 2회)이 반복돼도 `runN_not_comparable`로 진단 전용이 된다.
 

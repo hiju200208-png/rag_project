@@ -997,6 +997,7 @@ def run_provenance(rows: list[dict], manifest: dict, meta: dict, labels: list[di
     if run_q != label_q and not (dup or changed or unchecked or missing):
         reasons.append("question_set_differs")
     if extra:
+        reasons.append("rows_without_label")
         warnings.append("rows_without_label")
     return {
         "manifest_source": manifest.get("source"),
