@@ -62,6 +62,7 @@ class Edge:
     source_spans: tuple[Span, ...]
     verified: bool
     review_status: str
+    applies_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -323,7 +324,12 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
             key = (src, dst, rel, tuple(sorted(models)))
             _require(key not in seen, "duplicate_edge")
             seen.add(key)
-            edges.append(Edge(src, dst, rel, models, spans, verified, status))
+            target = None if v2 else _optional(e.get("applies_to"), "applies_to")
+            if target is not None:
+                _require(rel == "has_footnote" and a.content_type == "table_cell"
+                         and a.value_text is not None and target in a.value_text,
+                         "invalid_footnote_application_scope")
+            edges.append(Edge(src, dst, rel, models, spans, verified, status, target))
         if atomic:
             _require(bool(records), "empty_atomic_bundle")
         if draft or not trusted:

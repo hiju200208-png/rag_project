@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from src.common.schemas import Chunk
+from src.data.day5_draft_corrections import apply_draft_corrections
 from src.retrieval.corpus import chunks_fingerprint, evidence_fingerprint
 from src.retrieval.structure_loader import validate_bundle
 
@@ -156,6 +157,7 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
                           "relation_type": "has_footnote", "applicable_models": [model],
                           "source_spans": root_spans + nspans,
                           "verified": False, "review_status": "pending"})
+    apply_draft_corrections(sidecar, records, edges)
     if not records:
         raise ValueError("no draft records")
     bundle = {"schema_version": "0.1-draft", "production_enabled": False,

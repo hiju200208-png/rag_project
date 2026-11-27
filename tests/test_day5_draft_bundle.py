@@ -113,3 +113,43 @@ def test_reviewed_loader_rejects_unapproved_or_invalid(generated, fault):
     else: d["production_enabled"] = True
     result = checked_reviewed(chunks, d, catalog, trusted_sha=prior_sha if fault=="tamper" else None)
     assert result.state == "invalid" and not result.records and not result.production_enabled
+
+
+def test_private_draft_correction_preserves_source_and_scopes():
+    from src.data.day5_draft_corrections import apply_draft_corrections
+    side = {"atom_bindings":[{"atom_id":"r","atom":{"qualifier":"최대","value":"최대 42매"}}]}
+    root = {"record_id":"r","content_type":"table_cell","value_text":"최대 최대 42매",
+            "unit":"매","condition_text":"가 나","verified":False}
+    note = {"record_id":"n","content_type":"footnote","footnote_label":"a"}
+    edge = {"from_record_id":"r","to_record_id":"n","relation_type":"has_footnote"}
+    patch = {"schema":"day5-draft-corrections-v1","semantic_approval":False,"production_enabled":False,
+             "original_bindings_sha256":sha(json.dumps(side,ensure_ascii=False,sort_keys=True).encode()),
+             "review_reference":"synthetic","record_edits":[{"record_id":"r",
+             "before":{"value_text":"최대 최대 42매","unit":"매","condition_text":"가 나"},
+             "after":{"value_text":"최대 42매","unit":None,"condition_text":"가나"}}],
+             "note_scopes":[{"from_record_id":"r","to_record_id":"n","footnote_label":"a","applies_to":"42매"}]}
+    side["draft_corrections"] = patch
+    for fault in ("pin","approval","wrong_value","wrong_target"):
+        bad=deepcopy(side)
+        p=bad["draft_corrections"]
+        if fault=="pin": p["original_bindings_sha256"]="0"*64
+        elif fault=="approval": p["semantic_approval"]=True
+        elif fault=="wrong_value": p["record_edits"][0]["after"]["value_text"]="43매"
+        else: p["note_scopes"][0]["applies_to"]="absent"
+        with pytest.raises(ValueError):
+            apply_draft_corrections(bad,deepcopy([root,note]),deepcopy([edge]))
+    apply_draft_corrections(side,[root,note],[edge])
+    assert root["value_text"]=="최대 42매" and root["unit"] is None and root["condition_text"]=="가나"
+    assert edge["applies_to"]=="42매" and root["verified"] is False
+    assert side["atom_bindings"][0]["atom"]["value"]=="최대 42매"
+
+
+def test_reviewed_loader_preserves_footnote_application_scope(generated):
+    chunks,d,catalog=reviewed_fixture(generated)
+    edge=d["edges"][0]
+    root=next(r for r in d["records"] if r["record_id"]==edge["from_record_id"])
+    edge["applies_to"]=root["value_text"]
+    checked=checked_reviewed(chunks,d,catalog)
+    assert checked.state=="validated" and checked.edges[0].applies_to==root["value_text"]
+    edge["applies_to"]="not-in-value"
+    assert checked_reviewed(chunks,d,catalog).state=="invalid"

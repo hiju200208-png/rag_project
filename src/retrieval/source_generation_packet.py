@@ -65,8 +65,17 @@ def _reviewed_group(scoped, evidence, selection, lookup):
                 or req.model not in e.applicable_models
                 or e.from_record_id not in by_id or e.to_record_id not in by_id):
             raise ValueError("reviewed relation scope mismatch")
-        edges.append({"from_record_id":e.from_record_id,"to_record_id":e.to_record_id,
-                      "relation_type":e.relation_type})
+        target = e.applies_to
+        if target is not None and (e.relation_type != "has_footnote"
+                or not isinstance(target, str) or not target.strip()
+                or by_id[e.from_record_id].content_type != "table_cell"
+                or target not in (by_id[e.from_record_id].value_text or "")):
+            raise ValueError("invalid footnote application scope")
+        edge = {"from_record_id":e.from_record_id,"to_record_id":e.to_record_id,
+                "relation_type":e.relation_type}
+        if target is not None:
+            edge["applies_to"] = target
+        edges.append(edge)
     return {"root_record_id":group.fact.record_id,"records":records,"relations":edges}
 
 
@@ -109,7 +118,7 @@ def prepare_generation_packet(candidate, *, render_context, render_prompt, estim
         def prompt(context):
             return render_prompt(context) + "\n\n[요구사항별 근거 상태]\n" + contract + (
                 "\ncomplete인 요구사항만 해당 근거 범위에서 답변하고, 나머지는 미확인 조건을 명시하세요. "
-                "다른 요구사항의 근거로 미확인 조건을 보충하지 마세요. reviewed_group의 원자 값·단위·조건 및 관계만 해당 사실의 검토 범위로 사용하세요. 셀에 인라인된 다른 각주를 이 사실에 적용하지 말고, 관계로 연결된 각주의 실제 source_pages와 anchor_chunk_ids를 사용하세요.")
+                "다른 요구사항의 근거로 미확인 조건을 보충하지 마세요. reviewed_group의 원자 값·단위·조건 및 관계만 해당 사실의 검토 범위로 사용하세요. 셀에 인라인된 다른 각주를 이 사실에 적용하지 말고, 관계로 연결된 각주의 실제 source_pages와 anchor_chunk_ids를 사용하세요. applies_to가 있으면 각주를 그 값의 부분에만 적용하고 다른 값으로 확장하지 마세요.")
         packed=pack_rendered_source_candidate(candidate,render_context=render_context,
             render_prompt=prompt,estimate_tokens=estimate_tokens,max_prompt_tokens=max_prompt_tokens,
             max_citations=max_citations)

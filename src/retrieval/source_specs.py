@@ -57,7 +57,12 @@ def source_evidence_digest(store: ChunkStore, bundle: Bundle,
     if set(hashes) != {c.document_id for c in store.all()} or not hashes or any(
             not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v) for v in hashes.values()):
         raise ValueError("invalid source hashes")
-    return evidence_fingerprint(store.all(), hashes, structure=asdict(bundle))
+    structure = asdict(bundle)
+    # Preserve pre-scope pins for legacy edges; non-null scopes are hashed.
+    for edge in structure["edges"]:
+        if edge.get("applies_to") is None:
+            edge.pop("applies_to", None)
+    return evidence_fingerprint(store.all(), hashes, structure=structure)
 
 
 def _pin_matches(store: ChunkStore, bundle: Bundle, pin: EvidencePin | None) -> bool:

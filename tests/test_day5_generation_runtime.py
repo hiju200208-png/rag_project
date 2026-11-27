@@ -147,3 +147,25 @@ def test_packet_rejects_quarantined_observation_even_if_ranked(prepared,monkeypa
     with pytest.raises(ValueError,match="quarantined observation"):
         prepare_generation_packet(out,render_context=render_chunks,render_prompt=render_full,
             estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)
+
+
+def test_packet_carries_note_application_scope(prepared,monkeypatch):
+    out,_=run(prepared,monkeypatch)
+    selection=out.selections[1]
+    group=selection.group
+    edge=group.edges[0]
+    target=group.fact.value_text
+    assert target
+    scoped=replace(edge,applies_to=target)
+    changed=replace(out,selections=(out.selections[0],replace(selection,
+        group=replace(group,edges=(scoped,*group.edges[1:])))))
+    kw=dict(render_context=render_chunks,render_prompt=render_full,
+        estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)
+    packet=prepare_generation_packet(changed,**kw)
+    rows=json.loads(packet.requirements_json)
+    assert any(e.get("applies_to")==target for e in rows[1]["reviewed_group"]["relations"])
+    bad=replace(scoped,applies_to="not-in-value")
+    changed=replace(out,selections=(out.selections[0],replace(selection,
+        group=replace(group,edges=(bad,*group.edges[1:])))))
+    with pytest.raises(ValueError,match="footnote application scope"):
+        prepare_generation_packet(changed,**kw)
