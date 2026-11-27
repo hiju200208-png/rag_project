@@ -1,5 +1,13 @@
 # Rev8 진행 기록
 
+## E·F 후속 최적화 · ROUND 2
+
+2026-11-27 KST. 브랜치 `codex/rev8-day5-ef-optimization`의 시작 커밋은 `46eab23c8f976b785e0561431280b9273f4e487b`이다. #119의 HEAD `0e3600b`는 이 커밋의 조상이며 #120에서 기존 기술을 main에 병합했다.
+
+- 기준선은 E·F 60문항의 실제 A/B 120응답이다. 답변·근거 문항별 최저로 계산한 기본 점수 71.96, 두 회차 모두 충족한 사실 124/179, 부당 보류 5/6건이다. Day-3와 Day-4는 동일 파일 트리의 실측 120응답을 확보했다.
+- 공식 PDF 6종과 2,015청크 색인을 재사용한다. 기본 경로는 B_hybrid, Rev6 근거 보강과 압축 헤더 활성, 최초 생성 reasoning effort 미지정이다. 평가에 쓰는 E·F는 개발 세트다.
+- 로컬 결과는 저장소 루트 기준 `results/eval_runs/day5-ef60-46eab23`, `rev8-main-merge`, 이번 작업의 `rev8-ef-opt`에 보존한다. 질문·정답·초안은 Git에서 제외한다. 기존 실측의 상위 검색, 최종 근거, 답변을 대조하고 생성 단계가 기록되지 않은 대표 실패만 새로 계측한다.
+
 ## ROUND 5 · 최종 검증 완료
 
 2026-11-27 KST, 브랜치 `integration/rev8-day5-max-optimization`, 실행 SHA `f4d84432495e16502dffaa7a0c89c626a0e282dc`. 보고서·체크포인트만 포함한 마지막 커밋은 `git rev-parse HEAD`로 확인한다. PR #120의 기준 브랜치는 `integration/rev72-performance-recovery`다.
