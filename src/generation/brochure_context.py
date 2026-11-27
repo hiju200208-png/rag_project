@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from src.common.config import GENERATION
 from src.common.model_codes import extract
+from src.generation.brochure_dimensions import include_dimensions
 from src.retrieval.lexical_coverage import _valid
 from src.retrieval.tokenizer import remove_model_codes, tokenize
 
@@ -132,6 +133,10 @@ def _enumerated_peers(terms, models, ranked, store):
 def include_rows(question, models, ranked, chunks, *, cap=10, bm25=None, store=None):
     out = _ranked_rows(question, models, ranked, chunks, cap=cap, bm25=bm25)
     source = _BROCHURE.search(question)
+    if source and GENERATION.get("rev8_brochure_relations") and not _EXCLUDED.match(question[source.end():]):
+        clause = re.split(r"[?？!。]|\.(?=\s|$)", question[source.end():], maxsplit=1)[0]
+        clause = _OTHER_SOURCE.split(clause, maxsplit=1)[0]
+        out = include_dimensions(clause, models, out, store, cap)
     if (not GENERATION.get("rev8_brochure_relations") or not source or not models
             or _EXCLUDED.match(question[source.end():]) or _OTHER_SOURCE.search(question) or len(out) > cap):
         return out
