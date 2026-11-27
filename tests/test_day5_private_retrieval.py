@@ -111,3 +111,43 @@ def test_v22_rejects_promoted_label(qa):
     p=json.loads(pin)
     p["sha256"]["qa_fact_labels.v2.2.draft.json"]=digest(enc(l))
     with pytest.raises(ValueError):load_private_inputs(raw,enc(l),qs,enc(p))
+
+
+def test_saved_physical_index_without_rebuild(qa,tmp_path,monkeypatch):
+    import numpy as np
+    from src.common import config
+    from src.retrieval.bm25 import BM25Index
+    from src.retrieval.vector import VectorIndex
+    from src.retrieval.remote_index import DIM
+    from src.retrieval.embedding import model_name
+    from src.evaluation.day5_private_retrieval import verified_saved_index
+    chunks,cases,fp=load_private_inputs(*qa)
+    cp=tmp_path/"chunks.jsonl"
+    cp.write_bytes(qa[0])
+    idx=tmp_path/"index"
+    idx.mkdir()
+    bm=BM25Index.build(chunks)
+    bm.save(idx/"bm25.pkl")
+    vectors=np.zeros((len(chunks),DIM),dtype=np.float32)
+    for i in range(len(chunks)):
+        vectors[i,i]=1
+    def forbid(*args,**kwargs):
+        pytest.fail("API or rebuild forbidden")
+    VectorIndex.build(chunks,path=idx/"chroma",vectors=vectors,embed_fn=forbid)
+    manifest={"fingerprint":fp,"chunks":len(chunks),"embedding_model":model_name(),
+        "built_at":"test","git_commit":None,
+        "bm25":{k:config.BM25[k] for k in ("k1","b","use_section")}}
+    (idx/"manifest.json").write_bytes(enc(manifest))
+    pins={"manifest_sha256":digest((idx/"manifest.json").read_bytes()),
+          "bm25_sha256":digest((idx/"bm25.pkl").read_bytes())}
+    monkeypatch.setattr(BM25Index,"build",forbid)
+    saved,checked=verified_saved_index(cp,chunks,idx,**pins)
+    assert checked=={"chunks":len(chunks),"fingerprint":fp}
+    assert bm25_ranks(chunks,cases,index=saved)==bm25_ranks(chunks,cases,index=bm)
+    for field in pins:
+        with pytest.raises(ValueError,match="byte pin mismatch"):
+            verified_saved_index(cp,chunks,idx,**(pins|{field:"0"*64}))
+    (idx/".build.lock").write_text("test")
+    from src.common.errors import RetrievalError
+    with pytest.raises(RetrievalError):
+        verified_saved_index(cp,chunks,idx,**pins)

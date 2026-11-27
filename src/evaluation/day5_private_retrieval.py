@@ -106,8 +106,46 @@ def question_scope(question,chunks):
             and (not sources or any(c.document_id.startswith(d) for d in sources))}
 
 
-def bm25_ranks(chunks,cases):
-    index=BM25Index.build(chunks)
+def verified_saved_index(chunks_path, chunks, index_dir, *, manifest_sha256, bm25_sha256):
+    """Use only an isolated trusted team bundle; never rebuild or call embeddings.
+
+    BM25 is pickle-based: require independently supplied byte pins BEFORE load.
+    The physical vector check is a self-query, not question embedding retrieval.
+    """
+    from src.common import config
+    from src.retrieval.indexing import check
+
+    index_dir=Path(index_dir).resolve()
+    chunks_path=Path(chunks_path).resolve()
+    root=Path(config.ROOT).resolve()
+    if any(p==root or root in p.parents or p in root.parents for p in (index_dir,chunks_path)):
+        raise ValueError("use isolated private bundle outside repository")
+    manifest=index_dir/"manifest.json"
+    bm25_path=index_dir/"bm25.pkl"
+    vector_path=index_dir/"chroma"
+    if any(not re.fullmatch(r"[0-9a-f]{64}", pin or "") for pin in (manifest_sha256,bm25_sha256)):
+        raise ValueError("independent full SHA256 pins required")
+    if not manifest.is_file() or not bm25_path.is_file() or not vector_path.is_dir():
+        raise ValueError("saved index files missing")
+    if any(p.is_symlink() or index_dir not in p.resolve().parents for p in (manifest,bm25_path,vector_path)):
+        raise ValueError("saved index path escapes private directory")
+    if digest(manifest.read_bytes())!=manifest_sha256 or digest(bm25_path.read_bytes())!=bm25_sha256:
+        raise ValueError("saved index byte pin mismatch")
+    def forbid(*args,**kwargs):
+        raise RuntimeError("private diagnostic must not call embedding API")
+    checked=check(chunks_path=chunks_path,bm25_path=bm25_path,vector_path=vector_path,
+        lock_path=index_dir/".build.lock",manifest_path=manifest,embed_fn=forbid)
+    index=BM25Index.load(bm25_path)
+    if (checked["fingerprint"]!=chunks_fingerprint(chunks) or checked["chunks"]!=len(chunks)
+            or index.chunk_ids!=[c.chunk_id for c in chunks]
+            or digest(bm25_path.read_bytes())!=bm25_sha256 or digest(manifest.read_bytes())!=manifest_sha256):
+        raise ValueError("saved index order or corpus mismatch")
+    return index,checked
+
+
+def bm25_ranks(chunks,cases,*,index=None):
+    if index is None:
+        index=BM25Index.build(chunks)
     return {c["query_id"]:[cid for cid,_ in index.search(c["question"],k=20,
         allowed=question_scope(c["question"],chunks))] for c in cases}
 
@@ -165,10 +203,33 @@ def main():
     for n in ("chunks","labels","questions","pin","output"):
         p.add_argument("--"+n,type=Path,required=True)
     p.add_argument("--replay",type=Path,help="JSON object query ID -> observed ordered chunk IDs (max 20)")
+    p.add_argument("--saved-index-dir",type=Path,help="trusted isolated team index copy outside repository")
+    p.add_argument("--index-manifest-sha256")
+    p.add_argument("--bm25-sha256")
     a=p.parse_args()
+    if a.saved_index_dir and (a.replay or not a.index_manifest_sha256 or not a.bm25_sha256):
+        p.error("saved index requires both independent byte pins and no replay")
+    if not a.saved_index_dir and (a.index_manifest_sha256 or a.bm25_sha256):
+        p.error("index pins require --saved-index-dir")
     chunks,cases,fp=load_private_inputs(a.chunks.read_bytes(),a.labels.read_bytes(),a.questions.read_bytes(),a.pin.read_bytes())
-    ranks=json.loads(a.replay.read_bytes()) if a.replay else bm25_ranks(chunks,cases)
-    report=evaluate_ranks(chunks,cases,ranks,method="observed_rank_replay_unverified_origin" if a.replay else "team_kiwi_bm25_explicit_scope_diagnostic")
+    index,checked=None,None
+    if a.saved_index_dir:
+        from src.common.config import ROOT
+        out=a.output.resolve()
+        root=Path(ROOT).resolve()
+        if out==root or root in out.parents or out==a.saved_index_dir.resolve() or a.saved_index_dir.resolve() in out.parents:
+            p.error("write diagnostic outside repo and index")
+        index,checked=verified_saved_index(a.chunks,chunks,a.saved_index_dir,
+            manifest_sha256=a.index_manifest_sha256,bm25_sha256=a.bm25_sha256)
+    ranks=json.loads(a.replay.read_bytes()) if a.replay else bm25_ranks(chunks,cases,index=index)
+    method=("observed_rank_replay_unverified_origin" if a.replay else
+            "team_saved_kiwi_bm25_explicit_scope_diagnostic" if checked else
+            "team_kiwi_bm25_explicit_scope_diagnostic")
+    report=evaluate_ranks(chunks,cases,ranks,method=method)
+    report["summary"]["saved_index_self_check"]=checked
+    report["summary"]["question_vector_search_measured"]=False
+    if checked:
+        report["summary"].update(index_manifest_sha256=a.index_manifest_sha256,bm25_sha256=a.bm25_sha256)
     report["summary"].update(corpus_fingerprint=fp,qa_pin_sha256=digest(a.pin.read_bytes()),
                              semantic_review_complete=False)
     with a.output.open("x",encoding="utf-8") as out:json.dump(report,out,ensure_ascii=False,indent=2)
