@@ -106,7 +106,7 @@ def recognize(question: str, *, target_codes: list[str] | None = None, outside_c
             continue
         tail = f"{series}{number}{suffix}"
         key = f"{family.upper()}-{tail}" if family else tail
-        if not suffix:
+        if not suffix and not (family and key in full):
             incomplete.append(key)
             continue
         if family:

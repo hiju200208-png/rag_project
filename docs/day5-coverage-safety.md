@@ -1,0 +1,10 @@
+# Day-5 coverage safety P0 (offline)
+
+- Preserve recognized additional literal user constraints on ScopedRequirement.unresolved_facets, including distance, guarantee, environment, media, policy and custom measurement. Unassigned spans survive decomposition. Existing B03 remains unchanged. Within the opted-in Day-5 path, unreviewed facets fail closed without claiming unanswerability; this is not an exhaustive semantic parser or a blanket policy to refuse all warranty questions in production.
+- Reuse RequirementEvidence.missing_facets across search/context. Check explicit max/min/approx/recommended qualifiers against original selected value/condition; exact requests cannot silently turn approximate/bounded values into exact guarantees. This is conservative, not range reasoning.
+- Reuse exact reviewed table-cell matcher and independent EvidencePin for support yes/no, require exact normalized condition token sequence as a conservative set, unitless explicit polarity labels. Blank/dash/tick/X do not prove non-support; reviewed legend and actual structured data are separate work. No model-specific support verdicts or official question IDs. Original value/record/anchors retained, generation owner still validates final claim.
+- Tests are synthetic (25 collected expected); actual #111 CI should verify. No runtime activation. Current v3 source producer/loader/actual index and generator call remain HOLD. Existing report f6ea83d is unavailable from remote; do not overwrite another owner's local artifact. No Rev5, main, operational DB, paid calls or grading changes.
+
+
+## Generation feedback follow-up
+Collect literal unreviewed facets before source validation and union them into all selection results, including invalid contract, unresolved source, no applicable document and not-ready exits. A global analysis ambiguity also retains clause-level facets. States and diagnostic reasons stay distinct; missing facets never grant available evidence. Add six synthetic regression cases for early exits through search/context/render and independent complete group preservation. CI required for this revision; no actual API or runtime activation.

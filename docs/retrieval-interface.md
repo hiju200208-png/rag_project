@@ -100,3 +100,24 @@ uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽
 - 강: 합성 fixture와 기존 회귀 기준으로 검토, 최종 공지 전 외부 계약 변경 금지.
 
 명시 출처의 문서 ID 접두어는 MAN-/QSG-/BRO- 중 해당 종류와 일치해야 한다. 공식 카탈로그 등록 여부 및 모델 적용 여부는 소비 경로에서 별도 확인한다. requirement_id와 reason은 공백-only 불가. 신규 RequirementSource/RequirementEvidence만 정의되지 않은 필드를 거부(extra=forbid)하며 기존 스키마 설정은 유지한다. 각 단계에는 요구사항 ID별 레코드를 정확히 하나씩 두고 stage를 일치시킨다. 합성 fixture의 R1은 동일 필수 근거 그룹에서 사양 행은 남고 각주만 빠져 complete → partial이 되는지, 합성 후보 및 연결 레코드가 오염되지 않는지 검증한다. 실제 단계별 레코드 검증과 원문·모델·문서 관계 검증은 STEP 5~6의 소비 경로에 적용한다. 합성 예시는 tests/fixtures/day5_contract_fixture.json, 검증은 tests/test_day5_contracts.py. 실제 PDF/정답/청크 본문 없음. 팀 리뷰 전 운영 경로 활성화 금지.
+
+
+### Day-5 STEP 3: 요구사항별 문서·모델 제한 검색 (독립 후보)
+
+`search_requirement_with(scoped, ready_document_ids=..., store=..., bm25=..., vector=..., embed=...)`는 STEP 2의 ScopedRequirement 하나만 받아 기존 B_hybrid를 호출한다. ready_document_ids는 실제 검증된 런타임 자료 목록이어야 하며 공식 카탈로그나 단순 청크 존재로 대체하지 않는다. 여러 요구사항을 합치는 것은 STEP 5 범위. 기존 retrieve()/search_with() 호출은 변경하지 않는다.
+
+- 문서 None/미확정 → unresolved (새 경로에서 전체 검색 금지), [] → not_applicable, 공식 허용 문서가 검증 준비되지 않음 → not_ready. 빈 교집합/후보 없음 → missing. 검증되었다는 문서가 store에 없거나 필터 밖 ID 반환 → RetrievalError.
+- BM25 allowed=문서∩모델 청크 ID; 기존 사양절 보조 목록도 동일 교집합. Chroma where는 모델 OR와 document_id를 AND로 결합. Supabase는 기존 JSONB document_id와 applicable_models 배열을 WHERE에 결합한 파라미터 SQL, ORDER BY/LIMIT 이전 적용. 기존 match_chunks RPC와 마이그레이션은 변경하지 않음.
+- 필터 검증 실패를 결과 삭제/전체 검색 재시도로 숨기지 않는다. scoped 경로에서는 전체 코퍼스 기반 오류 메시지 확장을 사용하지 않는다. 기존 RRF와 절차 첫 단계 보장은 재사용하고 최종 범위 재확인. Top-K 후보는 의미 검증된 근거가 아니므로 complete 판정하지 않음. RequirementEvidence·생성 연동은 후속 단계.
+- 공식 카탈로그·모의 데이터 테스트만 사용. 실제 Chroma/Supabase(v3) 및 전체 회귀 검증 전 운영 활성화 금지.
+
+### STEP 3 자체 리뷰 보완
+
+- explicit은 해당 요구사항의 허용 문서가 모두 준비된 경우만 검색한다. any(출처 미지정 또는 STEP 2의 제한된 OR)는 허용 목록과 검증 완료 자료의 교집합만 검색한다. 준비된 문서가 없으면 not_ready. 일부 미준비 상태에서 후보를 확보해도 ranked_not_verified_partial_source_availability로 표시하고 검색한 문서와 미준비 문서를 ScopedSearch.searched_document_ids/unready_document_ids에 별도로 보존한다. 일부 미준비 상태에서 후보가 없으면 missing으로 단정하지 않는다. OR 목록 바깥은 검색 금지.
+- Chroma 색인 count/빈 색인/질의/응답 파싱 장애는 RetrievalError를 유지한다. 명시 빈 범위는 count·검색·임베딩 전에 종료한다. 실제 pgvector/Chroma 실행은 후속 검증 대상이다.
+- 조건별 질의 및 원문 사양/각주 근거 차별화는 STEP 4 (108-F03). 실제 전달 경계 검증은 STEP 5~6 (F04). 공통 계약 및 공식 API 미변경.
+
+### STEP 3 최종 범위 보완 (F04)
+
+- Supabase의 색인 메타데이터 청크 수가 0 이하 또는 변환 불가이면 기존 RPC 및 명시 문서 SQL을 호출하기 전에 RetrievalError. BM25 후보만 남겨 정상 검색으로 반환하지 않는다. 명시 빈 문서 범위/0 검색 예산은 정상 무호출 종료를 유지한다. 실제 DB의 양수 메타데이터와 실데이터 불일치는 기존 런타임 검증 및 STEP 7에서 확인한다.
+- STEP 2의 신규 출처 부정 및 모델별 항목 연결 반례를 기존 B03 → 요구사항 → 검색 모의 백엔드 통합 테스트에 포함한다.
