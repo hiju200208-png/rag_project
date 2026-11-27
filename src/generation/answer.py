@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache, partial
 
 from src.common import usage_audit
-from src.generation import adf_inputs, limit_calculation, paper_weight_inputs, usb_cable_inputs
+from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -589,11 +589,12 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
                      if GENERATION.get("rev6_coverage_context") else None)
     ratio = limit_calculation.certify_ratio(question, requested_models, chunks) if ratio_request else None
     verified_lines = calculation.lines if calculation else ()
+    duplex = duplex_limits.certify(question, requested_models, chunks)
     weight_lines = {proof.line: proof.owner for proof in paper_weight_inputs.certify(question, requested_models, chunks)}
     mentioned = set()
     all_cited = []
     for claim in claims:
-        if claim.strip() in verified_lines:
+        if claim.strip() in verified_lines or (duplex and claim.strip() == duplex.line):
             mentioned.update(requested_models)
             continue
         if ratio_request and limit_calculation.ratio_claim(claim):
@@ -2306,6 +2307,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         chunks, requested_models, question)
     if finalized != reply.text and grounded(finalized, grounding_models, chunks):
         reply = LlmReply(finalized, reply.input_tokens, reply.output_tokens)
+    duplex = duplex_limits.certify(question, requested_models, chunks)
+    completed = duplex_limits.complete(duplex, reply.text)
+    if completed != reply.text and grounded(completed, grounding_models, chunks):
+        reply = LlmReply(completed, reply.input_tokens, reply.output_tokens)
     if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
         return insufficient_result()
     evidence_chunks = _cited_chunks(reply.text, chunks)
