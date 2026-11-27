@@ -37,6 +37,55 @@ def test_context_omits_repeated_source_metadata_but_keeps_citation_fields():
     )
 
 
+def test_single_missing_measure_is_an_abstention_in_runner(monkeypatch):
+    from src.api import to_runner
+
+    c = chunk()
+    c.text = "보관 중에는 덮개를 닫습니다. 보관 시간 상한은 지정하지 않습니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    reply = f"MFC-L2885DW는 덮개를 닫아 보관합니다. 보관 시간 상한은 지정하지 않습니다. [{c.chunk_id}]"
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(reply, 14, 9))
+    response = to_runner(module.answer("MFC-L2885DW의 보관 상한은 몇 시간인가요?"))
+    assert response.abstained and response.evidence == []
+    assert (response.usage.input_tokens, response.usage.output_tokens) == (14, 9)
+
+
+@pytest.mark.parametrize(("question", "reply"), [
+    ("작업 번호를 어디서 확인하고 몇 시간 보관하나요?", "번호는 설정 화면에서 확인합니다. 시간은 지정하지 않습니다."),
+    ("상한은 몇 시간인가요?", "별도 보관 주기는 지정하지 않습니다. 상한은 두 시간입니다."),
+    ("최대 몇 장까지 가능한가요?", "이 기능은 지원되지 않습니다."),
+    ("보관법을 설명해 주세요. 최대 몇 시간인가요?", "덮개를 닫습니다. 시간은 지정하지 않습니다."),
+])
+def test_missing_measure_preserves_independent_claims(question, reply):
+    assert not module._declines_only_requested_measure(question, reply)
+
+
+@pytest.mark.parametrize(("question", "reply", "declined"), [
+    ("다음 작업의 다섯 자리 번호를 알려 주세요.", "그 번호는 기록 없이 확인할 수 없습니다.", True),
+    ("다음 작업의 다섯 자리 번호를 알려 주세요.", "이전 번호는 확인할 수 없지만 현재 번호는 04567입니다.", False),
+    ("이 장비의 실제 주소를 알려 주세요.", "주소는 확인할 수 없습니다. 새 설정의 주소는 fe80::a입니다.", False),
+    ("실제 파일명을 알려 주세요.", "예전 파일명은 확인할 수 없지만 새 파일명은 PRINT.CFG입니다.", False),
+    ("준비 순서를 설명해 주세요. 실제 번호를 알려 주세요.", "전원을 켭니다. 번호는 확인할 수 없습니다.", False),
+    ("두 자리 번호를 알려 주세요.", "이전 번호는 확인할 수 없지만 현재 번호는 02입니다.", False),
+])
+def test_single_literal_decline(question, reply, declined):
+    assert module._declines_requested_literal(question, reply) is declined
+
+
+def test_runner_returns_five_distinct_pages_in_original_order():
+    from src.api import to_runner
+    from src.common.schemas import AgentResult
+
+    citations = []
+    for i, page in enumerate([1, 1, 2, 3, 4, 5, 6], 1):
+        c = chunk(f"MAN-LASER-CVL2508#p{page}#{i}")
+        c.pdf_page = page
+        citations.append(module._citation(c, i))
+    result = AgentResult(status=Status.ANSWERED, answer="확인했습니다.", citations=citations)
+    assert [e.pdf_page for e in to_runner(result).evidence] == [1, 2, 3, 4, 5]
+    assert not to_runner(result.model_copy(update={"status": Status.INSUFFICIENT_EVIDENCE})).evidence
+
+
 def test_context_preserves_explicit_source_for_noncanonical_chunk_id():
     c = chunk("legacy-622-02")
 
@@ -2150,6 +2199,22 @@ def test_empty_correction_falls_back_to_grounded_lines_of_first_answer(monkeypat
     assert result.metrics.retry_count == 1
     assert result.metrics.input_tokens == 60
     assert result.metrics.output_tokens == 2007
+
+
+def test_prose_refusal_after_correction_keeps_grounded_fact_and_source(monkeypatch):
+    c = _power_chunk()
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setitem(module.GENERATION, "day4_integration", True)
+    good = f"MFC-L2805DW의 피크 소비 전력은 약 920 W입니다. [{c.chunk_id}]"
+    bad = f"MFC-L2805DW의 대기 전력은 약 7 W입니다. [{c.chunk_id}]"
+    replies = iter([module.LlmReply(f"{good}\n{bad}", 20, 7),
+                    module.LlmReply("제공된 자료에서는 확인할 수 없습니다.", 10, 5)])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: next(replies))
+    result = module.answer("MFC-L2805DW의 피크 소비 전력과 대기 전력을 알려 주세요.")
+    assert result.status == Status.ANSWERED
+    assert result.answer == good
+    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+    assert result.metrics.retry_count == 1
 
 
 def test_empty_correction_without_grounded_lines_is_grounding_failure(monkeypatch):

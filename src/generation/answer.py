@@ -469,6 +469,98 @@ INDETERMINATE_RE = re.compile(
 ITEM_LABEL_RE = re.compile(r"^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?\*\*[^*\n]{1,60}\*\*\s*:?\s*")
 
 
+_SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
+_MEASURE_ABSENCE = re.compile(
+    r"(?:상한|하한|기준|주기|간격|횟수|소요\s*시간|시간|매수|분\s*수|수치|정량)"
+    r".{0,50}(?:제시|지정|규정|명시|기재|정하|정해|확인|알)"
+    r"(?:하(?:지\s*않|지\s*못)|지\s*않|져\s*있지\s*않|되어\s*있지\s*않|할\s*수\s*없)"
+)
+_OTHER_REQUEST = re.compile(r"각각|그리고|아울러|또한|및|동시에|어떻게|무엇|어떤|어디|왜|여부|방법|가능한[가지]|가능합니까")
+_NUMERIC_ANSWER = re.compile(
+    r"\d|(?<![가-힣A-Za-z])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|반)\s*"
+    r"(?:분|초|시간|일|개월|매|장|회|번|페이지|센티미터|그램)"
+)
+_REMAINING_TIME = re.compile(r"남(?:은\s*시간|았(?:나요|습니까)|았는지)")
+_UNCALCULABLE_REMAINDER = re.compile(
+    r"남은\s*시간(?:은|을|이|에는)?[^.!?\n]{0,42}(?:계산|확인|추정|측정)할\s*수\s*없"
+    r"|남은\s*시간(?:은|을|이|에는)?[^.!?\n]{0,42}(?:제시|기재|명시)되어\s*있지\s*않"
+)
+_UNIT_ONLY_REQUEST = re.compile(r"(?:초|분|시간)\s*단위(?:로)?\s*(?:숫자|수치)\s*하나(?:로|를)?\s*알려")
+_TOTAL_VALIDITY = re.compile(r"발급\s*(?:후|시점부터)[^.!?\n]{0,24}\d+\s*(?:시간|분|일)\s*(?:동안)?\s*유효")
+_LITERAL_REQUEST = re.compile(
+    r"(?:정확한|실제)\s*(?P<value>주소|식별자|일련\s*번호|번호|코드|파일명)(?:\s*문자열)?"
+    r"|(?:[일이삼사오육칠팔구십한두세네다섯여섯일곱여덟아홉]+|\d+)\s*자리\s*(?P<digits>숫자|번호|코드)"
+)
+_LITERAL_ASK = re.compile(r"(?:정확히\s*)?(?:알려|제시해|무엇인가|어떤\s*값인가|몇인가)")
+_SECOND_ASK = re.compile(r"[?？].*\S|(?:,|고|며)\s*[^.?？\n]*(?:방법|설정|형식|위치|조건)(?:은|는|이|가)\s*(?:무엇|어디|어떻게)")
+_EARLIER_REQUEST = re.compile(r"(?:주세요|주십시오|알려줘|설명해줘|하시오|무엇인가요|어떻게\s*합니까)[.!?？]\s*\S")
+_LITERAL_REFUSAL = re.compile(
+    r"(?:확인|특정|결정|정|계산|예측|판단|알)(?:할|하실)\s*수\s*없"
+    r"|(?:기재|명시|제시|제공)되어\s*있지\s*않|(?:자료|근거|기록)(?:에는|에|이|가)\s*없"
+)
+_CONCRETE_ADDRESS = re.compile(
+    r"(?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9-]+\.)+[a-z]{2,}|[\da-f]*::[\da-f:]+|"
+    r"(?:[\da-f]{1,4}:){7}[\da-f]{1,4}|주소(?:는|로|가)\s*[\"'`(]*[a-z][a-z0-9-]+", re.I
+)
+_CONCRETE_CODE = re.compile(r"(?<![a-z0-9])[a-z]*\d[a-z0-9-]*(?![a-z0-9])", re.I)
+
+
+def _declines_remaining_time(question: str, plain_reply: str) -> bool:
+    """Do not confuse a static validity term with measured time remaining."""
+    if not _REMAINING_TIME.search(question):
+        return False
+    single_exact = len(list(_SINGLE_MEASURE.finditer(question))) == 1 and question.count("?") + question.count("？") == 1
+    numeric_only = _UNIT_ONLY_REQUEST.search(question) and question.count("?") + question.count("？") == 0
+    if not (single_exact or numeric_only) or _OTHER_REQUEST.search(question):
+        return False
+    if not _UNCALCULABLE_REMAINDER.search(plain_reply):
+        return False
+    return not _NUMERIC_ANSWER.search(_TOTAL_VALIDITY.sub("", plain_reply))
+
+
+def _declines_only_requested_measure(question: str, text: str) -> bool:
+    """A qualitative caveat is not an answer to a single unreported quantity."""
+    if _EARLIER_REQUEST.search(question):
+        return False
+    plain = MODEL_CODE_RE.sub("", INLINE_CITATION_RE.sub("", text))
+    if _declines_remaining_time(question, plain):
+        return True
+    matches = list(_SINGLE_MEASURE.finditer(question))
+    if len(matches) != 1 or question.count("?") + question.count("？") != 1:
+        return False
+    query = question[:matches[0].start()] + question[matches[0].end():]
+    if _OTHER_REQUEST.search(query):
+        return False
+    return not _NUMERIC_ANSWER.search(plain) and bool(_MEASURE_ABSENCE.search(plain))
+
+
+def _declines_requested_literal(question: str, text: str) -> bool:
+    """Treat a refused concrete value separately from its documented format."""
+    # Only the final request is considered. Earlier sentences describe the
+    # device, inputs, or missing records needed to determine the value.
+    request = re.split(r"(?<=[.!?？])\s+", question.strip())[-1]
+    targets = list(_LITERAL_REQUEST.finditer(request))
+    if (len(targets) != 1 or not _LITERAL_ASK.search(request) or _SECOND_ASK.search(question)
+            or _EARLIER_REQUEST.search(question)
+            or _OTHER_REQUEST.search(request)):
+        return False
+    target = targets[0]
+    plain = MODEL_CODE_RE.sub("", INLINE_CITATION_RE.sub("", text))
+    label = target["value"] or target["digits"]
+    if not any(label.replace(" ", "") in clause.replace(" ", "") and _LITERAL_REFUSAL.search(clause)
+               for clause in re.split(r"[!?\n]|\.\s", plain)):
+        return False
+    if label == "주소":
+        return not _CONCRETE_ADDRESS.search(plain)
+    # A file name or an identifier can be entirely alphabetic. A missing
+    # numeric token does not establish that such a value was refused.
+    if target["value"] and label not in {"번호", "일련 번호"}:
+        return False
+    # A stated width ("마지막 6자리") describes the format, not the value.
+    without_width = re.sub(r"\b\d+\s*자리", "", plain)
+    return not _CONCRETE_CODE.search(without_width)
+
+
 def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
     """첫 결론 줄이 "확인할 수 없습니다"류면 문장으로 쓴 보류다 → 보류 표식으로 돌려준다.
 
@@ -1609,6 +1701,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         question, reply.text, requested_models
     )
     if (_is_insufficient(reply.text) or cleaned_reply is None
+            or (_declines_only_requested_measure(question, cleaned_reply)
+                or _declines_requested_literal(question, cleaned_reply))
             or (_leads_with_indeterminate(cleaned_reply, requested_models)
                 and not _supported_diagnostic_steps(question, cleaned_reply, grounding_models, chunks))):
         if not fast_recheck_enabled():
@@ -1762,8 +1856,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         cleaned_corrected, corrected_models = _without_missing_value_lines(
             question, corrected.text, requested_models
         )
-        if cleaned_corrected is None or _leads_with_indeterminate(cleaned_corrected, requested_models):
-            return insufficient_result()
+        if (cleaned_corrected is None or _declines_only_requested_measure(question, cleaned_corrected)
+                or _declines_requested_literal(question, cleaned_corrected)
+                or (_leads_with_indeterminate(cleaned_corrected, requested_models)
+                    and not _supported_diagnostic_steps(question, cleaned_corrected, corrected_models, chunks))):
+            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
+                      if integration.enabled() else None)
+            if (not subset or _declines_only_requested_measure(question, subset)
+                    or _declines_requested_literal(question, subset)):
+                return insufficient_result()
+            cleaned_corrected, corrected_models = subset, grounding_models
         cleaned_corrected = _propagate_block_citations(cleaned_corrected)
         if cleaned_corrected != corrected.text:
             corrected = LlmReply(
@@ -1790,6 +1892,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Recheck the final accepted draft without another SDK call.
         final_text = repair_text(reply.text, "final")
         reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
+    if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
+        return insufficient_result()
     evidence_chunks = _cited_chunks(reply.text, chunks)
     if integration.enabled():
         telemetry.record_protected_evidence(selection.protected_ids,
@@ -1804,7 +1908,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks[:5], 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks, 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
