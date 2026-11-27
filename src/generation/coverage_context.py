@@ -207,4 +207,5 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
     if add(request_chunks):
         added = [c for c in out if c.chunk_id not in have]
         add(fetch(structural_siblings(out, models, store, request_anchors=added)))
-    return out
+    from src.generation import manual_footnotes
+    return manual_footnotes.extend(question, models, out, store=store, cap=cap)
