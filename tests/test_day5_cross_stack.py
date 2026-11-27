@@ -35,7 +35,10 @@ def cross_stack(scenario, tmp_path):
     vectors = np.stack([q for _ in chunks])
     vec, sent = VectorIndex.build(chunks, path=tmp_path / "chroma", vectors=vectors, embed_fn=forbid)
     assert sent == 0
-    analysis = analyze_sources(f"{MODEL} 브로슈어 기준 인쇄 속도", documents=args["draft_catalog"]["documents"])
+    catalog = [d | {"kind": "qsg"} if d["document_id"].startswith("QSG-") else d
+               for d in args["draft_catalog"]["documents"]]
+    analysis = analyze_sources(f"{MODEL} 브로슈어 기준 인쇄 속도", documents=catalog)
+    assert not analysis.reasons
     assert len(analysis.requirements) == 1
     return sidecar, store, bm25, vec, q, analysis
 
