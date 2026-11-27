@@ -15,9 +15,19 @@ uv run python -m src.evaluation.fact_judge \
 `--run`을 두 번 이상 주면 반복 비교(사실별 일치율, 사실별 최저 정확도)도 출력한다.
 
 **질문 원문 대조:** 문항 ID가 같아도 실행 기록의 `question`이 라벨의 `question`과 다르면(라벨 개정으로 질문이 바뀐 경우)
-그 문항은 채점하지 않고 `skipped_question_mismatch`에 따로 남긴다. 공백·문장부호 차이는 같은 질문으로 본다.
+그 문항은 채점하지 않고 `skipped_question_mismatch`에 따로 남긴다. 공백과 문장 끝 문장부호(`?` `.` `!`)만 무시하고,
+숫자 안의 소수점·부호(`1.2`≠`12`, `-5`≠`5`)와 다른 기호는 그대로 비교한다.
 새 라벨은 같은 질문으로 다시 실행한 기록에만 적용하고, 옛 질문 기록은 옛 질문 기준 라벨로 채점한다.
 어느 한쪽에 질문이 없으면 `question_unchecked`로 표시한다. 일부러 섞어 보려면 `--allow-question-mismatch`.
+
+**채점 상태 묶음:** 라벨 문항의 `scoring_state`가 `hold`이거나 `exclude_from_automatic_full_evidence_pass: true`이면 `hold`,
+`observation_review`이면 `observation_review` 묶음으로 판정하되 **주 정확도 분모에서 빼고** `group_summaries`에 따로 집계한다.
+나머지(`draft_review` 등)가 주 정확도다. 라벨 파일은 잘라 쓰지 않고 원본 전체를 넣는다(`label_meta.sha256` = 원본 파일 SHA-256).
+
+**실행 환경 식별:** `--run-manifest <json>`(러너 meta·`conditions.json` 등, 없으면 실행 기록 폴더의 `conditions.json`)에서
+코퍼스 지문·commit·모델·`questions_sha256`을 읽고, 실행 기록의 모델(`usage.model`)·질문셋 지문과 함께 `provenance`에 남긴다.
+라벨의 `corpus_fingerprint`와 실행 코퍼스가 다르거나 모를 때, 한 실행에 모델이 섞였을 때는 `comparable: false`
+("비교 불가 — 진단용, 최신 결과와 합산 금지")로 표시한다. 반복 비교도 코퍼스·commit·모델·질문셋이 모두 같을 때만 비교 가능으로 본다.
 
 ## 라벨 입력 (우선순위)
 
@@ -47,7 +57,8 @@ uv run python -m src.evaluation.fact_judge \
 (값은 예시용 가상값)
 
 - `conclusion`: `supported`/`unsupported`는 지원 여부(극성) 판정, `not_listed`는 원문 칸이 `'-'`·미기재라는 사실
-  ("'-'로 표시", "기재되어 있지 않" → 인정, "값이 없" → SEMANTIC_MATCH, "확인할 수 없"·"미지원"만 → REVIEW),
+  ("'-'로 표시", "기재되어 있지 않" → 인정, "값이 없" → SEMANTIC_MATCH, "확인할 수 없"·"미지원"만 → REVIEW;
+  같은 행 다른 모델의 값·"지원"을 이 모델에 붙이면 forbidden으로 `WRONG_MODEL`),
   `value`·`measurement_standard`·`condition` 등은 값 판정.
 - `expected`에 `→`가 있으면 메뉴 경로로 보고 단계가 순서대로 나오는지 본다.
 - `forbidden` 객체: `model`/`condition`은 잘못된 주장이 붙는 대상, `source_model`/`source_condition`은 그 값의 실제 출처.
@@ -90,15 +101,17 @@ uv run python -m src.evaluation.fact_judge \
 
 - `label_meta`: 라벨 파일 이름·sha256·schema·revision·corpus_fingerprint·사실 수.
   **라벨 버전(v1/v2)이 다른 결과는 비교하거나 합산하지 않는다.** 콘솔 줄에도 `라벨 <revision> <sha256 앞 12자리>`를 찍는다.
-- `summaries[]`: `fact_accuracy`(REVIEW 제외, 동일 가중), 판정별 개수, 답변 불가 정답 수, `cases_with_forbidden_hit`,
-  `skipped_question_mismatch`(질문 불일치로 제외한 문항), `question_unchecked`.
+- `provenance[]`: 실행별 코퍼스 지문·commit·모델·질문셋 지문, `comparable`·`reasons`·`warnings`.
+- `summaries[]`: 주 정확도 묶음. `fact_accuracy`(REVIEW 제외, 동일 가중), 판정별 개수, 답변 불가 정답 수, `cases_with_forbidden_hit`,
+  `skipped_question_mismatch`(질문 불일치로 제외한 문항), `question_unchecked`, `excluded_groups`(분모에서 뺀 묶음별 문항·사실 수).
+- `group_summaries[]`: `hold`·`observation_review` 묶음별 같은 형식의 별도 집계.
   - `review_by_reason`, `review_facts`: 분모에서 뺀 REVIEW_REQUIRED 사실을 사유별 개수와 사실 목록(`query_id`·`fact_id`·사유)으로 따로 남긴다.
-- `repeat`: `fact_agreement`, `fact_accuracy_min`.
+- `repeat`: `fact_agreement`, `fact_accuracy_min`(주 묶음만), `provenance.comparable`.
 - `cases[][]`: 사실별 판정과 사유, `fact_id`, `label_source`.
 
 ## 점검 기록
 
-- 합성 테스트 48개(`tests/test_fact_judge.py`): 공식 PDF 원문·평가 정답 없이 가상값만 쓴다.
+- 합성 테스트 52개(`tests/test_fact_judge.py`): 공식 PDF 원문·평가 정답 없이 가상값만 쓴다.
 - 비공개 QA v2 라벨(저장소 밖)로 다섯 가지 합성 답변 점검: 정답 문장, 모델별 한 줄 압축, 금지값 바꿔 넣기, 형제 사실끼리 값 맞바꾸기, 숫자만 바꾸기.
   템플릿 답변이라 실제 생성 답변의 다양한 표현은 실행 기록으로 다시 확인해야 한다.
 - 회귀 기준선(2회 실행)을 `key_facts_adapter`로 재채점했을 때 문항별 결과가 기존 `answer_score`와 모두 같았다. 기존 라벨이 키워드라서 생기는 정상적인 일치이고, 차이는 모델·단위·조건을 담은 `facts` 라벨에서 드러난다.
