@@ -1490,7 +1490,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             # structurally dependent same-section sources, appended up to 10 chunks.
             from src.generation import brochure_context, coverage_context
             chunks = telemetry.observe("coverage_context", coverage_context.extend,
-                                       question, requested_models, chunks)
+                                       question, requested_models, chunks, ranked=ranked)
             chunks = brochure_context.include_rows(question, requested_models, ranked, chunks)
             context_limit = max(context_limit, len(chunks))
         selection = integration.ContextSelection(tuple(chunks))

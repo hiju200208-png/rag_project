@@ -20,6 +20,40 @@ _LAYOUT_PROJECTED = '9e4229d93f1b564d89f9435a4662821c797fd720942b11b5c30f576507a
 _LAN_ROW = re.compile(rf'^LAN\s*\((?P<models>{_MODEL}(?:\s*[,/]\s*{_MODEL})+)\)\s*:\s*10Base-T/100Base-TX(?:\s+\d+)?\s*$',re.I)
 _QSG_ROW = re.compile(rf'10BASE-T\s*또는\s*100BASE-TX[^\n]*?범주\s*(?P<category>\d+)\s*이상의\s*이중\s*나선\s*케이블[^\n]*?\(\s*(?P<models>{_MODEL}(?:\s*/\s*{_MODEL})+)\s*\)', re.I)
 
+
+def include_ranked_lan_spec(question, models, ranked, chunks, cap):
+    """유선 인터페이스 비교에서 조건부 메뉴보다 설명서의 명시적 적용 모델 행을 우선한다."""
+    if (len(models) < 2 or not ranked or not chunks or len(chunks) > cap
+            or not re.search(r"유선\s*(?:LAN|랜|이더넷|네트워크)|이더넷|ethernet", question, re.I)
+            or re.search(r"브로슈어|빠른\s*설정\s*가이드", question)):
+        return chunks
+    requested = set(models)
+    for row in ranked:
+        section = getattr(row, "section", "") or ""
+        if not (row.document_id.startswith("MAN-") and section.endswith("인터페이스 사양")
+                and getattr(row, "chunk_type", None) == "table_row"):
+            continue
+        match = _LAN_ROW.fullmatch(row.text.strip())
+        if not match:
+            continue
+        owners = requested.intersection(re.findall(_MODEL, match["models"], re.I))
+        if not owners or owners == requested or owners != requested.intersection(row.applicable_models):
+            continue
+        if any(c.chunk_id == row.chunk_id for c in chunks):
+            return chunks
+        if not any(c.document_id == row.document_id and getattr(c, "section", None) == section
+                   and requested.issubset(c.applicable_models) for c in chunks):
+            continue
+        if len(chunks) < cap:
+            return [*chunks, row]
+        for index in range(len(chunks) - 1, 0, -1):
+            old = chunks[index]
+            if (old.document_id == row.document_id and getattr(old, "section", None) != section
+                    and requested.issubset(old.applicable_models)
+                    and re.search(r"유선\s*(?:네트워크|LAN)\s*모델의\s*경우", old.text, re.I)):
+                return [*chunks[:index], row, *chunks[index + 1:]]
+    return chunks
+
 @dataclass(frozen=True)
 class Plan:
     kind: str
