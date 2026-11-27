@@ -182,3 +182,7 @@ uv run pytest -q -p no:cacheprovider
 - 호출: 생성 4회, 재정렬 2회(끔 상태만), 질문 임베딩 1회.
 - 끔 상태에서는 비교 대상 모델군 근거가 검색되지 않아 부당 보류. 켬 상태는 재정렬을 생략해 토큰·지연도 감소.
 - 한계: 2문항(그중 QSG-06은 설계에 쓴 문항, 합성 문항은 같은 유형) 확인이다. 다른 질문 133개는 검색 결과 동일.
+
+## Day-5 출처 요구사항 (계약 후보, 아직 analyze() 미변경)
+
+기존 Requirement의 model/item/conditions/clause 및 coverage_key 유지. 공통 RequirementSource를 requirement_id 기준으로 연결하는 방식으로 STEP 2에서 구현한다. source_policy=any(출처 미지정), explicit(출처 지정), unresolved(연결 불명확). source_kind=manual/qsg/brochure 또는 null. allowed_document_ids는 공식 적용 문서 목록이며 색인 상태와 별개. null은 미계산/미확정으로 무제한 검색을 허용하지 않는다. []는 적용 문서 없음. explicit은 출처 종류와 목록이 필요하고 unresolved는 검색 허용 목록을 만들지 않는다. 질문에 명시된 requested_unit과 기존 conditions를 유지하며 조건별 요구사항을 분리한다. 기존 coverage_key만으로 서로 다른 출처·조건을 병합하지 않는다. 실제 모델/출처/조건 추출·검색 필터·운영 연동은 후속 STEP.
