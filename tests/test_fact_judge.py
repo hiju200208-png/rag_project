@@ -376,6 +376,14 @@ def test_not_listed_fact():
     assert verdicts(case([f]), f"{A}는 팩스를 지원하지 않습니다.") == ["REVIEW_REQUIRED"]
     assert verdicts(case([f]), f"{A}의 모뎀 속도는 99.9 kbps입니다.") == ["WRONG_MODEL"]
     assert verdicts(case([f]), f"{B}의 모뎀 속도는 99.9 kbps입니다.") == ["MISSING"]
+    g = {**f, "condition": "브로슈어 표기 한정"}  # 출처 한정어 조건이 답에 없어도 금지값은 잡는다
+    assert verdicts(case([g]), f"{A}의 모뎀 속도는 99.9 kbps입니다.") == ["WRONG_MODEL"]
+    assert verdicts(case([g]), f"{A}의 모뎀 속도 칸은 '-'로 표시되고 {B}는 99.9 kbps입니다.") == ["CORRECT"]
+    w = {"model": A, "item": "연결 > 웹연결", "expected": "'-' (값 미기재)", "conclusion": "not_listed"}
+    w["forbidden"] = [fb(A, "지원", conclusion="supported", source_model=B)]
+    assert verdicts(case([w]), f"{A}는 웹연결을 지원합니다.") == ["WRONG_MODEL"]
+    assert verdicts(case([w]), f"{A}의 웹연결 칸은 '-'로 표시되어 있고, {B}는 지원합니다.") == ["CORRECT"]
+    assert verdicts(case([w]), f"{A}는 웹연결을 지원하지 않습니다.") == ["REVIEW_REQUIRED"]
 
 
 def test_partial_answer_with_refusal_sentence_is_judged_per_fact():
@@ -423,3 +431,106 @@ def test_question_text_must_match_label():
     assert forced["question_check"] == "mismatch" and forced["facts"][0]["verdict"] == "CORRECT"
     nq = fj.judge_run([lab], [row("x")])[0]
     assert nq["question_check"] == "unchecked" and fj.summarize([nq])["question_unchecked"] == ["T-1"]
+
+
+# ---- #123 리뷰 (P0: HOLD·observation_review 분리, 질문 정규화 / P1: 실행 환경 식별) ----
+def test_question_key_keeps_decimal_point_and_sign():
+    def lab(q):
+        return {"query_id": "T-1", "question": q}
+
+    def run(q):
+        return {"query_id": "T-1", "question": q}
+
+    assert fj.question_check(lab(f"{A} 여백은 1.2 mm인가요?"), run(f"{A} 여백은 12 mm인가요?")) == "mismatch"
+    assert (
+        fj.question_check(lab(f"{A} 보관 온도 -5 °C인가요?"), run(f"{A} 보관 온도 5 °C인가요?")) == "mismatch"
+    )
+    assert fj.question_check(lab("A-B 경로는?"), run("AB 경로는?")) == "mismatch"
+    assert fj.question_check(lab(f"{A}  속도는 ?"), run(f"{A} 속도는")) == "match"
+    assert fj.question_check(lab("속도는요."), run("속도는요")) == "match"
+
+
+def _staged_labels():
+    ok = {**case([SPEED]), "query_id": "M-1", "scoring_state": "draft_review"}
+    hold = {**case([SPEED, SPEED]), "query_id": "H-1", "scoring_state": "hold"}
+    flag = {**case([SPEED]), "query_id": "H-2", "exclude_from_automatic_full_evidence_pass": True}
+    obs = {**case([SPEED]), "query_id": "O-1", "scoring_state": "observation_review"}
+    return [ok, hold, flag, obs]
+
+
+def test_hold_and_observation_review_are_kept_out_of_main_accuracy():
+    labels = [{**lab, "label_source": "facts"} for lab in _staged_labels()]
+    good, bad = f"{A}의 흑백 인쇄 속도는 최대 12.0 ipm입니다.", f"{A}의 흑백 인쇄 속도는 11 ipm입니다."
+    rows = [{"query_id": "M-1", "kind": "ok", "answer": good}] + [
+        {"query_id": q, "kind": "ok", "answer": bad} for q in ("H-1", "H-2", "O-1")
+    ]
+    res = fj.judge_run(labels, rows)
+    assert [c["scoring_group"] for c in res] == ["main", "hold", "hold", "observation_review"]
+    s = fj.summarize(res)
+    assert s["cases"] == 1 and s["facts"] == 1 and s["fact_accuracy"] == 1.0
+    assert s["excluded_groups"] == {
+        "hold": {"cases": ["H-1", "H-2"], "facts": 3},
+        "observation_review": {"cases": ["O-1"], "facts": 1},
+    }
+    g = fj.group_summaries(res)
+    assert g["hold"]["cases"] == 2 and g["hold"]["facts"] == 3 and g["hold"]["fact_accuracy"] == 0.0
+    assert g["observation_review"]["cases"] == 1 and g["observation_review"]["fact_accuracy"] == 0.0
+    assert fj.repeat_stats([res, res])["facts_compared"] == 1
+
+
+def test_cli_uses_full_label_file_without_changing_it(tmp_path, monkeypatch, capsys):
+    labels = tmp_path / "labels.json"
+    labels.write_text(
+        fj.json.dumps({"revision": "v9", "corpus_fingerprint": "ab" * 32, "cases": _staged_labels()}),
+        encoding="utf-8",
+    )
+    before = labels.read_bytes()
+    rows = tmp_path / "run.jsonl"
+    rows.write_text(
+        "\n".join(
+            fj.json.dumps(
+                {"query_id": q, "kind": "ok", "answer": f"{A}의 흑백 인쇄 속도는 최대 12.0 ipm입니다."}
+            )
+            for q in ("M-1", "H-1", "H-2", "O-1")
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out.json"
+    monkeypatch.setattr("sys.argv", ["fj", "--labels", str(labels), "--run", str(rows), "--out", str(out)])
+    assert fj.main() == 0
+    assert labels.read_bytes() == before  # 라벨 원본을 고치거나 잘라 쓰지 않는다
+    res = fj.json.loads(out.read_text(encoding="utf-8"))
+    assert res["label_meta"]["sha256"] == fj.hashlib.sha256(before).hexdigest()
+    assert res["label_meta"]["cases"] == 4 and res["label_meta"]["facts"] == 5
+    assert res["summaries"][0]["cases"] == 1
+    assert set(res["group_summaries"][0]) == {"hold", "observation_review"}
+    assert "hold 별도" in capsys.readouterr().out
+
+
+def test_run_provenance_blocks_other_corpus_and_mixed_runs(tmp_path):
+    labels = [{**case([SPEED], question="속도?"), "label_source": "facts"}]
+    rows = [{"query_id": "T-1", "question": "속도?", "usage": {"model": "m-1"}}]
+    meta = {"corpus_fingerprint": "ab" * 32}
+    same = fj.run_provenance(rows, {"corpus_fingerprint": "ab" * 6, "commit": "c" * 40}, meta, labels)
+    assert same["comparable"] and same["model"] == "m-1" and same["questions_matching_label"] == "1/1"
+    other = fj.run_provenance(rows, {"corpus_fingerprint": "cd" * 32}, meta, labels)
+    assert not other["comparable"] and other["reasons"] == ["corpus_mismatch"]
+    assert "run_commit_unknown" in other["warnings"]
+    unknown = fj.run_provenance(rows, {}, meta, labels)
+    assert unknown["reasons"] == ["run_corpus_unknown"]
+    mixed_rows = rows + [{"query_id": "T-2", "usage": "{'model': 'm-2'}"}]
+    assert (
+        "mixed_models"
+        in fj.run_provenance(mixed_rows, {"corpus_fingerprint": "ab" * 32}, meta, labels)["reasons"]
+    )
+    assert fj.run_provenance(rows, {}, {}, labels)["reasons"] == ["label_corpus_unknown"]
+    rp = fj.repeat_provenance([same, {**same, "commit": "d" * 40}])
+    assert not rp["comparable"] and rp["reasons"] == ["commit_differs"]
+    m = tmp_path / "conditions.json"
+    m.write_text(fj.json.dumps({"corpus_fingerprint": "ab" * 32, "commit": "e" * 40, "generation": "m-1"}))
+    assert fj.load_run_manifest(m) == {
+        "source": "conditions.json",
+        "corpus_fingerprint": "ab" * 32,
+        "commit": "e" * 40,
+        "model": "m-1",
+    }
