@@ -114,7 +114,7 @@ class SupabaseVectorIndex:
                 f"select c.chunk_id, 1 - (c.embedding operator(extensions.<=>) q.v) as similarity "
                 f"from {db.schema()}.chunks c cross join (select %s::extensions.vector as v) q "
                 "where c.data->>'document_id' = any(%s::text[])"
-                + model_clause + " order by similarity desc, c.pos limit %s", tuple(params))
+                + model_clause + " order by similarity desc nulls last, c.pos limit %s", tuple(params))
         return [(cid, float(s)) for cid, s in rows]
 
     def self_check(self) -> None:

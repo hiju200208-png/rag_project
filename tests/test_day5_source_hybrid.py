@@ -1,0 +1,226 @@
+"""Day 5 scope filtering: synthetic chunks, deterministic backend doubles; no API."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from src.common import config, supabase_db as db
+from src.common.errors import RetrievalError
+from src.common.schemas import RequirementSource
+from src.retrieval.base import _search_one
+from src.retrieval.corpus import ChunkStore
+from src.retrieval.remote_index import SupabaseVectorIndex
+from src.retrieval.source_query import ScopedRequirement
+from src.retrieval.source_search import search_requirement_with
+from src.retrieval.vector import VectorIndex, where_for_scope
+
+BRO = "BRO-INKJET-T830"
+MAN = "MAN-INKJET-CVT830"
+OTHER = "DCP-T730DW"
+MODEL = "DCP-T830DW"
+# Wrong document and wrong model deliberately outrank all valid evidence.
+ROWS = [("wrong-doc", MAN, [MODEL], .99),
+        ("wrong-model", BRO, [OTHER], .98),
+        ("valid-a", BRO, [MODEL], .6),
+        ("valid-b", BRO, [MODEL, OTHER], .4)]
+READY = [BRO, MAN]
+
+
+def store():
+    return ChunkStore(SimpleNamespace(chunk_id=cid, document_id=doc,
+                      applicable_models=models, section="부록 > 사양",
+                      chunk_type="table_row") for cid, doc, models, _ in ROWS)
+
+
+def scoped(docs, *, policy="explicit", kind="brochure", model=MODEL, rid="R1"):
+    return ScopedRequirement(SimpleNamespace(requirement_id="R1", model=model,
+                             clause="인쇄 속도"), RequirementSource(
+        requirement_id=rid, source_kind=kind, source_policy=policy,
+        allowed_document_ids=docs))
+
+
+def eligible(doc, models, docs, wanted):
+    return (docs is None or doc in docs) and (not wanted or bool(set(wanted) & set(models)))
+
+
+def matches(meta, where):
+    if not where:
+        return True
+    if "$and" in where:
+        return all(matches(meta, x) for x in where["$and"])
+    if "$or" in where:
+        return any(matches(meta, x) for x in where["$or"])
+    return all(meta.get(key) in val["$in"] if isinstance(val, dict)
+               else meta.get(key) == val for key, val in where.items())
+
+
+class Collection:
+    def __init__(self):
+        self.calls = []
+
+    def count(self):
+        return len(ROWS)
+
+    def query(self, *, query_embeddings, n_results, where, include):
+        self.calls.append(where)
+        rows = [(cid, score) for cid, doc, models, score in ROWS
+                if matches({"document_id": doc, **{f"m_{m}": True for m in models}}, where)]
+        rows = rows[:n_results]
+        return {"ids": [[cid for cid, _ in rows]],
+                "distances": [[1 - score for _, score in rows]]}
+
+
+class Lexical:
+    def __init__(self):
+        self.calls = []
+
+    def search(self, query, k=20, allowed=None, extra_tokens=()):
+        self.calls.append(allowed)
+        return [(cid, score) for cid, _, _, score in ROWS
+                if allowed is None or cid in allowed][:k]
+
+
+def fake_remote(monkeypatch):
+    calls = []
+
+    def fetch(sql, params):
+        calls.append((sql, params))
+        if "match_chunks(" in sql:
+            _, k, models = params
+            docs = None
+        else:
+            assert "where c.data->>'document_id' = any(%s::text[])" in sql
+            assert sql.index("where ") < sql.index(" order by ") < sql.index(" limit ")
+            _, docs, *rest = params
+            if "c.applicable_models && %s::text[]" in sql:
+                models, k = rest
+            else:
+                models, k = None, rest[0]
+        return [(cid, score) for cid, doc, ms, score in ROWS
+                if eligible(doc, ms, docs, models)][:k]
+
+    monkeypatch.setattr(db, "schema", lambda: "rag")
+    monkeypatch.setattr(db, "fetch", fetch)
+    return SupabaseVectorIndex({"chunks": len(ROWS)}), calls
+
+
+@pytest.fixture
+def mock_config(monkeypatch):
+    # Match a small top-k to expose filtering-after-ranking mistakes.
+    for key, val in {"bm25_k": 1, "vector_k": 1, "query_synonyms": False,
+                     "bm25_family_token": False, "vector_strip_model_codes": False,
+                     "spec_section": {"prefix": "부록 > 사양", "k": 1},
+                     "procedure_first_step": {"window": 0}}.items():
+        monkeypatch.setitem(config.RETRIEVAL["B_hybrid"], key, val)
+
+
+def embed(_):
+    return np.array([1., 0.])
+
+
+def test_store_intersection():
+    s = store()
+    assert s.ids_for_scope(models=[MODEL], document_ids=[BRO]) == {"valid-a", "valid-b"}
+    assert s.ids_for_scope(models=[MODEL, OTHER], document_ids=[BRO]) == {
+        "wrong-model", "valid-a", "valid-b"}
+    assert s.ids_for_scope(document_ids=[]) == set()
+    assert s.ids_for_scope(document_ids=[MAN]) == {"wrong-doc"}
+
+
+@pytest.mark.parametrize("docs,models", [([BRO], [MODEL]), ([BRO, MAN], [MODEL]),
+                                        ([BRO], [OTHER]), ([BRO], None)])
+def test_vector_backend_parity(monkeypatch, docs, models):
+    local = VectorIndex(Collection())
+    remote, calls = fake_remote(monkeypatch)
+    a = local.search_vector(embed(""), 1, models, document_ids=docs)
+    b = remote.search_vector(embed(""), 1, models, document_ids=docs)
+    expected = [cid for cid, doc, ms, _ in ROWS if eligible(doc, ms, docs, models)][:1]
+    assert [x[0] for x in a] == [x[0] for x in b] == expected
+    assert a[0][1] == pytest.approx(b[0][1])
+    assert calls[0][1][1] == docs
+
+
+def test_where_combines_model_or_and_document():
+    assert where_for_scope([MODEL, OTHER], [BRO, MAN]) == {
+        "$and": [{"$or": [{f"m_{MODEL}": True}, {f"m_{OTHER}": True}]},
+                 {"document_id": {"$in": [BRO, MAN]}}]}
+
+
+def test_empty_scope_does_not_call_backend(monkeypatch):
+    col = Collection()
+    local = VectorIndex(col)
+    remote, calls = fake_remote(monkeypatch)
+    for v in (local, remote):
+        assert v.search_vector(embed(""), document_ids=[]) == []
+        assert v.search("never embed", document_ids=[]) == []
+    assert not col.calls and not calls
+
+
+def test_legacy_vector_unchanged(monkeypatch):
+    col = Collection()
+    local = VectorIndex(col)
+    remote, calls = fake_remote(monkeypatch)
+    assert local.search_vector(embed(""), 1, [MODEL])[0][0] == "wrong-doc"
+    assert remote.search_vector(embed(""), 1, [MODEL])[0][0] == "wrong-doc"
+    assert col.calls == [{f"m_{MODEL}": True}]
+    assert "match_chunks(" in calls[0][0]
+
+
+@pytest.mark.parametrize("backend", ["chroma", "supabase"])
+def test_hybrid_top_k_before_ranking(monkeypatch, mock_config, backend):
+    v = VectorIndex(Collection()) if backend == "chroma" else fake_remote(monkeypatch)[0]
+    bm = Lexical()
+    r = search_requirement_with(scoped([BRO]), ready_document_ids=READY,
+                                store=store(), bm25=bm, vector=v, embed=embed, k=1)
+    assert r.state == "candidates" and r.reason == "ranked_not_verified"
+    assert [x[0] for x in r.hits] == ["valid-a"]
+    assert bm.calls == [{"valid-a", "valid-b"}, {"valid-a", "valid-b"}]
+
+
+@pytest.mark.parametrize("docs,ready,policy,kind,model,state", [
+    ([], READY, "explicit", "brochure", MODEL, "not_applicable"),
+    ([BRO], [MAN], "explicit", "brochure", MODEL, "not_ready"),
+    (None, READY, "unresolved", None, MODEL, "unresolved"),
+    (None, READY, "any", None, MODEL, "unresolved"),
+    ([MAN], READY, "explicit", "brochure", MODEL, "unresolved"),
+    ([BRO], READY, "explicit", "brochure", "DCP-T835DW", "missing"),
+])
+def test_no_unrestricted_fallback(docs, ready, policy, kind, model, state):
+    def forbidden(_):
+        pytest.fail("unexpected embedding")
+    bm, col = Lexical(), Collection()
+    r = search_requirement_with(scoped(docs, policy=policy, kind=kind, model=model),
+                                ready_document_ids=ready, store=store(), bm25=bm,
+                                vector=VectorIndex(col), embed=forbidden)
+    assert r.state == state and not r.hits and not bm.calls and not col.calls
+
+
+def test_readiness_conflict_is_error():
+    with pytest.raises(RetrievalError, match="verified document missing"):
+        search_requirement_with(scoped(["BRO-LASER-L2805"]),
+                                ready_document_ids=["BRO-LASER-L2805"], store=store(),
+                                bm25=Lexical(), vector=VectorIndex(Collection()), embed=embed)
+
+
+def test_vector_leak_is_error(mock_config):
+    class Leaky:
+        def search_vector(self, *args, **kwargs):
+            return [("wrong-doc", 1.)]
+    with pytest.raises(RetrievalError, match="filter mismatch"):
+        search_requirement_with(scoped([BRO]), ready_document_ids=READY,
+                                store=store(), bm25=Lexical(), vector=Leaky(), embed=embed)
+
+
+def test_bm25_leak_is_error(mock_config):
+    class Leaky:
+        def search(self, *args, **kwargs):
+            return [("wrong-model", 1.)]
+    with pytest.raises(RetrievalError, match="filter mismatch"):
+        search_requirement_with(scoped([BRO]), ready_document_ids=READY,
+                                store=store(), bm25=Leaky(), vector=VectorIndex(Collection()), embed=embed)
+
+
+def test_empty_scope_low_level_never_embeds(mock_config):
+    assert _search_one("인쇄 속도", "B_hybrid", [MODEL], store(), Lexical(),
+                       VectorIndex(Collection()), lambda _: pytest.fail("embedding"),
+                       document_ids=[]) == []

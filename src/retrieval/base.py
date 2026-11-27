@@ -362,6 +362,8 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
     cfg = RETRIEVAL[method]  # 구성마다 자기 설정만 읽는다 (A/B/C 독립 비교)
     vq = strip_model_codes(query) if models and cfg["vector_strip_model_codes"] else query
     scoped = document_ids is not None
+    if method == "A_vector" and not scoped:
+        return telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["top_k"], models=models or None)
     allowed = (store.ids_for_scope(models=models, document_ids=document_ids) if scoped else
                set().union(*(store.ids_for_model(m) for m in models)) if models else None)
     if scoped and not allowed:
