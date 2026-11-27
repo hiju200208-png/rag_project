@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           cases=(tests/test_day5_baseline.py)
-          for file in tests/test_day5_brochure_layout.py tests/test_day5_brochure_facts.py tests/test_day5_review_gate.py tests/test_day5_candidate_chunks.py tests/test_day5_draft_bundle.py tests/test_day5_review_hardening.py tests/test_day5_enrichment_rebind.py tests/test_day5_final_corpus.py tests/test_day5_unmarked.py; do
+          for file in tests/test_day5_brochure_layout.py tests/test_day5_brochure_facts.py tests/test_day5_review_gate.py tests/test_day5_candidate_chunks.py tests/test_day5_draft_bundle.py tests/test_day5_review_hardening.py tests/test_day5_enrichment_rebind.py tests/test_day5_final_corpus.py tests/test_day5_unmarked.py tests/test_day5_reproduce_private.py; do
             if [[ -f "$file" ]]; then cases+=("$file"); fi
           done
           .venv/bin/python -m pytest -q -rA "${cases[@]}"
