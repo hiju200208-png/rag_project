@@ -40,6 +40,7 @@ ACCEPTED = frozenset({"CORRECT", "SEMANTIC_MATCH"})
 REVIEW = "REVIEW_REQUIRED"
 # v2 conclusion 열거값 중 극성 판정 대상. 나머지(value, measurement_standard, condition …)는 값 판정
 POLARITY = {"yes": "yes", "no": "no", "supported": "yes", "unsupported": "no"}
+MAIN_GROUP = "main"  # 주 정확도 집계 묶음 (hold·observation_review는 따로)
 UNANSWERABLE = frozenset({"insufficient_evidence", "out_of_scope"})
 
 MODEL_CODE_RE = re.compile(
@@ -186,7 +187,13 @@ def fact_spec(fact: dict) -> dict:
         raw_terms = [t for t in re.split(r"[,;/]", fact.get("condition") or "") if t.strip()]
     spec["conditions"] = [t.strip() for t in raw_terms if t.strip()]
     if fact.get("conclusion") == "not_listed":  # 원문 칸이 '-'·미기재인 것 자체가 사실
-        spec.update(kind="not_listed")
+        # 결론 판정이 없는 사실이라 지원/미지원 금지(같은 행 다른 모델의 "지원" 등)도 여기서 직접 본다
+        polar = [
+            {"said": POLARITY[f["conclusion"]], "source": (f.get("source_model") or "").upper() or None}
+            for f in fact.get("forbidden") or []
+            if isinstance(f, dict) and POLARITY.get(f.get("conclusion"))
+        ]
+        spec.update(kind="not_listed", polarity_forbidden=polar)
         return spec
     polarity = POLARITY.get(fact.get("conclusion"))
     if polarity:
@@ -306,7 +313,9 @@ def _has_conditions(clause: dict, terms: list[str]) -> bool:
     return all(compact(t) in ctx for t in terms)
 
 
-PIECE_RE = re.compile(r"[,，](?!\d{3}(?!\d))|;|\s(?:및|그리고)\s|(?<=[가-힣])(?:이고|이며|하고|지만|으나)\s")
+PIECE_RE = re.compile(
+    r"[,，](?!\d{3}(?!\d))|;|\s(?:및|그리고)\s|(?<=[가-힣])(?:이고|이며|하고|되고|되며|있고|있으며|지만|으나)\s"
+)
 
 
 def _pieces(pool: list[dict]) -> list[dict]:
@@ -449,6 +458,10 @@ def judge_fact(spec: dict, cls: list[dict], answer: str, siblings: list[dict]) -
         mine, others = cls, []
 
     scope = [c for c in mine if _has_conditions(c, spec["conditions"])] if spec["conditions"] else mine
+    if not scope and spec["kind"] == "not_listed":
+        # '-' 칸 사실의 조건은 출처 한정어("브로슈어 표기 한정")라 답에 잘 안 나온다 → 항목을 말한 절에서 금지값 확인
+        keys = _item_tokens(spec)
+        scope = [c for c in mine if any(k in c["compact"] for k in keys)]
     for c in scope:  # 질문 모델·조건 구간에 금지 값(다른 모델·다른 조건의 값)
         hit = _forbidden_hit(c, spec, siblings)
         if hit:
@@ -565,6 +578,12 @@ def _not_listed_verdict(spec: dict, mine: list[dict], siblings: list[dict]) -> d
     for c in pool:
         if LISTED_MARK_RE.search(c["text"]):
             return _v("CORRECT", "not_listed", c)
+    for c in pool:  # '-' 칸인데 지원/미지원으로 단정 → 라벨이 금지한 극성이면 불인정
+        said = "no" if NEG_RE.search(c["norm"]) else "yes" if POS_RE.search(c["norm"]) else None
+        hit = next((f for f in spec.get("polarity_forbidden", []) if said and f["said"] == said), None)
+        if hit:
+            verdict = "WRONG_MODEL" if hit["source"] and hit["source"] != spec["model"] else "FORBIDDEN_VALUE"
+            return _v(verdict, f"forbidden_polarity:{said}", c)
     for c in pool:
         if NO_VALUE_RE.search(c["norm"]):
             return _v("SEMANTIC_MATCH", "no_value", c)
@@ -740,7 +759,16 @@ def _case(qid, status, facts, abstained, abstain_verdict) -> dict:
     }
 
 
-def summarize(cases: list[dict]) -> dict:
+def summarize(cases: list[dict], group: str = MAIN_GROUP) -> dict:
+    """group 묶음만 집계(기본: 주 정확도). 다른 묶음(hold·observation_review)은 개수만 excluded_groups에 남긴다."""
+    others: dict[str, dict] = {}
+    for c in cases:
+        g = c.get("scoring_group", MAIN_GROUP)
+        if g != group:
+            o = others.setdefault(g, {"cases": [], "facts": 0})
+            o["cases"].append(c["query_id"])
+            o["facts"] += len(c["facts"])
+    cases = [c for c in cases if c.get("scoring_group", MAIN_GROUP) == group]
     skipped = [c["query_id"] for c in cases if c.get("skipped")]
     unchecked = [c["query_id"] for c in cases if c.get("question_check") == "unchecked"]
     cases = [c for c in cases if not c.get("skipped")]
@@ -761,6 +789,8 @@ def summarize(cases: list[dict]) -> dict:
         reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
     return {
         "version": VERSION,
+        "group": group,
+        "excluded_groups": dict(sorted(others.items())),
         "cases": len(cases),
         "facts": len(facts),
         "facts_scored": len(scored),
@@ -780,9 +810,23 @@ def summarize(cases: list[dict]) -> dict:
     }
 
 
+def group_summaries(cases: list[dict]) -> dict:
+    """주 묶음 밖(hold·observation_review 등) 묶음별 별도 집계."""
+    groups = sorted({c.get("scoring_group", MAIN_GROUP) for c in cases} - {MAIN_GROUP})
+    return {g: summarize(cases, g) for g in groups}
+
+
 def repeat_stats(runs: list[list[dict]]) -> dict:
-    """같은 라벨·다른 실행: 사실별 일치율, 사실별 최저 판정 기준 정확도."""
-    by = [{(c["query_id"], f["index"]): f for c in run for f in c["facts"]} for run in runs]
+    """같은 라벨·다른 실행: 사실별 일치율, 사실별 최저 판정 기준 정확도 (주 묶음만)."""
+    by = [
+        {
+            (c["query_id"], f["index"]): f
+            for c in run
+            if c.get("scoring_group", MAIN_GROUP) == MAIN_GROUP
+            for f in c["facts"]
+        }
+        for run in runs
+    ]
     keys = set.intersection(*(set(b) for b in by)) if by else set()
     both = [k for k in keys if all(b[k]["verdict"] != REVIEW for b in by)]
     agree = sum(len({b[k]["accepted"] for b in by}) == 1 for k in both)
@@ -850,8 +894,117 @@ def label_meta(path: Path, labels: list[dict]) -> dict:
     }
 
 
+# 실행 환경 식별: 실행 manifest(러너 meta, conditions.json 등)의 키 이름이 조금씩 달라 후보를 둔다
+_PROV_KEYS = {
+    "corpus_fingerprint": ("corpus_fingerprint", "index_fingerprint", "chunks_fingerprint", "fingerprint"),
+    "commit": ("server_commit", "commit"),
+    "model": ("generation", "llm", "model"),
+    "questions_sha256": ("questions_sha256",),
+}
+
+
+def load_run_manifest(path: Path | None) -> dict:
+    """실행 manifest에서 코퍼스 지문·commit·모델·질문셋 지문만 뽑는다. 없으면 빈 dict."""
+    if path is None or not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("meta"), dict):
+        data = {**data, **data["meta"]}
+    if not isinstance(data, dict):
+        return {}
+    out = {"source": path.name}
+    for key, names in _PROV_KEYS.items():
+        for n in names:
+            if data.get(n):
+                out[key] = str(data[n])
+                break
+    return out
+
+
+def _same_fp(a: str | None, b: str | None) -> bool:
+    """전체 지문 또는 앞 12자리 이상 짧은 표기끼리 비교."""
+    if not a or not b:
+        return False
+    n = min(len(a), len(b))
+    return n >= 12 and a[:n].lower() == b[:n].lower()
+
+
+def _row_models(rows: list[dict]) -> list[str]:
+    models = set()
+    for r in rows:
+        u = r.get("usage")
+        if isinstance(u, dict) and u.get("model"):
+            models.add(str(u["model"]))
+        elif isinstance(u, str):
+            m = re.search(r"'model':\s*'([^']+)'", u)
+            if m:
+                models.add(m.group(1))
+    return sorted(models)
+
+
+def questions_fingerprint(items: list[dict]) -> str:
+    """(문항 ID, 질문 원문 key) 목록의 지문. 실행 기록과 라벨이 같은 질문셋인지 비교용."""
+    pairs = sorted(
+        (str(i.get("query_id")), _question_key(i.get("question"))) for i in items if i.get("query_id")
+    )
+    return hashlib.sha256(json.dumps(pairs, ensure_ascii=False).encode()).hexdigest()
+
+
+def run_provenance(rows: list[dict], manifest: dict, meta: dict, labels: list[dict]) -> dict:
+    """이 실행이 라벨과 같은 코퍼스·질문셋에서 나왔는지. 아니면 comparable=False (진단용으로만 사용)."""
+    models = _row_models(rows)
+    reasons, warnings = [], []
+    label_fp, run_fp = meta.get("corpus_fingerprint"), manifest.get("corpus_fingerprint")
+    if not label_fp:
+        reasons.append("label_corpus_unknown")
+    elif not run_fp:
+        reasons.append("run_corpus_unknown")
+    elif not _same_fp(label_fp, run_fp):
+        reasons.append("corpus_mismatch")
+    if len(models) > 1:
+        reasons.append("mixed_models")
+    if manifest.get("model") and models and manifest["model"] not in models:
+        warnings.append("manifest_model_differs_from_rows")
+    if not manifest.get("commit"):
+        warnings.append("run_commit_unknown")
+    ids = {r.get("query_id") for r in rows}
+    shared = [lab for lab in labels if lab["query_id"] in ids]
+    by_id = {r.get("query_id"): r for r in rows}
+    same_q = sum(question_check(lab, by_id[lab["query_id"]]) == "match" for lab in shared)
+    return {
+        "manifest_source": manifest.get("source"),
+        "corpus_fingerprint": run_fp,
+        "label_corpus_fingerprint": label_fp,
+        "commit": manifest.get("commit"),
+        "model": manifest.get("model") or (models[0] if len(models) == 1 else None),
+        "row_models": models,
+        "questions_sha256": manifest.get("questions_sha256"),
+        "run_questions_fingerprint": questions_fingerprint(rows),
+        "label_questions_fingerprint": questions_fingerprint(labels),
+        "questions_matching_label": f"{same_q}/{len(labels)}",
+        "comparable": not reasons,
+        "reasons": reasons,
+        "warnings": warnings,
+    }
+
+
+def repeat_provenance(provs: list[dict]) -> dict:
+    """반복 비교는 같은 코퍼스·commit·모델·질문셋 실행끼리만."""
+    reasons = []
+    for key in ("corpus_fingerprint", "commit", "model", "run_questions_fingerprint"):
+        vals = {p.get(key) for p in provs}
+        if None in vals:
+            reasons.append(f"{key}_unknown")
+        elif len(vals) > 1:
+            reasons.append(f"{key}_differs")
+    return {"comparable": not reasons, "reasons": reasons}
+
+
 def _question_key(q: str | None) -> str:
-    return re.sub(r"[?？.!。,]", "", compact(q or ""))
+    """공백과 문장 끝 문장부호만 무시한다. 숫자 안의 소수점·부호(1.2 vs 12, -5 vs 5)와 다른 기호는 그대로 비교."""
+    t = unicodedata.normalize("NFKC", q or "").casefold()
+    t = re.sub(r"\s+", "", t)
+    return re.sub(r"[?.!。]+$", "", t)
 
 
 def question_check(label: dict, row: dict | None) -> str:
@@ -859,6 +1012,16 @@ def question_check(label: dict, row: dict | None) -> str:
     if row is None or not label.get("question") or not row.get("question"):
         return "unchecked"
     return "match" if _question_key(label["question"]) == _question_key(row["question"]) else "mismatch"
+
+
+def scoring_group(label: dict) -> str:
+    """라벨의 채점 상태 → 집계 묶음. hold·observation_review는 주 정확도 분모에서 빼고 따로 집계한다."""
+    state = str(label.get("scoring_state") or "").strip().lower()
+    if state == "hold" or label.get("exclude_from_automatic_full_evidence_pass") is True:
+        return "hold"
+    if state == "observation_review":
+        return "observation_review"
+    return MAIN_GROUP
 
 
 def judge_run(labels: list[dict], rows: list[dict], allow_question_mismatch: bool = False) -> list[dict]:
@@ -872,7 +1035,15 @@ def judge_run(labels: list[dict], rows: list[dict], allow_question_mismatch: boo
             case = {**_case(lab["query_id"], None, [], None, None), "skipped": "question_mismatch"}
         else:
             case = judge_case(lab, row)
-        out.append({**case, "question_check": check, "label_source": lab.get("label_source")})
+        out.append(
+            {
+                **case,
+                "question_check": check,
+                "scoring_group": scoring_group(lab),
+                "scoring_state": lab.get("scoring_state"),
+                "label_source": lab.get("label_source"),
+            }
+        )
     return out
 
 
@@ -885,33 +1056,51 @@ def main() -> int:
     )
     p.add_argument("--out", type=Path)
     p.add_argument(
+        "--run-manifest",
+        type=Path,
+        action="append",
+        help="실행 환경 manifest(코퍼스 지문·commit·모델·questions_sha256). 하나면 모든 --run에, 여러 개면 순서대로."
+        " 없으면 실행 기록 폴더의 conditions.json을 찾는다",
+    )
+    p.add_argument(
         "--allow-question-mismatch",
         action="store_true",
         help="질문 원문이 라벨과 달라도 채점 (기본: 건너뛰고 따로 표시)",
     )
     a = p.parse_args()
+    manifests = a.run_manifest or []
+    if len(manifests) not in (0, 1, len(a.run)):
+        p.error("--run-manifest는 0개, 1개, 또는 --run과 같은 개수여야 합니다")
     labels = load_labels(a.labels)
-    runs = [
-        judge_run(
-            labels,
-            [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()],
-            allow_question_mismatch=a.allow_question_mismatch,
-        )
-        for path in a.run
-    ]
     meta = label_meta(a.labels, labels)
     tag = f"{meta['revision'] or meta['file']} {meta['sha256'][:12]}"
+    runs, provs = [], []
+    for i, path in enumerate(a.run):
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+        mpath = manifests[i if len(manifests) > 1 else 0] if manifests else path.parent / "conditions.json"
+        provs.append(run_provenance(rows, load_run_manifest(mpath), meta, labels))
+        runs.append(judge_run(labels, rows, allow_question_mismatch=a.allow_question_mismatch))
     result = {
         "version": VERSION,
         "labels": str(a.labels),
         "label_meta": meta,
         "runs": [str(r) for r in a.run],
+        "provenance": provs,
         "summaries": [summarize(r) for r in runs],
+        "group_summaries": [group_summaries(r) for r in runs],
         "cases": runs,
     }
     if len(runs) > 1:
-        result["repeat"] = repeat_stats(runs)
-    for path, s in zip(a.run, result["summaries"]):
+        result["repeat"] = {**repeat_stats(runs), "provenance": repeat_provenance(provs)}
+    for path, s, g, pv in zip(a.run, result["summaries"], result["group_summaries"], provs):
+        state = (
+            "비교 가능" if pv["comparable"] else f"비교 불가 {pv['reasons']} — 진단용, 최신 결과와 합산 금지"
+        )
+        print(
+            f"[환경] {path.name}: 코퍼스 {(pv['corpus_fingerprint'] or '?')[:12]} · 라벨 코퍼스"
+            f" {(pv['label_corpus_fingerprint'] or '?')[:12]} · commit {(pv['commit'] or '?')[:7]}"
+            f" · 모델 {pv['model'] or '?'} · 질문 일치 {pv['questions_matching_label']} → {state}"
+        )
         print(
             f"[{VERSION} | 라벨 {tag}] {path.name}: 사실 정확도 {s['fact_accuracy']} "
             f"({s['facts_scored']}개 채점) {s['verdicts']}"
@@ -923,10 +1112,17 @@ def main() -> int:
             )
         if s["question_unchecked"]:
             print(f"    질문 원문 대조 못 함 {len(s['question_unchecked'])}개 (라벨 또는 기록에 질문 없음)")
+        for name, gs in g.items():
+            print(
+                f"    [{name} 별도] 문항 {gs['cases']} · 사실 {gs['facts']} · 정확도 {gs['fact_accuracy']}"
+                f" {gs['verdicts']} (주 정확도에 넣지 않음)"
+            )
     if "repeat" in result:
+        rp = result["repeat"]["provenance"]
+        note = "" if rp["comparable"] else f" (실행 환경 대조 불가 {rp['reasons']})"
         print(
             f"[반복] 사실 일치율 {result['repeat']['fact_agreement']}"
-            f" · 사실별 최저 {result['repeat']['fact_accuracy_min']}"
+            f" · 사실별 최저 {result['repeat']['fact_accuracy_min']}{note}"
         )
     if a.out:
         a.out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
