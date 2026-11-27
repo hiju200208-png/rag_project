@@ -164,3 +164,15 @@ def test_record_page_must_be_citable(prepared, monkeypatch):
     rendered = render_candidate(out)
     assert [e.state for e in rendered.candidate.context] == ["complete", "missing"]
     assert rendered.candidate.context[1].reason == "citation_page_unrepresentable"
+
+
+def test_final_render_detects_in_place_chunk_mutation(prepared, monkeypatch):
+    out, _ = run(prepared, monkeypatch)
+    rendered = render_candidate(out)
+    chunks = rendered.candidate.chunks
+    # Same Pydantic object on both sides, no replacement instance.
+    chunks[0].source_url = "https://changed.invalid"
+    with pytest.raises(ValueError, match="final render"):
+        verify_final_render(rendered, chunks=chunks,
+                            rendered_context=rendered.rendered_context,
+                            rendered_prompt=rendered.rendered_prompt)
