@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from src.common.schemas import RequirementSource
 from src.retrieval.corpus import ChunkStore, chunks_fingerprint, evidence_fingerprint
+from src.retrieval.source_facets import explicit_support, normalized_condition, qualifier_gaps, unreviewed_facets
 from src.retrieval.source_query import ScopedRequirement, _conditions, measurement_excluded
 from src.retrieval.structure_engine import EvidenceGroup, find_structure_evidence
 from src.retrieval.structure_loader import Bundle
@@ -34,6 +35,7 @@ class SpecSelection:
     state: str
     reason: str
     group: EvidenceGroup | None = None
+    missing_facets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -79,8 +81,8 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     req = scoped.requirement
     rid = req.requirement_id
 
-    def result(state, reason, group=None):
-        return SpecSelection(rid, state, reason, group)
+    def result(state, reason, group=None, missing_facets=()):
+        return SpecSelection(rid, state, reason, group, tuple(missing_facets))
 
     try:
         source = RequirementSource.model_validate(scoped.source.model_dump())
@@ -94,7 +96,14 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     ready = set(docs).intersection(ready_document_ids)
     if not ready or (source.source_policy == "explicit" and ready != set(docs)):
         return result("not_ready", "required_document_not_verified")
-    if (not req.model or not req.item or not {"spec", "numeric_range"}.intersection(req.intents)):
+    # Do not promote partially understood user conditions into verified facts.
+    risks = tuple(dict.fromkeys((*scoped.unresolved_facets, *unreviewed_facets(req.clause))))
+    if risks:
+        return result("unresolved", "unreviewed_request_facets", missing_facets=risks)
+    is_spec = bool({"spec", "numeric_range"}.intersection(req.intents))
+    is_support = ("support" in req.intents and req.answer_type == "yes_no"
+                  and bool(req.item and req.item.startswith("function:")) and not is_spec)
+    if not req.model or not req.item or not (is_spec or is_support):
         return result("unresolved", "not_atomic_specification")
     if binding is None:
         return result("unresolved", "reviewed_binding_required")
@@ -118,6 +127,9 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
         return result("unresolved", "measurement_polarity_unresolved")
     if query_axes != bound_axes:
         return result("unresolved", "measurement_axis_mismatch")
+    if is_support and (fact.unit is not None or source.requested_unit is not None
+                       or normalized_condition(" ".join(req.conditions)) != normalized_condition(fact.condition_text)):
+        return result("unresolved", "support_condition_or_unit_mismatch")
     if fact.document_id not in ready:
         return result("not_ready", "bound_document_not_verified")
     if (bundle.state != "validated" or bundle.production_enabled or not bundle.schema
@@ -133,6 +145,12 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     group = matched.groups[0]
     if group.fact.content_type != "table_cell" or group.fact.unit != fact.unit:
         return result("missing", "not_exact_table_fact")
+    if is_support and explicit_support(group.fact.value_text) is None:
+        return result("missing", "support_polarity_not_explicit", missing_facets=("explicit_support_statement",))
+    if is_spec:
+        gaps = qualifier_gaps(req.clause, " ".join(filter(None, (group.fact.value_text, group.fact.condition_text))))
+        if gaps:
+            return result("missing", "qualifier_not_supported", missing_facets=gaps)
     # Verify actual anchor membership, scope, and page coverage, not just IDs.
     for record in group.records:
         if (record.document_id != fact.document_id or not record.source_pages

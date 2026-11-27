@@ -86,7 +86,7 @@ def prepare_source_consumer_candidate(
                        state=state, candidate_chunk_ids=evidence.candidate_chunk_ids,
                        required_chunk_ids=required, available_chunk_ids=available,
                        matched_record_ids=evidence.matched_record_ids,
-                       missing_facets=[f"anchor:{cid}" for cid in missing],
+                       missing_facets=list(dict.fromkeys([*evidence.missing_facets, *(f"anchor:{cid}" for cid in missing)])),
                        reason=("offline_context_group" if state == "complete" else
                                "context_budget_missing_anchor" if missing else evidence.reason)))
     return SourceConsumerCandidate(analysis, tuple(ranks), tuple(selections), tuple(search),

@@ -56,6 +56,7 @@ jobs:
             tests/test_day5_source_hybrid.py \
             tests/test_day5_source_connection.py \
             tests/test_day5_source_consumer.py \
+            tests/test_day5_coverage_safety.py \
             tests/test_day5_real_dependencies.py \
             tests/test_bm25.py \
             tests/test_vector_index.py \

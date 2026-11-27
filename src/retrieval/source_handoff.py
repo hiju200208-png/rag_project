@@ -43,14 +43,14 @@ def rehearse_source_handoff(analysis: SourceQuery, *,
     selections, search, context = [], [], []
     for scoped in analysis.requirements:
         rid = scoped.requirement.requirement_id
-        sel = (SpecSelection(rid, "unresolved", "query_analysis_unresolved") if analysis.reasons else
+        sel = (SpecSelection(rid, "unresolved", "query_analysis_unresolved", missing_facets=scoped.unresolved_facets) if analysis.reasons else
                select_spec(scoped, bindings.get(rid), bundle=bundle, store=store,
                            ready_document_ids=ready_document_ids, pin=pin))
         selections.append(sel)
         if sel.group is None:
             for stage, output in (("search", search), ("context", context)):
                 output.append(RequirementEvidence(requirement_id=rid, stage=stage, state=sel.state,
-                                                  reason=sel.reason))
+                                                  reason=sel.reason, missing_facets=list(sel.missing_facets)))
             continue
         group = sel.group
         required = list(group.anchor_chunk_ids)

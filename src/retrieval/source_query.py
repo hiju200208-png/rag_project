@@ -8,6 +8,7 @@ from collections.abc import Callable
 from src.common.config import document_kind, documents_for_model
 from src.common.model_recognition import recognize
 from src.common.schemas import RequirementSource
+from src.retrieval.source_facets import unreviewed_facets
 from src.retrieval.query_understanding import MAX_REQUIREMENTS, QueryAnalysis, Requirement, analyze
 
 _SOURCE = re.compile(
@@ -57,6 +58,7 @@ _UNIT = re.compile(r"(?<![A-Za-z])(?:ipm|ppm|dpi|mm|cm|kg|MB|GB|kW|dB|W|V)(?![A-
 class ScopedRequirement:
     requirement: Requirement
     source: RequirementSource
+    unresolved_facets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -322,14 +324,15 @@ def analyze_sources(question: str, *, documents: list[dict],
     global_scope = recognize_scope(question)
     marks = bool(_SOURCE.search(question))
     measure = _conditions(question)
-    if not marks and not (measure and "spec" in legacy.question_intents):
+    risks = unreviewed_facets(question)
+    if not marks and not risks and not (measure and "spec" in legacy.question_intents):
         return SourceQuery(legacy, tuple(ScopedRequirement(r, RequirementSource(
             requirement_id=r.requirement_id, source_policy="any")) for r in legacy.requirements),
             legacy_passthrough=True)
 
     def blocked(reason):
         return SourceQuery(legacy, tuple(ScopedRequirement(r, RequirementSource(
-            requirement_id=r.requirement_id, source_policy="unresolved")) for r in legacy.requirements),
+            requirement_id=r.requirement_id, source_policy="unresolved"), risks) for r in legacy.requirements),
             (reason,))
 
     if global_scope.outside or global_scope.unresolved:
@@ -342,7 +345,8 @@ def analyze_sources(question: str, *, documents: list[dict],
     if isinstance(focused, str):
         return blocked(focused)
     if focused is not None:
-        return SourceQuery(legacy, focused)
+        # A focused rewrite must not erase an unreviewed constraint in the original.
+        return SourceQuery(legacy, tuple(replace(r, unresolved_facets=risks) for r in focused))
     if measure and measurement_excluded(question) and ("spec" in legacy.question_intents or "numeric_range" in legacy.question_intents):
         return blocked("measurement_exclusion_unresolved")
     parts = []
@@ -437,4 +441,9 @@ def analyze_sources(question: str, *, documents: list[dict],
                 out.append(ScopedRequirement(enriched, source))
                 if len(out) > MAX_REQUIREMENTS:
                     return blocked("too_many_source_requirements")
-    return SourceQuery(legacy, tuple(out))
+    # If a constraint cannot be associated with a clause, conservatively retain
+    # it across the request rather than silently losing it in decomposition.
+    assigned = {f for r in out for f in unreviewed_facets(r.requirement.clause)}
+    unassigned = tuple(f for f in risks if f not in assigned)
+    return SourceQuery(legacy, tuple(replace(r, unresolved_facets=tuple(dict.fromkeys(
+        (*unreviewed_facets(r.requirement.clause), *unassigned)))) for r in out))
