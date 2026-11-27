@@ -78,5 +78,6 @@ jobs:
             tests/test_day5_review_package.py \
             tests/test_day5_enrichment_rebind.py \
             tests/test_day5_final_corpus.py \
+            tests/test_day5_unmarked.py \
             tests/test_day5_legacy_bridge.py \
             tests/test_verified_integration_candidates.py

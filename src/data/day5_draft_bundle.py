@@ -63,8 +63,21 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
                 or remap.get("enriched_sha256") != sha(chunk_bytes)):
             raise ValueError("invalid enrichment provenance")
         provenance = remap["source_provenance"]
-        if set(provenance) != {c.chunk_id for c in chunks if c.document_id.startswith("BRO-") and c.chunk_type in {"table_row","footnote"}}:
+        extra=sidecar.get("final_export",{})
+        unmarked=extra.get("unmarked_chunk_ids",[])
+        if (not isinstance(unmarked,list) or len(set(unmarked))!=len(unmarked)
+                or (unmarked and (extra.get("schema")!="day5-final-export-v1"
+                    or extra.get("unmarked_semantic_approval") is not False))
+                or any(cid not in by_id or not by_id[cid].document_id.startswith("BRO-")
+                    or by_id[cid].chunk_type!="table_row"
+                    or by_id[cid].section!="제품 브로슈어 사양표 > '-' 표시 항목" for cid in unmarked)):
+            raise ValueError("invalid raw observation inventory")
+        excluded=set(unmarked)
+        if set(provenance) != {c.chunk_id for c in chunks if c.document_id.startswith("BRO-") and c.chunk_type in {"table_row","footnote"}}-excluded:
             raise ValueError("incomplete enrichment provenance")
+        if any(b["anchor_chunk_id"] in excluded or any(n["chunk_id"] in excluded for n in b["notes"])
+               for b in sidecar["atom_bindings"]):
+            raise ValueError("raw observation cannot be certified as an atom")
 
     def evidence(c):
         if remap is None:
