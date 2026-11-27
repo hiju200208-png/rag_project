@@ -44,7 +44,7 @@ def dash(final_case):
     r=next(json.loads(l) for l in a["enriched_raw"].splitlines() if json.loads(l)["document_id"]==cell["document_id"] and json.loads(l)["pdf_page"]==cell["pdf_page"])
     doc,page,model=cell["document_id"],cell["pdf_page"],cell["model"]
     r.update(chunk_id=f"{doc}#p{page}#02",section="제품 브로슈어 사양표 > '-' 표시 항목",
-        text=f"제품 브로슈어 사양표(PDF {page}쪽)에서 {model} 열이 '-'로 표시된 항목:\n- Synthetic optional: {model} 칸은 '-'로 표시되어 값이 없습니다")
+        text=f"제품 브로슈어 사양표(PDF {page}쪽)에서 {model} 열이 '-'로 표시된 항목:\n- Synthetic optional: '-' ({model} 칸에는 값이 기재되어 있지 않습니다)")
     a["final_raw"]+=enc(r)+b"\n";a["expected_unmarked_count"]=1;_repin(a)
     return a
 
@@ -67,3 +67,33 @@ def test_dash_fail_closed(dash,fault):
         a["final_raw"]=b"\n".join(a["final_raw"].splitlines()[:-1])+b"\n"+enc(r)+b"\n";_repin(a)
     with pytest.raises(ValueError):
         bind_final_corpus(**a)
+
+
+def test_legacy_observation_requires_explicit_format(dash):
+    a=deepcopy(dash)
+    row=json.loads(a["final_raw"].splitlines()[-1])
+    model=row["applicable_models"][0]
+    row["text"]=row["text"].replace(f"'-' ({model} 칸에는 값이 기재되어 있지 않습니다)",
+        f"{model} 칸은 '-'로 표시되어 값이 없습니다")
+    a["final_raw"]=b"\n".join(a["final_raw"].splitlines()[:-1])+b"\n"+enc(row)+b"\n"
+    _repin(a)
+    with pytest.raises(ValueError,match="unmarked source observation mismatch"):
+        bind_final_corpus(**a)
+    out,draft=bind_final_corpus(**a,unmarked_format="legacy_mixed")
+    assert out["final_export"]["unmarked_format"]=="legacy_mixed"
+    assert not out["final_export"]["unmarked_semantic_approval"]
+
+
+def test_corrected_observation_rejects_other_model_addition(dash):
+    a=deepcopy(dash)
+    row=json.loads(a["final_raw"].splitlines()[-1])
+    row["text"]+=" (같은 행 OTHER: 123)"
+    a["final_raw"]=b"\n".join(a["final_raw"].splitlines()[:-1])+b"\n"+enc(row)+b"\n"
+    _repin(a)
+    with pytest.raises(ValueError,match="unmarked source observation mismatch"):
+        bind_final_corpus(**a)
+
+
+def test_unknown_format_rejected(dash):
+    with pytest.raises(ValueError,match="unknown unmarked observation format"):
+        bind_final_corpus(**dash,unmarked_format="auto")

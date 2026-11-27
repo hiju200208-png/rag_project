@@ -41,7 +41,7 @@ def reproduce(*, candidate_raw, enriched_raw, final_raw, bindings_raw, id_map_ra
               expected_baseline_report_sha256, expected_final_sha256,
               expected_index_manifest_sha256, expected_runtime_manifest_sha256,
               historical_manifest_raw=None, expected_count=1836,
-              expected_marketing_count=24, expected_unmarked_count=1,
+              expected_marketing_count=24, expected_unmarked_count=1, unmarked_format="target_model_only",
               allow_missing_manifest=False, allow_lf_normalization=False):
     for raw, pin in ((baseline_report_raw,expected_baseline_report_sha256),
                      (final_raw,expected_final_sha256),
@@ -67,7 +67,8 @@ def reproduce(*, candidate_raw, enriched_raw, final_raw, bindings_raw, id_map_ra
         expected_count=expected_count,allow_missing_manifest=allow_missing_manifest,
         allow_lf_normalization=allow_lf_normalization,index_manifest_raw=index_manifest_raw,
         runtime_manifest_raw=runtime_manifest_raw,expected_final_sha256=expected_final_sha256,
-        expected_marketing_count=expected_marketing_count,expected_unmarked_count=expected_unmarked_count)
+        expected_marketing_count=expected_marketing_count,expected_unmarked_count=expected_unmarked_count,
+        unmarked_format=unmarked_format)
     # Serialize EXACTLY as build_draft_bundle did inside bind_final_corpus.
     side_raw=json.dumps(side,ensure_ascii=False,sort_keys=True).encode()
     draft_raw=json.dumps(draft,ensure_ascii=False,sort_keys=True).encode()
@@ -97,6 +98,7 @@ def main():
     p.add_argument("--expected-count",type=int,default=1836)
     p.add_argument("--expected-marketing-count",type=int,default=24)
     p.add_argument("--expected-unmarked-count",type=int,default=1)
+    p.add_argument("--unmarked-format",choices=["target_model_only","legacy_mixed"],default="target_model_only")
     a=p.parse_args()
     # Always write to a fresh private directory outside the repository.
     repo=Path(__file__).resolve().parents[2]
@@ -117,7 +119,8 @@ def main():
         expected_runtime_manifest_sha256=a.expected_runtime_manifest_sha256,
         historical_manifest_raw=a.historical_manifest.read_bytes() if a.historical_manifest else None,
         expected_count=a.expected_count,expected_marketing_count=a.expected_marketing_count,
-        expected_unmarked_count=a.expected_unmarked_count,allow_missing_manifest=a.allow_missing_manifest,
+        expected_unmarked_count=a.expected_unmarked_count,unmarked_format=a.unmarked_format,
+        allow_missing_manifest=a.allow_missing_manifest,
         allow_lf_normalization=a.allow_lf_normalization)
     output.mkdir(parents=True,exist_ok=False)
     for name,raw in (("chunks.v2.recovered.jsonl",baseline),("atom_bindings.v3.reproduced.json",side),

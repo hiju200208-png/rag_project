@@ -130,8 +130,9 @@ def _clean(s: str) -> str:
 def _unmarked_rows(facts: dict, ledger: dict, template: dict, seq: dict) -> list[str]:
     """사양표에서 대상 모델 칸이 '-'로 표시돼 검토 장부에서 제외(out_of_scope)된 셀을 모델 · 쪽별 청크로.
 
-    값 사실이 아니라 '표에 -로 표시됨'이라는 원문 상태를 그대로 적고, 근거를 대조할 수 있게
-    같은 행의 다른 대상 모델 값과 같은 표의 '기능' 행 값을 원문 그대로 나란히 둔다 (해석 문장 없음)."""
+    값 사실이 아니라 '표에 -로 표시됨'이라는 원문 상태만 적는다. '미지원'으로 확정하지 않는다.
+    이 청크는 대상 모델 전용이므로 같은 행의 다른 모델 값은 넣지 않는다 (다른 모델 값이 이 모델
+    답에 붙는 모델-사실 연결 오류 방지). 같은 표 '기능' 행도 대상 모델 칸 값만 둔다."""
     cells = {c["candidate_id"]: c for c in facts["cells"]}
     excluded = [cells[r["candidate_id"]] for r in ledger["reviews"]
                 if r["decision"] == "excluded" and cells[r["candidate_id"]]["value_text_raw"].strip() in {"-", "–", "—"}]
@@ -139,22 +140,17 @@ def _unmarked_rows(facts: dict, ledger: dict, template: dict, seq: dict) -> list
     for c in excluded:
         groups.setdefault((c["document_id"], c["pdf_page"], c["model"]), []).append(c)
 
-    def row_key(c):
-        return c["candidate_id"].rsplit(":c", 1)[0]
-
     out = []
     for (doc_id, page, model), rows in groups.items():
         lines = [f"제품 브로슈어 사양표(PDF {page}쪽)에서 {model} 열이 '-'로 표시된 항목:"]
         func = [c for c in facts["cells"] if c["document_id"] == doc_id and c["pdf_page"] == page
-                and [_clean(x) for x in c["item_path_raw"]] == ["기능"]]
+                and c["model"] == model and [_clean(x) for x in c["item_path_raw"]] == ["기능"]]
         for c in rows:
-            others = [o for o in facts["cells"] if row_key(o) == row_key(c) and o["model"] != model]
-            other = " / ".join(f"{o['model']}: {_clean(o['value_text_raw'])}" for o in others)
-            # 원문 상태 그대로: 칸은 '-'이고 값이 없다 (생성 검증기가 부정 결론의 근거 줄로 읽을 수 있게 문장으로)
-            lines.append(f"- {' > '.join(_clean(x) for x in c['item_path_raw'])}: {model} 칸은 '-'로 표시되어 값이 없습니다"
-                         + (f" (같은 행 {other})" if other else ""))
+            # 원문 상태 그대로: 칸은 '-' (생성 검증기가 근거 줄로 읽을 수 있게 짧은 문장으로)
+            lines.append(f"- {' > '.join(_clean(x) for x in c['item_path_raw'])}: '-' "
+                         f"({model} 칸에는 값이 기재되어 있지 않습니다)")
         if func:
-            lines.append("같은 표 '기능' 행: " + " / ".join(f"{f['model']}: {_clean(f['value_text_raw'])}" for f in func))
+            lines.append(f"같은 표 '기능' 행의 {model} 칸: " + " / ".join(_clean(f["value_text_raw"]) for f in func))
         key = (doc_id, page)
         seq[key] = seq.get(key, 0) + 1
         base = template[doc_id]
