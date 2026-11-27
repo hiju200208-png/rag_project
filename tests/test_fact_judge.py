@@ -507,30 +507,124 @@ def test_cli_uses_full_label_file_without_changing_it(tmp_path, monkeypatch, cap
     assert "hold 별도" in capsys.readouterr().out
 
 
-def test_run_provenance_blocks_other_corpus_and_mixed_runs(tmp_path):
-    labels = [{**case([SPEED], question="속도?"), "label_source": "facts"}]
-    rows = [{"query_id": "T-1", "question": "속도?", "usage": {"model": "m-1"}}]
-    meta = {"corpus_fingerprint": "ab" * 32}
-    same = fj.run_provenance(rows, {"corpus_fingerprint": "ab" * 6, "commit": "c" * 40}, meta, labels)
-    assert same["comparable"] and same["model"] == "m-1" and same["questions_matching_label"] == "1/1"
-    other = fj.run_provenance(rows, {"corpus_fingerprint": "cd" * 32}, meta, labels)
-    assert not other["comparable"] and other["reasons"] == ["corpus_mismatch"]
-    assert "run_commit_unknown" in other["warnings"]
-    unknown = fj.run_provenance(rows, {}, meta, labels)
-    assert unknown["reasons"] == ["run_corpus_unknown"]
-    mixed_rows = rows + [{"query_id": "T-2", "usage": "{'model': 'm-2'}"}]
-    assert (
-        "mixed_models"
-        in fj.run_provenance(mixed_rows, {"corpus_fingerprint": "ab" * 32}, meta, labels)["reasons"]
-    )
-    assert fj.run_provenance(rows, {}, {}, labels)["reasons"] == ["label_corpus_unknown"]
-    rp = fj.repeat_provenance([same, {**same, "commit": "d" * 40}])
-    assert not rp["comparable"] and rp["reasons"] == ["commit_differs"]
+FP = "ab" * 32
+GOOD = {"corpus_fingerprint": FP, "commit": "c" * 40, "model": "m-1"}
+
+
+def _two_q():
+    labels = [
+        {**case([SPEED], question="속도는?"), "query_id": "Q-1", "label_source": "facts"},
+        {**case([SPEED], question="무게는?"), "query_id": "Q-2", "label_source": "facts"},
+    ]
+    rows = [
+        {"query_id": "Q-1", "question": "속도는?", "usage": {"model": "m-1"}},
+        {"query_id": "Q-2", "question": "무게는?", "usage": {"model": "m-1"}},
+    ]
+    return labels, rows
+
+
+def test_run_provenance_corpus_commit_model_fail_closed(tmp_path):
+    labels, rows = _two_q()
+    meta = {"corpus_fingerprint": FP}
+    same = fj.run_provenance(rows, {**GOOD, "corpus_fingerprint": "ab" * 6}, meta, labels)
+    assert same["comparable"] and same["reasons"] == [] and same["questions_matching_label"] == "2/2"
+    assert fj.run_provenance(rows, {**GOOD, "corpus_fingerprint": "cd" * 32}, meta, labels)["reasons"] == [
+        "corpus_mismatch"
+    ]
+    assert fj.run_provenance(rows, {**GOOD, "corpus_fingerprint": None}, meta, labels)["reasons"] == [
+        "run_corpus_unknown"
+    ]
+    assert fj.run_provenance(rows, GOOD, {}, labels)["reasons"] == ["label_corpus_unknown"]
+    assert fj.run_provenance(rows, {**GOOD, "commit": None}, meta, labels)["reasons"] == [
+        "run_commit_unknown"
+    ]
+    no_model = [{k: v for k, v in r.items() if k != "usage"} for r in rows]
+    assert fj.run_provenance(no_model, {**GOOD, "model": None}, meta, labels)["reasons"] == ["model_unknown"]
+    assert fj.run_provenance(rows, {**GOOD, "model": "m-2"}, meta, labels)["reasons"] == [
+        "manifest_model_mismatch"
+    ]
+    mixed = [rows[0], {**rows[1], "usage": "{'model': 'm-2'}"}]
+    assert "mixed_models" in fj.run_provenance(mixed, GOOD, meta, labels)["reasons"]
     m = tmp_path / "conditions.json"
-    m.write_text(fj.json.dumps({"corpus_fingerprint": "ab" * 32, "commit": "e" * 40, "generation": "m-1"}))
+    m.write_text(fj.json.dumps({"corpus_fingerprint": FP, "commit": "e" * 40, "generation": "m-1"}))
     assert fj.load_run_manifest(m) == {
         "source": "conditions.json",
-        "corpus_fingerprint": "ab" * 32,
+        "corpus_fingerprint": FP,
         "commit": "e" * 40,
         "model": "m-1",
     }
+
+
+def test_run_provenance_question_set_changed_missing_duplicate():
+    labels, rows = _two_q()
+    meta = {"corpus_fingerprint": FP}
+    changed = fj.run_provenance([rows[0], {**rows[1], "question": "무게는 몇 kg?"}], GOOD, meta, labels)
+    assert not changed["comparable"] and changed["reasons"] == ["question_mismatch"]
+    assert changed["question_issues"]["changed"] == ["Q-2"] and changed["questions_matching_label"] == "1/2"
+    missing = fj.run_provenance([rows[0]], GOOD, meta, labels)
+    assert (
+        missing["reasons"] == ["subset_run"]
+        and missing["subset"]
+        and missing["question_issues"]["missing"] == ["Q-2"]
+    )
+    dup = fj.run_provenance(rows + [rows[1]], GOOD, meta, labels)
+    assert dup["reasons"] == ["duplicate_query_id"] and dup["question_issues"]["duplicate"] == ["Q-2"]
+    no_q = fj.run_provenance(
+        [rows[0], {k: v for k, v in rows[1].items() if k != "question"}], GOOD, meta, labels
+    )
+    assert no_q["reasons"] == ["question_unchecked"]
+    extra = fj.run_provenance(
+        rows + [{"query_id": "X-9", "question": "?", "usage": {"model": "m-1"}}], GOOD, meta, labels
+    )
+    assert extra["comparable"] and extra["warnings"] == ["rows_without_label"]
+    held = labels + [{**case([SPEED], question="보류?"), "query_id": "H-1", "scoring_state": "hold"}]
+    assert fj.run_provenance(rows, GOOD, meta, held)["comparable"]  # hold 문항은 안 돌려도 된다
+
+
+def test_repeat_provenance_propagates_run_failures():
+    labels, rows = _two_q()
+    meta = {"corpus_fingerprint": FP}
+    ok = fj.run_provenance(rows, GOOD, meta, labels)
+    assert fj.repeat_provenance([ok, ok]) == {"comparable": True, "diagnostic_only": False, "reasons": []}
+    stale = fj.run_provenance(rows, {**GOOD, "corpus_fingerprint": "cd" * 32}, meta, labels)
+    rp = fj.repeat_provenance([stale, stale])  # 같은 옛 코퍼스 2회
+    assert (
+        not rp["comparable"]
+        and rp["diagnostic_only"]
+        and rp["reasons"] == ["run1_not_comparable", "run2_not_comparable"]
+    )
+    moved = [rows[0], {**rows[1], "question": "무게는 몇 kg?"}]
+    bad = fj.run_provenance(moved, GOOD, meta, labels)
+    assert not fj.repeat_provenance([bad, bad])["comparable"]  # 같은 바뀐 질문셋 2회
+    assert fj.repeat_provenance([ok, {**ok, "commit": "d" * 40}])["reasons"] == ["commit_differs"]
+
+
+def test_cli_marks_diagnostic_only(tmp_path, capsys, monkeypatch):
+    labels, rows = _two_q()
+    lp, rp, mp = tmp_path / "l.json", tmp_path / "r.jsonl", tmp_path / "m.json"
+    lp.write_text(fj.json.dumps({"corpus_fingerprint": FP, "cases": labels}), encoding="utf-8")
+    rp.write_text(
+        "\n".join(fj.json.dumps({**r, "kind": "ok", "answer": "x"}) for r in rows), encoding="utf-8"
+    )
+    mp.write_text(fj.json.dumps({**GOOD, "corpus_fingerprint": "cd" * 32}), encoding="utf-8")
+    out = tmp_path / "o.json"
+    argv = [
+        "fj",
+        "--labels",
+        str(lp),
+        "--run",
+        str(rp),
+        "--run",
+        str(rp),
+        "--run-manifest",
+        str(mp),
+        "--out",
+        str(out),
+    ]
+    monkeypatch.setattr("sys.argv", argv)
+    assert fj.main() == 0
+    res = fj.json.loads(out.read_text(encoding="utf-8"))
+    assert all(s["diagnostic_only"] for s in res["summaries"])
+    assert res["repeat"]["provenance"]["diagnostic_only"]
+    text = capsys.readouterr().out
+    assert "[진단 전용]" in text and "비교 불가" in text
