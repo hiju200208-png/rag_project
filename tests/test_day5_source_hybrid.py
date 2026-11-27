@@ -182,7 +182,6 @@ def test_hybrid_top_k_before_ranking(monkeypatch, mock_config, backend):
     ([BRO], [MAN], "explicit", "brochure", MODEL, "not_ready"),
     (None, READY, "unresolved", None, MODEL, "unresolved"),
     (None, READY, "any", None, MODEL, "unresolved"),
-    ([MAN], READY, "explicit", "brochure", MODEL, "unresolved"),
     ([BRO], READY, "explicit", "brochure", "DCP-T835DW", "missing"),
 ])
 def test_no_unrestricted_fallback(docs, ready, policy, kind, model, state):
@@ -193,6 +192,23 @@ def test_no_unrestricted_fallback(docs, ready, policy, kind, model, state):
                                 ready_document_ids=ready, store=store(), bm25=bm,
                                 vector=VectorIndex(col), embed=forbidden)
     assert r.state == state and not r.hits and not bm.calls and not col.calls
+
+
+def test_mismatched_source_rejected_even_if_validation_bypassed():
+    # Normal construction rejects this mismatch in #106. Exercise the
+    # search guard separately with a deliberately unvalidated object.
+    bad = RequirementSource.model_construct(
+        requirement_id="R1", source_kind="brochure", source_policy="explicit",
+        allowed_document_ids=[MAN])
+    req = SimpleNamespace(requirement_id="R1", model=MODEL, clause="인쇄 속도")
+    bm, col = Lexical(), Collection()
+    result = search_requirement_with(
+        ScopedRequirement(req, bad), ready_document_ids=READY,
+        store=store(), bm25=bm, vector=VectorIndex(col),
+        embed=lambda _: pytest.fail("unexpected embedding"))
+    assert result.state == "unresolved"
+    assert result.reason == "source_kind_document_mismatch"
+    assert not result.hits and not bm.calls and not col.calls
 
 
 def test_readiness_conflict_is_error():
