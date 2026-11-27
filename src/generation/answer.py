@@ -70,6 +70,10 @@ QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|
 MULTI_VALUE_REQUEST_RE = re.compile(
     rf"(?:{VALUE_LABEL_PATTERN})\s*(?:와|과|및)\s*.{{0,40}}(?:{VALUE_LABEL_PATTERN})|각각"
 )
+_JOINED_QUANTITY = re.compile(
+    rf"(?P<field>{VALUE_LABEL_PATTERN})(?:은|는|이|가)?\s*"
+    r"(?:얼마|몇\s*(?:개|매|장|분|초|시간|페이지))(?:이(?:며|고)|이며|이고|인지)\s*[,，]?\s+"
+)
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 CONTEXT_POOL = 20  # 생성 근거를 고르는 검색 후보 범위 (중복 본문을 건너뛰고 채운다)
 # 근거 검증(교정 재시도 포함)에 실패한 결과의 error 앞머리. 장애가 아니라 "근거로 입증 못 함"이라
@@ -732,7 +736,18 @@ def _without_missing_value_lines(question: str, answer_text: str,
     # 다른 하위 질문의 답까지 버리지 않는다 (Day-4 1차 4번 진단). 단일 질문은 그대로 보류한다.
     if (len(requested_models) == 1 and not MULTI_VALUE_REQUEST_RE.search(question)
             and not _is_compound_question(question)):
-        return None, []
+        # Two explicit quantity requests can share a single question mark.
+        # Keep only a cited number for the field that was independently asked.
+        joined = _JOINED_QUANTITY.search(question)
+        if not joined or not VALUE_REQUEST_RE.search(question[joined.end():]):
+            return None, []
+        field = re.sub(r"\s+", "", joined["field"])
+        kept = [line for line in kept if INLINE_CITATION_RE.search(line)
+                and field in re.sub(r"\s+", "", INLINE_CITATION_RE.sub("", line))
+                and re.search(r"\d", MODEL_CODE_RE.sub("", INLINE_CITATION_RE.sub("", line)))]
+        if not kept:
+            return None, []
+        cleaned = "\n".join(kept)
     if kept_models:
         return cleaned, kept_models
     return cleaned, requested_models
