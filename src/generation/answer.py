@@ -573,6 +573,22 @@ def _has_negative_support_marker(text: str) -> bool:
 
 
 def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
+    """답 전체 문장을 계산 검증(_arithmetic_value_supported)에 넘긴 채 주장별 검증을 한다.
+
+    계산형 답은 "130매 − 110매 = 20매"처럼 다른 줄에서 계산한 값을 이어 쓰므로, 같은 답의 다른 줄 수치도
+    피연산자로 쓸 수 있게 한다 (각 줄의 수치는 그 줄에서 따로 검증된다).
+    """
+    token = _ARITH_ANSWER_TEXT.set(text)
+    try:
+        return _claims_are_grounded_impl(text, requested_models, chunks, question=question)
+    finally:
+        _ARITH_ANSWER_TEXT.reset(token)
+
+
+_ARITH_ANSWER_TEXT: ContextVar[str] = ContextVar("_ARITH_ANSWER_TEXT", default="")
+
+
+def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
     A model absent from an applicability list may only be used for an explicit negative-support
@@ -1425,9 +1441,106 @@ def _numeric_pairs_are_supported(
             or _count_product_is_supported(
                 number, unit, clause, chunks, model=model, requested_models=requested_models,
             )
+            or _arithmetic_value_supported(
+                number, match.start(), normalized_claim, clause, question, derivation_texts,
+            )
         ):
             return False
     return True
+
+
+# 질문이 계산을 요구하는 표현 ("얼마나 걸리나요", "며칠", "몇 매 더", "각각 몇 장"). 단순히 "몇 페이지"를 묻는 사양 질문은 제외
+ARITH_QUESTION_RE = re.compile(
+    r"계산|얼마나\s*걸|걸리|며칠|대략|각각\s*몇|총\s*몇|몇\s*\S{0,3}\s*더|더\s*오래|하루|동안"
+)
+# 질문에 계산 요구가 없을 때는 답 문장에 계산식 기호가 있어야 한다
+ARITH_EXPRESSION_MARKERS = ("×", "÷", "=", "≈")
+APPROX_MARKERS = ("약", "≈", "대략", "정도", "쯤", "가량")
+COMPOUND_TIME_RE = re.compile(r"(?P<min>\d+)\s*분\s*(?P<sec>\d+(?:\.\d+)?)\s*초")
+ARITH_OPERAND_RE = re.compile(r"(?<![\d.A-Za-z])\d+(?:,\d{3})*(?:\.\d+)?(?![\d.])")
+
+
+def _arithmetic_value_supported(
+    number: str, position: int, claim: str, clause: str, question, cited_texts: list[str],
+) -> bool:
+    """계산형 질문의 답 수치: 근거 수치·질문 수치로 다시 계산해 맞으면 통과 (분·초 환산 포함).
+
+    Day-5 1차 제출에서 "11.0 ipm × 10분 = 110매", "1,200페이지 ÷ 60페이지 = 약 20일", "99장 ÷ 34 cpm ≈ 2분 55초"처럼
+    근거와 질문 값만으로 정확히 계산되는 답이 수치 검증에서 떨어져 답 전체가 보류됐다 (계산 5문항, 보류 7회).
+    질문이 계산을 요구하거나(ARITH_QUESTION_RE) 답 문장에 계산식(×, ÷, =, ≈)이 있을 때만 적용한다.
+
+    허용하는 계산 (그 밖의 조합은 거부):
+    - 그대로 옮김: 질문 값, 질문 값끼리 한 단계 계산(3장 + 3장), 근거 값
+    - 곱·나눗셈: 근거 값 × (질문·근거·같은 답의 다른 수치), 분↔초 환산
+    - 합·차: 근거·같은 답의 서로 다른 두 수치끼리(130매 − 110매), 또는 질문 값끼리(20장 − 6장)
+    근사 표현("약", "≈")이 있을 때만 3% 이내 반올림 차이를 허용한다.
+    """
+    q = question if isinstance(question, str) else (getattr(question, "text", None) or "")
+    if not q or not (ARITH_QUESTION_RE.search(q) or any(m in clause for m in ARITH_EXPRESSION_MARKERS)):
+        return False
+    target = _as_float(number)
+    if target is None:
+        return False
+
+    def close(a: float, b: float) -> bool:
+        return abs(a - b) < 1e-9
+
+    # "40면", "20장(앞뒤 합계 40면)"처럼 단위 목록에 없는 한글이 붙은 수치도 피연산자로 쓴다
+    q_values = list(dict.fromkeys(v for m in ARITH_OPERAND_RE.finditer(_normalize_numeric_text(q))
+                                  if (v := _as_float(m.group(0))) is not None and v != 0))
+    q_derived = list(dict.fromkeys(r for i, a in enumerate(q_values) for b in q_values[i:]
+                                   for r in (a + b, abs(a - b)) if r))
+    cited = list(dict.fromkeys(v for text in cited_texts for m in NUMBER_RE.finditer(text)
+                               if (v := _as_float(m.group("number"))) is not None and v != 0))
+    # 같은 답의 다른 수치 (다른 줄에서 계산한 110·130 → 20). 목표값 자신은 빼서 자기 자신으로 통과하지 않게 한다
+    # 인용 표시("[BRO-INKJET-T830#p6#15]")의 쪽·번호는 수치가 아니다
+    answer_text = INLINE_CITATION_RE.sub(" ", _ARITH_ANSWER_TEXT.get() or claim)
+    answer_values = list(dict.fromkeys(
+        v for m in ARITH_OPERAND_RE.finditer(_normalize_numeric_text(answer_text))
+        if (v := _as_float(m.group(0))) is not None and v != 0 and not close(v, target)
+        # 질문 값을 답에 되풀이한 것은 질문 값으로만 쓴다 (130매 − 10분 = 120 같은 섞인 계산 방지)
+        and not any(close(v, x) for x in q_values + q_derived)
+    ))
+    # 그대로 옮김: 질문이 준 값("하루 60페이지 기준"), 질문 값끼리 계산("3장 + 3장 = 6장"), 근거 값을 다른 단위로 쓴 것("99장")
+    if any(close(v, target) for v in q_values + q_derived + cited):
+        return True
+    if len(cited) + len(answer_values) + len(q_values) > 120:
+        return False
+
+    approx = any(marker in clause for marker in APPROX_MARKERS)
+    decimals = len(number.split(".")[1]) if "." in number else 0
+    goals = [(target, (1.0, 60.0, 1 / 60))]
+    # "1분 20초"처럼 나뉜 시간은 전체 초로 맞춘다 (분·초 숫자 둘 다 같은 검사로 통과)
+    compound = False
+    for t in COMPOUND_TIME_RE.finditer(claim):
+        if t.start() <= position < t.end():
+            goals = [(float(t.group("min")) * 60 + float(t.group("sec")), (60.0, 1.0))]
+            approx, decimals, compound = True, 0, True
+            break
+
+    def matches(value: float, goal: float) -> bool:
+        if abs(value - goal) < 1e-6 or (decimals and round(value, decimals) == goal):
+            return True
+        return approx and abs(value - goal) <= max(0.03 * abs(goal), 0.5 * 10 ** -decimals)
+
+    # 곱·나눗셈: 근거 값 하나는 반드시 들어간다
+    partners = list(dict.fromkeys(q_values + q_derived + cited + answer_values))
+    for a in cited:
+        for b in partners:
+            products = [a * b, a / b, b / a]
+            for goal, factors in goals:
+                if any(matches(r * f, goal) for r in products for f in factors):
+                    return True
+    # 합·차: 같은 종류의 서로 다른 두 수치끼리 (근사 허용 없음). 분·초로 나뉜 시간은 곱·나눗셈 결과로만 맞춘다
+    if compound:
+        return False
+    exact = [v for v in cited + answer_values]
+    for group, distinct in ((list(dict.fromkeys(exact)), True), (q_values + q_derived, False)):
+        for i, a in enumerate(group):
+            for b in group[i + (1 if distinct else 0):]:
+                if close(a + b, target) or close(abs(a - b), target):
+                    return True
+    return False
 
 
 # IEEE 802.11g/n · 802.1x 같은 규격 표기만: 세 자리 이상 숫자.숫자 뒤에 소문자 규격 문자가 붙고, 그 문자가 단위가 아닐 때
