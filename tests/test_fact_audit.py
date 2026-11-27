@@ -115,8 +115,9 @@ def test_review_bands_and_missing_event_in_denominator():
     }
     rubric["items"][-1]["facts"] = [{"id": "f", "review_reason": "두 개정판 간 원문 불일치"}]
     good = {"query_id": "1", "kind": "ok", "abstained": False, "answer": "빠르게 설정합니다.", "evidence": []}
-    r = evaluate(rubric, [good])
-    assert r["questions"] == 3 and r["responses"] == 1
+    ambiguous = dict(good, query_id="3")
+    r = evaluate(rubric, [good, ambiguous])
+    assert r["questions"] == 3 and r["responses"] == 2
     assert r["fact_accuracy"] == {
         "accepted": 1,
         "total": 3,
@@ -126,6 +127,10 @@ def test_review_bands_and_missing_event_in_denominator():
         "lower": 1 / 3,
         "upper": 2 / 3,
     }
+    for response in [[], [dict(ambiguous, abstained=True, answer="근거가 없습니다.")]]:
+        incomplete = evaluate(rubric, [good, *response])
+        assert incomplete["fact_accuracy"]["upper"] == 1 / 3
+        assert incomplete["fact_accuracy"]["review_required"] == 0
     with pytest.raises(ValueError):
         evaluate(rubric, [good, good])
     duplicate = deepcopy(rubric)

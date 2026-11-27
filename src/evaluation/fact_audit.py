@@ -316,14 +316,14 @@ def evaluate(rubric: dict, responses: list[dict]) -> dict:
         judgments = []
         for f in facts:
             supplied = set()
-            if "review_reason" in f:
-                state = "REVIEW_REQUIRED"
-            elif not completed:
+            if not completed:
                 state = "INVALID_RESPONSE"
             elif abstained:
                 state = "OVER_ABSTENTION"
             elif not clauses:
                 state = "INVALID_RESPONSE"
+            elif "review_reason" in f:
+                state = "REVIEW_REQUIRED"
             else:
                 state, supplied = _judge(f, clauses, models)
             judgments.append({"id": f["id"], "state": state, "citation": _citation(f, state, supplied, row)})
