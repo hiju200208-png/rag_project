@@ -192,3 +192,10 @@ uv run pytest -q -p no:cacheprovider
 사용법: `analyze_sources(question, documents=official_metadata["documents"])` → SourceQuery. 공식 적용 문서 목록은 호출자가 전달한다(현재 v3는 #104 비활성 등록 후보). 반환 legacy는 기존 B03 진단, requirements는 Requirement + RequirementSource의 쌍. 출처 없는 일반 질문은 legacy_passthrough=True로 원래 요구사항을 보존한다. 단일 명시 출처, 여러 문서의 공통 항목, 접속어로 분리된 문서별 질문, 단일 비교 조건 축(ESAT/에코, A4/Letter 등)을 지원한다. 출처/모델/조건/단위 결합이 모호하면 reasons와 unresolved를 반환하며 무제한 검색으로 연결하면 안 된다. []는 공식 적용 문서 없음, 실제 색인 준비 여부와 구분한다. 검색/생성 호출부는 미연결. 다중 조건 축, 복잡한 자연어 문장 및 실제 신규 자료 검색은 후속 테스트와 팀 리뷰 필요.
 
 출처 없는 일반 절차는 그대로 legacy passthrough. 명시 측정 조건이 있는 사양 질문만 별도 해석하며 복수 항목과 조건의 대응을 확정할 수 없으면 보류한다. 단위 표기는 질문의 원문 그대로 유지한다.
+
+### STEP 2 자체 리뷰 보완
+
+- 출처 제외 표현(말고/제외/아닌 등)은 긍정 출처 제약으로 바꾸지 않는다. 현재 제외 집합을 확정하지 않고 unresolved로 보류한다.
+- 여러 조각에서 출처를 명시하면 유일한 선행 출처 그룹만 후속 조각에 상속한다. 선행 출처 없음/복수 필수 출처 이후 무지정 조각은 unresolved. 암묵적으로 전체 검색하지 않는다.
+- 또는/혹은/아니면의 단순 공유 항목은 하나의 요구사항 및 지정 문서 합집합(source_policy=any, 계산된 allowed_document_ids)으로 나타낸다. AND/비교는 독립 ID. 혼합 논리/슬래시/선택+비교는 보류. any의 계산된 목록은 여전히 강제 검색 범위이며 null과 구별한다.
+- 공식/브라더 수식어의 붙여쓰기 및 빠른 설치 가이드 표현을 지원한다. 일반 자연어의 모든 변형을 지원하는 것은 아니다.

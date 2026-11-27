@@ -110,3 +110,9 @@ uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽
 - BM25 allowed=문서∩모델 청크 ID; 기존 사양절 보조 목록도 동일 교집합. Chroma where는 모델 OR와 document_id를 AND로 결합. Supabase는 기존 JSONB document_id와 applicable_models 배열을 WHERE에 결합한 파라미터 SQL, ORDER BY/LIMIT 이전 적용. 기존 match_chunks RPC와 마이그레이션은 변경하지 않음.
 - 필터 검증 실패를 결과 삭제/전체 검색 재시도로 숨기지 않는다. scoped 경로에서는 전체 코퍼스 기반 오류 메시지 확장을 사용하지 않는다. 기존 RRF와 절차 첫 단계 보장은 재사용하고 최종 범위 재확인. Top-K 후보는 의미 검증된 근거가 아니므로 complete 판정하지 않음. RequirementEvidence·생성 연동은 후속 단계.
 - 공식 카탈로그·모의 데이터 테스트만 사용. 실제 Chroma/Supabase(v3) 및 전체 회귀 검증 전 운영 활성화 금지.
+
+### STEP 3 자체 리뷰 보완
+
+- explicit은 해당 요구사항의 허용 문서가 모두 준비된 경우만 검색한다. any(출처 미지정 또는 STEP 2의 제한된 OR)는 허용 목록과 검증 완료 자료의 교집합만 검색한다. 준비된 문서가 없으면 not_ready. 일부 미준비 상태에서 후보를 확보해도 ranked_not_verified_partial_source_availability로 표시하고 검색한 문서와 미준비 문서를 ScopedSearch.searched_document_ids/unready_document_ids에 별도로 보존한다. 일부 미준비 상태에서 후보가 없으면 missing으로 단정하지 않는다. OR 목록 바깥은 검색 금지.
+- Chroma 색인 count/빈 색인/질의/응답 파싱 장애는 RetrievalError를 유지한다. 명시 빈 범위는 count·검색·임베딩 전에 종료한다. 실제 pgvector/Chroma 실행은 후속 검증 대상이다.
+- 조건별 질의 및 원문 사양/각주 근거 차별화는 STEP 4 (108-F03). 실제 전달 경계 검증은 STEP 5~6 (F04). 공통 계약 및 공식 API 미변경.

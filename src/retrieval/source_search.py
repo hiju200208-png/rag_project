@@ -23,6 +23,8 @@ class ScopedSearch:
     state: SearchState
     reason: str
     hits: tuple[tuple[str, float], ...] = ()
+    searched_document_ids: tuple[str, ...] = ()
+    unready_document_ids: tuple[str, ...] = ()
 
 
 def search_requirement_with(
@@ -39,8 +41,8 @@ def search_requirement_with(
     req, source = scoped.requirement, scoped.source
     rid = req.requirement_id
 
-    def result(state: SearchState, reason: str, hits=()) -> ScopedSearch:
-        return ScopedSearch(rid, state, reason, tuple(hits))
+    def result(state: SearchState, reason: str, hits=(), *, searched=(), unready=()) -> ScopedSearch:
+        return ScopedSearch(rid, state, reason, tuple(hits), tuple(searched), tuple(unready))
 
     if source.requirement_id != rid or source.source_policy == "unresolved":
         return result("unresolved", "requirement_scope_unresolved")
@@ -53,20 +55,26 @@ def search_requirement_with(
         prefix = {"manual": "MAN-", "qsg": "QSG-", "brochure": "BRO-"}.get(source.source_kind)
         if prefix is None or any(not d.startswith(prefix) for d in docs):
             return result("unresolved", "source_kind_document_mismatch")
-    if not set(docs).issubset(ready_document_ids):
-        return result("not_ready", "required_document_not_verified")
+    ready = [d for d in docs if d in ready_document_ids]
+    unready = tuple(d for d in docs if d not in ready_document_ids)
+    # Explicit source groups require their whole authorized scope. An any/OR
+    # requirement may search the ready subset, never a document outside it.
+    if not ready or (source.source_policy == "explicit" and unready):
+        return result("not_ready", "required_document_not_verified", unready=unready)
     models = [req.model] if req.model else []
-    allowed = store.ids_for_scope(models=models, document_ids=docs)
-    if any(not store.ids_for_scope(document_ids=[doc]) for doc in docs):
+    allowed = store.ids_for_scope(models=models, document_ids=ready)
+    if any(not store.ids_for_scope(document_ids=[doc]) for doc in ready):
         raise RetrievalError("verified document missing from chunk store")
     if not allowed:
+        if unready:
+            return result("not_ready", "no_chunks_in_ready_scope", unready=unready)
         return result("missing", "no_chunks_in_scope")
     if k <= 0 or not req.clause.strip():
         return result("unresolved", "empty_query_or_budget")
 
     # Reuse existing ranker and its spec-section list; do not add a new engine.
     hits = _search_one(req.clause, "B_hybrid", models, store, bm25, vector, embed,
-                       document_ids=docs)[:min(k, 20)]
+                       document_ids=ready)[:min(k, 20)]
     # Keep the existing procedure first-step guard inside the same scope.
     from src.common.config import RETRIEVAL
     step = RETRIEVAL["B_hybrid"].get("procedure_first_step") or {}
@@ -74,4 +82,9 @@ def search_requirement_with(
         hits = ensure_first_step(hits, store, int(step["window"]), min(k, 20))
     if any(cid not in allowed for cid, _ in hits):
         raise RetrievalError("source/model scope violated during candidate selection")
-    return result("candidates", "ranked_not_verified", hits) if hits else result("missing", "no_hits")
+    if hits:
+        reason = "ranked_not_verified_partial_source_availability" if unready else "ranked_not_verified"
+        return result("candidates", reason, hits, searched=ready, unready=unready)
+    if unready:
+        return result("not_ready", "no_hits_in_ready_scope", searched=ready, unready=unready)
+    return result("missing", "no_hits", searched=ready)

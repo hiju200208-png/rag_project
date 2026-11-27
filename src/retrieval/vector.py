@@ -155,13 +155,18 @@ class VectorIndex:
 
     def search_vector(self, q: np.ndarray, k: int = 20, models: Sequence[str] | None = None, *,
                document_ids: Sequence[str] | None = None) -> list[tuple[str, float]]:
-        if k <= 0 or (document_ids is not None and not document_ids) or self.count() <= 0:
+        if k <= 0 or (document_ids is not None and not document_ids):
             return []
         try:
-            res = self._col.query(query_embeddings=[q.tolist()], n_results=min(k, self.count()),
+            count = self.count()
+            if count <= 0:
+                raise RetrievalError("벡터 색인이 비어 있음")
+            res = self._col.query(query_embeddings=[q.tolist()], n_results=min(k, count),
                                   where=where_for_scope(models, document_ids), include=["distances"])
+            hits = [(cid, 1.0 - float(d)) for cid, d in zip(res["ids"][0], res["distances"][0], strict=True)]
+        except RetrievalError:
+            raise
         except Exception as e:
             raise RetrievalError(f"벡터 검색 실패: {e}") from e
-        hits = [(cid, 1.0 - float(d)) for cid, d in zip(res["ids"][0], res["distances"][0], strict=True)]
         hits.sort(key=lambda x: -x[1])
         return hits

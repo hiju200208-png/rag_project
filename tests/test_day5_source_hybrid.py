@@ -240,3 +240,85 @@ def test_empty_scope_low_level_never_embeds(mock_config):
     assert _search_one("인쇄 속도", "B_hybrid", [MODEL], store(), Lexical(),
                        VectorIndex(Collection()), lambda _: pytest.fail("embedding"),
                        document_ids=[]) == []
+
+
+@pytest.mark.parametrize("backend", ["chroma", "supabase"])
+@pytest.mark.parametrize("ready,expected,unready", [
+    ([MAN], "wrong-doc", BRO), ([BRO], "valid-a", MAN),
+])
+def test_any_searches_only_ready_authorized_documents(monkeypatch, mock_config, backend, ready, expected, unready):
+    bm = Lexical()
+    vector = VectorIndex(Collection()) if backend == "chroma" else fake_remote(monkeypatch)[0]
+    r = search_requirement_with(scoped([MAN, BRO], policy="any", kind=None),
+                                ready_document_ids=ready, store=store(), bm25=bm,
+                                vector=vector, embed=embed, k=1)
+    assert r.state == "candidates"
+    assert r.reason == "ranked_not_verified_partial_source_availability"
+    assert [cid for cid, _ in r.hits] == [expected]
+    assert r.searched_document_ids == tuple(ready)
+    assert r.unready_document_ids == (unready,)
+    assert all(ids <= store().ids_for_scope(models=[MODEL], document_ids=ready) for ids in bm.calls)
+
+
+def test_any_all_unready_never_searches():
+    bm, col = Lexical(), Collection()
+    r = search_requirement_with(scoped([MAN, BRO], policy="any", kind=None),
+                                ready_document_ids=[], store=store(), bm25=bm,
+                                vector=VectorIndex(col), embed=lambda _: pytest.fail("unexpected embedding"))
+    assert r.state == "not_ready" and r.unready_document_ids == (MAN, BRO)
+    assert not r.searched_document_ids and not bm.calls and not col.calls
+
+
+def test_explicit_scope_requires_all_authorized_documents_ready():
+    bm, col = Lexical(), Collection()
+    r = search_requirement_with(scoped([BRO, "BRO-LASER-L2805"]),
+                                ready_document_ids=[BRO], store=store(), bm25=bm,
+                                vector=VectorIndex(col), embed=lambda _: pytest.fail("unexpected embedding"))
+    assert r.state == "not_ready" and r.unready_document_ids == ("BRO-LASER-L2805",)
+    assert not r.searched_document_ids and not bm.calls and not col.calls
+
+
+def test_partial_ready_search_no_hits_is_not_ready(mock_config):
+    bm = SimpleNamespace(search=lambda *a, **kw: [])
+    vector = SimpleNamespace(search_vector=lambda *a, **kw: [])
+    r = search_requirement_with(scoped([MAN, BRO], policy="any", kind=None),
+                                ready_document_ids=[MAN], store=store(), bm25=bm,
+                                vector=vector, embed=embed)
+    assert r.state == "not_ready" and r.reason == "no_hits_in_ready_scope"
+    assert r.searched_document_ids == (MAN,) and r.unready_document_ids == (BRO,)
+
+
+def test_partial_ready_scope_has_no_model_chunks():
+    r = search_requirement_with(scoped([MAN, BRO], policy="any", kind=None, model=OTHER),
+                                ready_document_ids=[MAN], store=store(), bm25=Lexical(),
+                                vector=VectorIndex(Collection()), embed=lambda _: pytest.fail("unexpected embedding"))
+    assert r.state == "not_ready" and r.reason == "no_chunks_in_ready_scope"
+    assert not r.searched_document_ids and r.unready_document_ids == (BRO,)
+
+
+@pytest.mark.parametrize("docs", [None, [BRO]])
+@pytest.mark.parametrize("failure", ["count", "empty", "query", "response"])
+def test_chroma_search_failure_is_retrieval_error(docs, failure):
+    class Broken(Collection):
+        def count(self):
+            if failure == "count":
+                raise OSError("count failed")
+            if failure == "empty":
+                return 0
+            return super().count()
+
+        def query(self, **kwargs):
+            if failure == "query":
+                raise OSError("query failed")
+            return {"ids": [["x"]], "distances": [[]]}
+
+    with pytest.raises(RetrievalError):
+        VectorIndex(Broken()).search_vector(embed(""), document_ids=docs)
+
+
+def test_empty_explicit_document_scope_does_not_count():
+    class Broken(Collection):
+        def count(self):
+            pytest.fail("count must not be called")
+
+    assert VectorIndex(Broken()).search_vector(embed(""), document_ids=[]) == []
