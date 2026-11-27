@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 # ---------------------------------------------------------------- ① 청크
@@ -204,6 +204,8 @@ class InvokeResponse(BaseModel):
 class RequirementSource(BaseModel):
     """요구사항별 출처 제약. 질문에서 추출한 조건이며 확인된 사실이 아니다."""
 
+    model_config = ConfigDict(extra="forbid")
+
     requirement_id: str = Field(min_length=1)
     source_kind: Literal["manual", "qsg", "brochure"] | None = None
     source_policy: Literal["any", "explicit", "unresolved"]
@@ -234,6 +236,8 @@ class RequirementSource(BaseModel):
 
 class RequirementEvidence(BaseModel):
     """요구사항 하나의 특정 단계 근거 상태. complete는 정답 보증이 아니다."""
+
+    model_config = ConfigDict(extra="forbid")
 
     requirement_id: str = Field(min_length=1)
     stage: Literal["search", "context"]
