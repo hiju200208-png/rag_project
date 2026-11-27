@@ -86,8 +86,8 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
                         or note.document_id != c.document_id or note.applicable_models != c.applicable_models
                         or n["pdf_page"] != note.pdf_page or n["label"] != np["footnote_label"]):
                     raise ValueError("inline note provenance mismatch")
-                extras.append(f"[각주 {n['label']}] " + np["source_text"].replace("\\n"," "))
-            expected = raw.rstrip()+"\\n"+"\\n".join(extras) if extras else raw
+                extras.append(f"[각주 {n['label']}] " + np["source_text"].replace("\n"," "))
+            expected = raw.rstrip()+"\n"+"\n".join(extras) if extras else raw
             if c.text != expected:
                 raise ValueError("inline source text mismatch")
         return raw
