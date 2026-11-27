@@ -741,6 +741,9 @@ def _case(qid, status, facts, abstained, abstain_verdict) -> dict:
 
 
 def summarize(cases: list[dict]) -> dict:
+    skipped = [c["query_id"] for c in cases if c.get("skipped")]
+    unchecked = [c["query_id"] for c in cases if c.get("question_check") == "unchecked"]
+    cases = [c for c in cases if not c.get("skipped")]
     facts = [f for c in cases for f in c["facts"]]
     scored = [f for f in facts if f["verdict"] != REVIEW]
     verdicts: dict[str, int] = {}
@@ -767,6 +770,9 @@ def summarize(cases: list[dict]) -> dict:
         "unanswerable_cases": len(unans),
         "correct_abstain": sum(c["abstain_verdict"] == "CORRECT_ABSTAIN" for c in unans),
         "cases_with_forbidden_hit": sum(bool(c.get("forbidden_hits")) for c in cases),
+        # 질문 원문이 라벨과 달라 채점에서 뺀 문항 (새 라벨은 같은 질문으로 다시 실행해야 적용)
+        "skipped_question_mismatch": skipped,
+        "question_unchecked": unchecked,
         # REVIEW_REQUIRED는 분모에서 빼되 사유별·사실별로 따로 남긴다
         "review_by_reason": dict(sorted(reasons.items())),
         "review_facts": review,
@@ -844,12 +850,30 @@ def label_meta(path: Path, labels: list[dict]) -> dict:
     }
 
 
-def judge_run(labels: list[dict], rows: list[dict]) -> list[dict]:
+def _question_key(q: str | None) -> str:
+    return re.sub(r"[?？.!。,]", "", compact(q or ""))
+
+
+def question_check(label: dict, row: dict | None) -> str:
+    """라벨과 실행 기록의 질문 원문 대조. match | mismatch | unchecked(한쪽에 질문 없음·응답 없음)."""
+    if row is None or not label.get("question") or not row.get("question"):
+        return "unchecked"
+    return "match" if _question_key(label["question"]) == _question_key(row["question"]) else "mismatch"
+
+
+def judge_run(labels: list[dict], rows: list[dict], allow_question_mismatch: bool = False) -> list[dict]:
+    """문항 ID가 같아도 질문 원문이 다르면(라벨 개정으로 질문이 바뀐 경우) 채점하지 않고 따로 남긴다."""
     by_id = {r.get("query_id"): r for r in rows}
-    return [
-        {**judge_case(lab, by_id.get(lab["query_id"])), "label_source": lab.get("label_source")}
-        for lab in labels
-    ]
+    out = []
+    for lab in labels:
+        row = by_id.get(lab["query_id"])
+        check = question_check(lab, row)
+        if check == "mismatch" and not allow_question_mismatch:
+            case = {**_case(lab["query_id"], None, [], None, None), "skipped": "question_mismatch"}
+        else:
+            case = judge_case(lab, row)
+        out.append({**case, "question_check": check, "label_source": lab.get("label_source")})
+    return out
 
 
 def main() -> int:
@@ -860,10 +884,19 @@ def main() -> int:
         "--run", required=True, type=Path, action="append", help="실행 기록 jsonl (여러 번 주면 반복 비교)"
     )
     p.add_argument("--out", type=Path)
+    p.add_argument(
+        "--allow-question-mismatch",
+        action="store_true",
+        help="질문 원문이 라벨과 달라도 채점 (기본: 건너뛰고 따로 표시)",
+    )
     a = p.parse_args()
     labels = load_labels(a.labels)
     runs = [
-        judge_run(labels, [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()])
+        judge_run(
+            labels,
+            [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()],
+            allow_question_mismatch=a.allow_question_mismatch,
+        )
         for path in a.run
     ]
     meta = label_meta(a.labels, labels)
@@ -884,6 +917,12 @@ def main() -> int:
             f"({s['facts_scored']}개 채점) {s['verdicts']}"
         )
         print(f"    검토 필요 {s['facts_review_required']}개 (분모 제외) {s['review_by_reason']}")
+        if s["skipped_question_mismatch"]:
+            print(
+                f"    질문 원문 불일치로 제외 {len(s['skipped_question_mismatch'])}개: {s['skipped_question_mismatch']}"
+            )
+        if s["question_unchecked"]:
+            print(f"    질문 원문 대조 못 함 {len(s['question_unchecked'])}개 (라벨 또는 기록에 질문 없음)")
     if "repeat" in result:
         print(
             f"[반복] 사실 일치율 {result['repeat']['fact_agreement']}"
