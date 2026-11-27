@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from src.retrieval import scoped_evidence as se
+from tests.chunk_index import patch_chunk_index
 
 MODEL = "MFC-L2885DW"
 OTHER = "MFC-L2805DW"
@@ -475,6 +476,7 @@ def test_production_baseline_and_mock_sdk_replay(monkeypatch):
     keep = source("keep", "가상 별도 원문", "별도 절")
     target = source("target", "1. 원격 활성화 코드를 입력.", "원격 코드 변경", "procedure")
     ranked = [wrong, duplicate, keep, target]
+    patch_chunk_index(monkeypatch, ranked)
     store = ChunkStore(ranked)
     assert ids(_select_context(ranked, 2)) == ["wrong", "keep"]
     for key in tuple(config.GENERATION):
@@ -657,6 +659,8 @@ def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
             monkeypatch.setitem(config.GENERATION, key, False)
     monkeypatch.setitem(config.GENERATION, "day4_integration", True)
     monkeypatch.setitem(config.GENERATION, "day4_compact_verified", True)
+    monkeypatch.setitem(config.GENERATION, "rev6_coverage_context", True)
+    monkeypatch.setitem(config.GENERATION, "rev6_compact_header", True)
     monkeypatch.setitem(config.GENERATION, "verified_context_records", "synthetic")
     monkeypatch.setitem(config.GENERATION, "prompt_version", "v2")
     # Real analyzer: the handset phrase produces mutually_exclusive, so
@@ -669,6 +673,7 @@ def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
     monkeypatch.setattr(integration, "context_requirements", lambda _: ())
     monkeypatch.setattr(integration, "load_bundle", lambda: NS(
         lookup={c.chunk_id: c for c in corpus}, fingerprint="synthetic"))
+    patch_chunk_index(monkeypatch, corpus)
     result = replay({"question": q, "ranked_ids": ids(ranked), "context_limit": 2,
                      "required_chunk_ids": ids(targets), "required_text_fragments": fragments},
                     ChunkStore(corpus), check_dispatch=True)
@@ -679,6 +684,9 @@ def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
     initial = next(a for a in result["on"]["mock_sdk"]["attempts"] if a["phase"] == "initial")
     assert initial["policy"] == "scoped_original"
     assert wrong.chunk_id not in initial["chunk_ids"]
+    if scenario == "model_table":
+        assert initial["chunk_ids"] == [anchor.chunk_id, right.chunk_id, header.chunk_id]
+        assert result["on"]["context_ids"] == initial["chunk_ids"]
     for check in initial["required_source_checks"]:
         assert check["full_original_block_in_sdk"] is True
         assert check["original_hybrid_rank"] > 2
