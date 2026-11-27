@@ -155,7 +155,7 @@ GENERATION = {
     "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",
     "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",
     "rev7_requirement_coverage": os.environ.get("RAG_REV7_REQUIREMENT_COVERAGE") == "1",
-    # Rev6 originals (personal repo, real-API verified). Profile A = both on; Profile B adds RAG_REV51_REASONING_EFFORT=low.
+    # Rev6 originals (real-API verified on Day-3/4 first submissions). Profile A = both on; Profile B adds RAG_REV51_REASONING_EFFORT=low.
     "rev6_coverage_context": os.environ.get("RAG_REV6_COVERAGE_CONTEXT") == "1",
     "rev6_compact_header": os.environ.get("RAG_REV6_COMPACT_HEADER") == "1",
     "rev7_shared_model_scope": os.environ.get("RAG_REV7_SHARED_MODEL_SCOPE") == "1",
