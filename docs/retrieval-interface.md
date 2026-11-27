@@ -85,3 +85,18 @@ uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽
 이미 켜져 있는 서버가 재색인을 자동으로 막지는 못한다 (서버가 매 요청마다 잠금을 확인하려면 API 쪽 변경이 필요해 합의 후 진행).
 
 질문 하나 검색 지연은 실측 약 150~300ms (질문 임베딩 API 1회 포함). 첫 호출은 색인 로딩이 붙으므로 서버 시작 때 `warmup()`.
+
+## Day-5 출처 기반 검색 → 생성 계약 (후보, 운영 미연결)
+
+#104의 v3 공식 자료 범위와 실제 검증된 색인 범위를 구분한다. 기존 retrieve(), retrieve_detailed(), get_chunks(), Chunk, RetrievalResult 및 Runner API는 유지한다. 새 공통 타입은 schemas.py의 RequirementSource, RequirementEvidence. 현재는 이 타입과 합성 fixture만 제공하며 SearchOutcome이나 answer()에는 아직 연결하지 않는다.
+
+- STEP 2에서 기존 Requirement와 RequirementSource를 requirement_id로 대응시킨다. 동일 모델·항목이라도 출처/측정 조건이 다르면 독립 ID를 부여한다. 기존 coverage_key를 변경하지 않는다.
+- STEP 3~6에서 SearchOutcome에 선택적 requirement_evidence: list[RequirementEvidence] | None (None=미계측/기존 경로, 빈 목록=요구 없음) 추가 제안. stage=search. 후보 ID는 요구사항별로 허용된 검색 및 명시적 검증 복구 후보만 포함한다. 글로벌 Runner retrieved_chunk_ids는 실제 검색 순서/최대20 유지.
+- 생성 담당은 추후 retrieve_detailed() 한 번으로 상세 결과를 받는다. ContextSelection 또는 좁은 연결부에서 stage=context 레코드를 다시 구성하며 available_chunk_ids는 실제 전달된 근거만 넣는다. 검색 complete가 최종 complete를 보장하지 않는다.
+- complete는 원문 검증된 필수 그룹이 모두 해당 단계에 있고 누락 facet이 없는 경우. ID/스키마 검증은 의미적 근거 검증을 대신하지 않는다. partial은 일부 확보 + 누락 facet, missing은 현재 단계에서 사용 가능한 근거가 없음(available_chunk_ids=[]; 검색 후보나 확인된 필수 ID는 남을 수 있음), not_applicable은 지정 출처의 공식 적용 문서 없음, not_ready는 공식 자료가 있으나 미색인/미검증, unresolved는 요구 또는 관계가 불명확하여 available_chunk_ids=[]만 허용(진단용 후보는 보존 가능). 실제 검색 장애는 기존 RetrievalError.
+- required_chunk_ids는 확인된 필수 그룹(아직 가져오지 못한 ID도 가능), available_chunk_ids는 후보 중 현재 단계에서 근거로 쓸 수 있는 ID, matched_record_ids는 검증된 구조 후보, missing_facets와 reason은 누락 및 원인. 값·단위·조건·모델·출처·각주 관계는 생산/소비 코드가 실제 원문과 검사한다.
+- 지나: 최종 근거 검증 후 전체/부분/보류/명시 미지원 판정. 출처 지정 요구에 다른 문서 자동 대체 금지. 미색인과 자료 부재/장애 구분. 기존 AgentResult.Status 및 외부 API 유지. #70/#100의 문서·페이지 dedupe는 별도 생성 PR 검토. 5개 evidence 제한을 넘는 필수 페이지는 임의 누락하지 않고 정책 합의.
+- 희주: 기존 Chunk 유지(document_type=pdf). metadata.kind로 brochure 구분, MAN은 kind 미기재 호환. 기존 Record의 item_path/value_text/unit/condition_text/anchor_chunk_ids/source_spans 및 Edge의 has_footnote 재사용 검토. 값·한정어·조건과 실제 적용 모델을 같은 사실로 유지. 동일 문서/scope, 모델 교집합과 실제 원문 근거로 각주 연결(역방향 페이지 포함). G03 0.1-draft 비활성 및 v2 원자 필드 한계 유지; 운영 검증 없이 verified 승격 금지. #104 인계 참조.
+- 강: 합성 fixture와 기존 회귀 기준으로 검토, 최종 공지 전 외부 계약 변경 금지.
+
+명시 출처의 문서 ID 접두어는 MAN-/QSG-/BRO- 중 해당 종류와 일치해야 한다. 공식 카탈로그 등록 여부 및 모델 적용 여부는 소비 경로에서 별도 확인한다. requirement_id와 reason은 공백-only 불가. 신규 RequirementSource/RequirementEvidence만 정의되지 않은 필드를 거부(extra=forbid)하며 기존 스키마 설정은 유지한다. 각 단계에는 요구사항 ID별 레코드를 정확히 하나씩 두고 stage를 일치시킨다. 합성 fixture의 R1은 동일 필수 근거 그룹에서 사양 행은 남고 각주만 빠져 complete → partial이 되는지, 합성 후보 및 연결 레코드가 오염되지 않는지 검증한다. 실제 단계별 레코드 검증과 원문·모델·문서 관계 검증은 STEP 5~6의 소비 경로에 적용한다. 합성 예시는 tests/fixtures/day5_contract_fixture.json, 검증은 tests/test_day5_contracts.py. 실제 PDF/정답/청크 본문 없음. 팀 리뷰 전 운영 경로 활성화 금지.
