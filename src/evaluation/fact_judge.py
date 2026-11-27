@@ -133,13 +133,13 @@ SHARED_RE = re.compile(r"모두|둘\s*다|공통|동일|같습니다|같은")
 # 메뉴 경로("A > B")나 "항목: 값" 줄은 서술어가 없어도 주장이다 (단어 나열과 구분)
 STRUCTURED_RE = re.compile(r">|→|^\s*[-*•]?\s*[^:：\n]{1,40}[:：]\s*\S")
 # 한 절 안의 쉼표·및 조각 (금지값·형제 사실 구분용)
-SEGMENT_RE = re.compile(r"[,，]|\s(?:및|그리고)\s")
+SEGMENT_RE = re.compile(r"[,，](?!\d{3}(?!\d))|\s(?:및|그리고)\s")
 CITATION_RE = re.compile(r"\[[^\]]*#p\d+[^\]]*\]")
 
 
 def norm(text: str) -> str:
     text = unicodedata.normalize("NFKC", text or "").casefold()
-    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)  # 1,200 → 1200
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # 1,200 → 1200 (뒤에 "매" 같은 한글이 붙어도)
     return text.replace("∼", "~")
 
 
@@ -175,7 +175,7 @@ def quantities(text: str) -> list[tuple[tuple[float, ...], str | None]]:
 
 # ------------------------------------------------------------------ 라벨 해석
 def fact_spec(fact: dict) -> dict:
-    """라벨 1개를 판정용 형태로. kind = numeric | text | conclusion | path | review."""
+    """라벨 1개를 판정용 형태로. kind = numeric | text | conclusion | not_listed | path | review."""
     spec = {
         "model": (fact.get("model") or "").upper(),
         "item": fact.get("item", ""),
@@ -185,6 +185,9 @@ def fact_spec(fact: dict) -> dict:
     if raw_terms is None:
         raw_terms = [t for t in re.split(r"[,;/]", fact.get("condition") or "") if t.strip()]
     spec["conditions"] = [t.strip() for t in raw_terms if t.strip()]
+    if fact.get("conclusion") == "not_listed":  # 원문 칸이 '-'·미기재인 것 자체가 사실
+        spec.update(kind="not_listed")
+        return spec
     polarity = POLARITY.get(fact.get("conclusion"))
     if polarity:
         spec.update(kind="conclusion", conclusion=polarity)
@@ -303,7 +306,7 @@ def _has_conditions(clause: dict, terms: list[str]) -> bool:
     return all(compact(t) in ctx for t in terms)
 
 
-PIECE_RE = re.compile(r"[,，;]|\s(?:및|그리고)\s|(?<=[가-힣])(?:이고|이며|하고|지만|으나)\s")
+PIECE_RE = re.compile(r"[,，](?!\d{3}(?!\d))|;|\s(?:및|그리고)\s|(?<=[가-힣])(?:이고|이며|하고|지만|으나)\s")
 
 
 def _pieces(pool: list[dict]) -> list[dict]:
@@ -479,6 +482,9 @@ def judge_fact(spec: dict, cls: list[dict], answer: str, siblings: list[dict]) -
                 )
         return _absent_or_missing(mine, answer)
 
+    if spec["kind"] == "not_listed":
+        return _not_listed_verdict(spec, mine, siblings) or _absent_or_missing(mine, answer)
+
     if spec["kind"] == "path":
         return _path_verdict(spec, mine) or _absent_or_missing(mine, answer)
 
@@ -544,6 +550,30 @@ def _item_keys(spec: dict, siblings: list[dict]) -> set[str] | None:
     return unique or mine or None
 
 
+# 원문 기재 상태: "'-'로 표시", "기재되어 있지 않" 은 정답 표현. "확인할 수 없"·"미지원"만으로는 판단 보류
+LISTED_MARK_RE = re.compile(
+    r"['‘’\"“”]\s*[-–—]\s*['‘’\"“”]|하이픈|대시|[-–—]\s*(?:로|으로)\s*표시|"
+    r"(?:기재|표기|명시|표시)(?:되어|돼)?\s*있지\s*않|(?:기재|표기|명시)되지\s*않"
+)
+NO_VALUE_RE = re.compile(r"(?:값|수치|내용)(?:이|은)?\s*(?:없|비어)|나와\s*있지\s*않|적혀\s*있지\s*않")
+
+
+def _not_listed_verdict(spec: dict, mine: list[dict], siblings: list[dict]) -> dict | None:
+    """원문 칸이 '-'(값 미기재)라는 사실. 항목을 말하는 조각이 있으면 그 조각에서 본다."""
+    keys = _item_tokens(spec)
+    pool = [g for g in _pieces(mine) if any(k in g["compact"] for k in keys)] or mine
+    for c in pool:
+        if LISTED_MARK_RE.search(c["text"]):
+            return _v("CORRECT", "not_listed", c)
+    for c in pool:
+        if NO_VALUE_RE.search(c["norm"]):
+            return _v("SEMANTIC_MATCH", "no_value", c)
+    for c in pool:
+        if ABSENT_RE.search(c["norm"]) or NEG_RE.search(c["norm"]):
+            return _v(REVIEW, "absence_without_listing_state", c)
+    return None
+
+
 def _step_tokens(step: str) -> list[str]:
     return [t for t in re.findall(r"[0-9a-z가-힣]+", norm(step)) if len(t) >= 2 and t != "후"]
 
@@ -576,7 +606,8 @@ def _numeric_in(group: list[dict], spec: dict, condition_missing: bool) -> dict 
         cq = quantities(c["text"])
         results = [_qty_match(cq, w) for w in spec["qty"]]
         if all(r == "exact" for r in results):
-            if NEG_RE.search(c["norm"]) and not ABSENT_RE.search(c["norm"]) and _negates_value(c["norm"]):
+            near = _value_piece(c, spec)
+            if NEG_RE.search(near) and not ABSENT_RE.search(near) and _negates_value(near):
                 return _v("NEGATED", "value_negated", c)
             if condition_missing:
                 return _v(REVIEW, "condition_not_found", c)
@@ -591,6 +622,14 @@ def _numeric_in(group: list[dict], spec: dict, condition_missing: bool) -> dict 
         elif any(u is not None and same_unit(u, w[1]) for _, u in cq for w in spec["qty"]):
             partial = partial or _v("WRONG_VALUE", "other_value_same_unit", c)
     return partial
+
+
+def _value_piece(c: dict, spec: dict) -> str:
+    """값이 들어 있는 조각의 정규화 글. 한 줄의 다른 사실 부정(…아님)이 이 값을 부정한 것으로 보이지 않게."""
+    for seg in PIECE_RE.split(c["text"]):
+        if seg and all(_qty_match(quantities(seg), w) == "exact" for w in spec["qty"]):
+            return norm(seg)
+    return c["norm"]
 
 
 def _negates_value(n: str) -> bool:
@@ -617,7 +656,8 @@ def _v(verdict: str, reason: str, clause: dict | None = None) -> dict:
 def answer_form(question: str, answer: str) -> str | None:
     """사실을 보기 전에 답변 전체가 불인정 형태인지. REFUSED | QUESTION_ECHO | LIST_ONLY | None"""
     text = CITATION_RE.sub(" ", answer or "").strip()
-    if not text or REFUSAL_RE.search(norm(text)):
+    # 거절 문장만 있을 때만 전체 거절. 일부 거절 + 나머지 답(부분 답변 문항)은 사실별로 본다
+    if not text or all(REFUSAL_RE.search(norm(p)) for p in CLAUSE_SPLIT_RE.split(text) if p and p.strip()):
         return "REFUSED"
     qa, aa = compact(question), compact(text)
     if qa and SequenceMatcher(None, qa, aa).ratio() >= 0.85 and len(aa) <= len(qa) * 1.3:
