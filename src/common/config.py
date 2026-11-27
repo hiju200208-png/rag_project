@@ -158,6 +158,7 @@ GENERATION = {
     "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
     # Local experiment only. Defaults preserve the validated baseline.
     "day5_scoped_candidate": os.environ.get("RAG_DAY5_SCOPED_CANDIDATE") == "1",
+    "day5_single_brochure_candidate": os.environ.get("RAG_DAY5_SINGLE_BROCHURE_CANDIDATE") == "1",
     "day5_corpus_pin": os.environ.get("RAG_DAY5_CORPUS_PIN", ""),
     "day5_evidence_pin": os.environ.get("RAG_DAY5_EVIDENCE_PIN", ""),
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",

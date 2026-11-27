@@ -20,15 +20,27 @@ class ScopedRoute:
     guidance: str
 
 
-def plan(question, models, *, documents):
+def plan(question, models, *, documents, allow_single_brochure_spec=False):
     analysis = analyze_independent_sources(question, documents=documents)
     reqs = analysis.requirements
-    if (analysis.legacy_passthrough or analysis.reasons or not 2 <= len(reqs) <= 4
+    if (analysis.legacy_passthrough or analysis.reasons or not 1 <= len(reqs) <= 4
             or not models or set(models) != set(analysis.legacy.requested_models)
             or any(r.source.source_policy != "explicit" or not r.source.allowed_document_ids
                    or not r.requirement.model or not r.requirement.item
-                   or r.unresolved_facets for r in reqs)
-            or len({(r.requirement.model, tuple(r.source.allowed_document_ids)) for r in reqs}) < 2):
+                   or r.unresolved_facets for r in reqs)):
+        return None
+    if len(reqs) == 1:
+        # Separate opt-in: single explicit brochure numeric/spec requirement.
+        # Do not broaden the compound route or admit ambiguous source cues.
+        r = reqs[0]
+        if (not allow_single_brochure_spec or len(models) != 1
+                or r.requirement.model != models[0]
+                or r.source.source_kind != "brochure"
+                or len(r.source.allowed_document_ids) != 1
+                or not r.source.allowed_document_ids[0].startswith("BRO-")
+                or not {"spec", "numeric_range"}.intersection(r.requirement.intents)):
+            return None
+    elif len({(r.requirement.model, tuple(r.source.allowed_document_ids)) for r in reqs}) < 2:
         return None
     return analysis
 
@@ -103,7 +115,8 @@ def maybe_route(question, models, method, context_limit):
     if method != "B_hybrid" or not config.GENERATION.get("day5_scoped_candidate", False):
         return None
     documents = config.metadata()["documents"]
-    analysis = plan(question, models, documents=documents)
+    analysis = plan(question, models, documents=documents,
+        allow_single_brochure_spec=config.GENERATION.get("day5_single_brochure_candidate", False))
     if analysis is None:
         return None
     from src.retrieval import runtime

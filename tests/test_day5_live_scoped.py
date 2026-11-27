@@ -74,3 +74,37 @@ def test_missing_source_hash_fails_closed():
     with pytest.raises(RetrievalError, match="pin mismatch"):
         route.verify_runtime(ChunkStore([]), None, None, [{"document_id": MAN}],
             expected_corpus="a"*64, expected_evidence="b"*64)
+
+
+def test_single_brochure_spec_is_separately_opt_in(monkeypatch):
+    question = f"{MODEL} 브로슈어 기준 인쇄 속도"
+    assert route.plan(question, [MODEL], documents=DOCS) is None
+    analysis = route.plan(question, [MODEL], documents=DOCS, allow_single_brochure_spec=True)
+    assert analysis is not None and len(analysis.requirements) == 1
+    assert analysis.requirements[0].source.allowed_document_ids == [BRO]
+    store = ChunkStore([chunk("b1", BRO, 2), chunk("m1", MAN, 10)])
+    def search(scoped, **kw):
+        assert scoped.source.allowed_document_ids == [BRO]
+        return ScopedSearch(scoped.requirement.requirement_id, "candidates", "ranked_not_verified",
+                            (("b1", 1.0),))
+    monkeypatch.setattr(route, "search_requirement_with", search)
+    result = route.build_route(question, [MODEL], analysis, store=store, bm25=None, vector=None,
+        ready=[MAN, BRO], embed=lambda _: pytest.fail("unexpected embedding"), context_limit=1)
+    assert [x.chunk_id for x in result.retrieval.candidates] == ["b1"]
+    assert result.protected_ids == ("b1",)
+
+
+@pytest.mark.parametrize("question", [
+    f"{MODEL} 인쇄 속도",
+    f"{MODEL} 설명서 기준 인쇄 속도",
+    f"{MODEL} 브로슈어 말고 인쇄 속도",
+])
+def test_single_brochure_opt_in_does_not_expand_other_queries(question):
+    assert route.plan(question, [MODEL], documents=DOCS, allow_single_brochure_spec=True) is None
+
+
+def test_single_brochure_switch_alone_never_loads_runtime(monkeypatch):
+    monkeypatch.setitem(config.GENERATION, "day5_scoped_candidate", False)
+    monkeypatch.setitem(config.GENERATION, "day5_single_brochure_candidate", True)
+    monkeypatch.setattr(config, "metadata", lambda: pytest.fail("default must not load metadata"))
+    assert route.maybe_route(f"{MODEL} 브로슈어 기준 인쇄 속도", [MODEL], "B_hybrid", 5) is None
