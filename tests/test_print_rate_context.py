@@ -34,6 +34,17 @@ def test_scope_and_exact_same_table_fill_missing_model_at_capacity():
     assert print_rate_context.include(Q, [A, B], [anchor, note], store, 2) == [anchor, note]
 
 
+def test_letter_simplex_per_minute_uses_a_different_question_and_two_printed_sizes():
+    q = f"설명서 기준으로 {A}와 {B}가 Letter에 단면 인쇄할 때 분당 몇 페이지를 출력하나요?"
+    anchor, other = row(1, A, 13, 6.5), row(2, B, 20, 10)
+    for c, model, a4, letter in [(anchor, A, 25, 27), (other, B, 28, 31)]:
+        c.text = (f"인쇄 속도 7 › 단면 인쇄 4 ({model}): "
+                  f"분당 최대 {a4}페이지(A4 크기) 분당 최대 {letter}페이지(Letter 크기)")
+    assert print_rate_context.include(q, [A, B], [anchor], SimpleNamespace(all=lambda: [other]), 2) == [anchor, other]
+    other.text = other.text.partition(" 분당 최대 31페이지")[0]
+    assert print_rate_context.include(q, [A, B], [anchor], SimpleNamespace(all=lambda: [other]), 2) == [anchor]
+
+
 @pytest.mark.parametrize("fault", [
     "wrong_mode", "label", "wrong_size", "swapped_owner", "metadata", "area", "page", "document",
     "malformed_units", "contradictory", "conflict", "sizes", "negation", "extra_task", "wrong_document",

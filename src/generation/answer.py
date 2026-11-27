@@ -1355,11 +1355,16 @@ def _numeric_pairs_are_supported(
     claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None, question=None,
 ) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
+    from src.generation import brochure_noise_values
+    owner = model or (requested_models[0] if requested_models and len(requested_models) == 1 else None)
+    acoustic = [brochure_noise_values.project(chunk, owner) for chunk in chunks]
+    if any(acoustic):
+        claim = brochure_noise_values.normalize_standard(claim)
     cited_texts = [
         _normalize_numeric_text(
-            _numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text)
+            projected or (_numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text))
         )
-        for chunk in chunks
+        for chunk, projected in zip(chunks, acoustic)
     ]
     # Differences and sums may legitimately combine values from different
     # models. Their arithmetic check still uses all cited source values.
