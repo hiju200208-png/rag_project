@@ -363,11 +363,13 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
     claims = [claim for claim in re.split(r"\r?\n+", text)
               if claim.strip() and not _is_heading_line(claim, requested_models)]
     mentioned = set()
+    all_cited = []
     for claim in claims:
         cited_ids = INLINE_CITATION_RE.findall(claim)
         cited = [by_id[cid] for cid in cited_ids if cid in by_id]
         if not cited:
             return False
+        all_cited.extend(cited)
         plain_claim = INLINE_CITATION_RE.sub("", claim)
         if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
             return False
@@ -437,7 +439,32 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
                 ):
                     return False
                 mentioned |= set(requested_models)
-    return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+    if len(requested_models) >= 2 and mentioned != set(requested_models):
+        return _selection_excludes_unmentioned(question, mentioned, requested_models, all_cited)
+    return True
+
+
+# "A와 B 중 ~하는 모델은 무엇입니까?"처럼 둘 중 하나를 고르는 질문
+SELECTION_QUESTION_RE = re.compile(
+    r"중\s*(?:에서\s*)?(?:어느|어떤)|중\s*.{0,60}?(?:모델|제품|기종|쪽)(?:은|는|이|가)\s*(?:무엇|어느|어떤|어디|뭔|뭐)"
+)
+NEGATIVE_SELECTION_RE = re.compile(r"없는|않는|못하는|미지원|불가")
+
+
+def _selection_excludes_unmentioned(question, mentioned: set[str], requested_models: list[str], cited) -> bool:
+    """고르기 질문에 일부 모델만 답한 경우: 인용 근거 자체가 고른 모델과 고르지 않은 모델을 가를 때만 통과.
+
+    인용 청크 하나가 고른 모델 전부에 적용되고 고르지 않은 모델에는 적용되지 않아야 한다
+    (예: 유선 LAN 지원 모델 목록에 B만 있고 A는 없음 → "B만 지원"). 모든 모델에 적용되는 공통 표만 인용했거나,
+    "없는/않는 모델은?"처럼 부정형으로 고르는 질문은 지금처럼 모든 모델을 언급해야 한다
+    (DEV-06 리허설: "MFC-L2805DW만 지원" 정답이 HL-L2464DW 미언급으로 탈락해 보류됨).
+    """
+    if not mentioned or not question or not SELECTION_QUESTION_RE.search(question):
+        return False
+    if NEGATIVE_SELECTION_RE.search(question):
+        return False
+    missing = set(requested_models) - mentioned
+    return any(mentioned <= set(c.applicable_models) and not missing & set(c.applicable_models) for c in cited)
 
 
 def _without_missing_value_lines(question: str, answer_text: str,
@@ -661,15 +688,20 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
     return segment
 
 
+# 유선 연결 주장은 "Ethernet"·"이더넷"으로도 쓴다. 이 표현이 빠져 있으면 모델 공통 프로토콜 표
+# ("모델에 따라 다릅니다")를 인용한 "두 모델 모두 유선 지원" 오답이 검사 없이 통과했다 (DEV-06 리허설).
+WIRED_NETWORK_TERMS = ("유선lan", "ethernet", "이더넷")
+
+
 def _is_network_support_claim(claim: str) -> bool:
     compact = re.sub(r"\s+", "", claim).lower()
-    return "유선lan" in compact or "무선lan" in compact
+    return any(term in compact for term in WIRED_NETWORK_TERMS) or "무선lan" in compact
 
 
 def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     """Require a positive model-specific wired/wireless LAN specification."""
     claim_compact = re.sub(r"\s+", "", claim).lower()
-    kind = "wired" if "유선lan" in claim_compact else "wireless"
+    kind = "wired" if any(term in claim_compact for term in WIRED_NETWORK_TERMS) else "wireless"
     label = "유선" if kind == "wired" else "무선"
     indicators = ("10base", "100base", "ethernet", "이더넷") if kind == "wired" else ("802.11", "wi-fi", "wifi")
     rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text)]
