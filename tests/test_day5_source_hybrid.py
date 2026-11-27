@@ -1,4 +1,6 @@
 """Day 5 scope filtering: synthetic chunks, deterministic backend doubles; no API."""
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +12,7 @@ from src.common.schemas import RequirementSource
 from src.retrieval.base import _search_one
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.remote_index import SupabaseVectorIndex
-from src.retrieval.source_query import ScopedRequirement
+from src.retrieval.source_query import ScopedRequirement, analyze_sources
 from src.retrieval.source_search import search_requirement_with
 from src.retrieval.vector import VectorIndex, where_for_scope
 
@@ -322,3 +324,65 @@ def test_empty_explicit_document_scope_does_not_count():
             pytest.fail("count must not be called")
 
     assert VectorIndex(Broken()).search_vector(embed(""), document_ids=[]) == []
+
+
+@pytest.fixture
+def execute_source_query(monkeypatch, mock_config):
+    # A high-scoring QSG candidate must never widen the explicit OR group.
+    qsg = "QSG-INKJET-CVT830"
+    monkeypatch.setattr(__import__(__name__, fromlist=["ROWS"]), "ROWS",
+                        [("qsg-temptation", qsg, [MODEL], 1.0), *ROWS])
+    docs = json.loads((Path(__file__).parent / "fixtures/day5_source_catalog.json").read_text(
+        encoding="utf-8"))["documents"]
+
+    def run(question, ready, *, no_embed=False):
+        analysis = analyze_sources(question, documents=docs)
+        bm, col = Lexical(), Collection()
+        fn = (lambda _: pytest.fail("unexpected embedding")) if no_embed else embed
+        results = [search_requirement_with(r, ready_document_ids=ready, store=store(),
+                    bm25=bm, vector=VectorIndex(col), embed=fn, k=1)
+                   for r in analysis.requirements]
+        return analysis, results, bm, col
+    return run
+
+
+@pytest.mark.parametrize("ready,hit,unready", [
+    ([MAN, "QSG-INKJET-CVT830"], "wrong-doc", (BRO,)),
+    ([BRO, "QSG-INKJET-CVT830"], "valid-a", (MAN,)),
+    ([MAN, BRO, "QSG-INKJET-CVT830"], "wrong-doc", ()),
+])
+def test_or_source_query_to_search(execute_source_query, ready, hit, unready):
+    a, r, bm, _ = execute_source_query(f"{MODEL} 설명서 또는 브로슈어 기준 무게", ready)
+    assert not a.reasons and len(r) == 1 and r[0].state == "candidates"
+    assert a.requirements[0].source.allowed_document_ids == [MAN, BRO]
+    assert [cid for cid, _ in r[0].hits] == [hit]
+    assert r[0].unready_document_ids == unready
+    assert "QSG-INKJET-CVT830" not in r[0].searched_document_ids
+    assert all("qsg-temptation" not in ids for ids in bm.calls)
+
+
+def test_and_source_query_to_search_independent_readiness(execute_source_query):
+    a, r, _, _ = execute_source_query(f"{MODEL} 설명서와 브로슈어 기준 무게 비교", [MAN])
+    assert not a.reasons and len(r) == 2
+    assert [x.state for x in r] == ["candidates", "not_ready"]
+    assert r[1].unready_document_ids == (BRO,) and not r[1].searched_document_ids
+
+
+def test_inherited_source_query_to_search(execute_source_query):
+    a, r, bm, _ = execute_source_query(
+        f"{MODEL} 브로슈어 기준 무게 그리고 인쇄 속도", [MAN, BRO, "QSG-INKJET-CVT830"])
+    assert not a.reasons and len(r) == 2
+    assert all(x.state == "candidates" and x.searched_document_ids == (BRO,)
+               and x.hits[0][0] == "valid-a" for x in r)
+    assert all("wrong-doc" not in ids and "qsg-temptation" not in ids for ids in bm.calls)
+
+
+@pytest.mark.parametrize("question", [
+    f"{MODEL} 브로슈어 말고 무게",
+    f"{MODEL} 설명서 또는 브로슈어 기준 무게 비교",
+    f"{MODEL} 무게 그리고 브로슈어 기준 인쇄 속도",
+])
+def test_unresolved_source_query_never_searches(execute_source_query, question):
+    a, r, bm, col = execute_source_query(question, [MAN, BRO, "QSG-INKJET-CVT830"], no_embed=True)
+    assert a.reasons and r and all(x.state == "unresolved" and not x.hits for x in r)
+    assert not bm.calls and not col.calls
