@@ -10,7 +10,7 @@ from src.retrieval.corpus import ChunkStore,chunks_fingerprint
 from src.retrieval.source_specs import source_evidence_digest
 from src.retrieval.structure_loader import validate_bundle
 from test_day5_draft_bundle import generated
-from test_day5_candidate_chunks import enc
+from test_day5_candidate_chunks import enc, scenario
 
 
 @pytest.fixture
