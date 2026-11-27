@@ -951,7 +951,8 @@ def questions_fingerprint(items: list[dict]) -> str:
 
 
 def run_provenance(rows: list[dict], manifest: dict, meta: dict, labels: list[dict]) -> dict:
-    """이 실행이 라벨과 같은 코퍼스·질문셋에서 나왔는지. 아니면 comparable=False (진단용으로만 사용)."""
+    """이 실행이 라벨과 같은 코퍼스·질문셋·commit·모델에서 나왔는지. 하나라도 어긋나거나 모르면
+    comparable=False (fail closed) — 결과는 진단용으로만 쓰고 최신 평가와 합산하지 않는다."""
     models = _row_models(rows)
     reasons, warnings = [], []
     label_fp, run_fp = meta.get("corpus_fingerprint"), manifest.get("corpus_fingerprint")
@@ -961,16 +962,42 @@ def run_provenance(rows: list[dict], manifest: dict, meta: dict, labels: list[di
         reasons.append("run_corpus_unknown")
     elif not _same_fp(label_fp, run_fp):
         reasons.append("corpus_mismatch")
+    if not manifest.get("commit"):
+        reasons.append("run_commit_unknown")
     if len(models) > 1:
         reasons.append("mixed_models")
+    elif not models and not manifest.get("model"):
+        reasons.append("model_unknown")
     if manifest.get("model") and models and manifest["model"] not in models:
-        warnings.append("manifest_model_differs_from_rows")
-    if not manifest.get("commit"):
-        warnings.append("run_commit_unknown")
-    ids = {r.get("query_id") for r in rows}
-    shared = [lab for lab in labels if lab["query_id"] in ids]
+        reasons.append("manifest_model_mismatch")
+
+    # 질문셋: hold 문항은 채점하지 않으므로 기대 질문셋에서 뺀다. 나머지는 전부, 같은 원문으로, 한 번씩
+    expected = [lab for lab in labels if scoring_group(lab) != "hold"]
+    counts: dict = {}
+    for r in rows:
+        counts[r.get("query_id")] = counts.get(r.get("query_id"), 0) + 1
     by_id = {r.get("query_id"): r for r in rows}
-    same_q = sum(question_check(lab, by_id[lab["query_id"]]) == "match" for lab in shared)
+    dup = sorted(str(q) for q, n in counts.items() if n > 1)
+    missing = [lab["query_id"] for lab in expected if lab["query_id"] not in by_id]
+    present = [lab for lab in expected if lab["query_id"] in by_id]
+    checks = {lab["query_id"]: question_check(lab, by_id[lab["query_id"]]) for lab in present}
+    changed = [q for q, c in checks.items() if c == "mismatch"]
+    unchecked = [q for q, c in checks.items() if c == "unchecked"]
+    extra = sorted(str(q) for q in by_id if q not in {lab["query_id"] for lab in labels})
+    if dup:
+        reasons.append("duplicate_query_id")
+    if changed:
+        reasons.append("question_mismatch")
+    if unchecked:
+        reasons.append("question_unchecked")
+    if missing:
+        reasons.append("subset_run")  # 일부 문항만 돌린 실행 → subset 진단
+    run_q = questions_fingerprint([by_id[lab["query_id"]] for lab in present])
+    label_q = questions_fingerprint(expected)
+    if run_q != label_q and not (dup or changed or unchecked or missing):
+        reasons.append("question_set_differs")
+    if extra:
+        warnings.append("rows_without_label")
     return {
         "manifest_source": manifest.get("source"),
         "corpus_fingerprint": run_fp,
@@ -979,9 +1006,17 @@ def run_provenance(rows: list[dict], manifest: dict, meta: dict, labels: list[di
         "model": manifest.get("model") or (models[0] if len(models) == 1 else None),
         "row_models": models,
         "questions_sha256": manifest.get("questions_sha256"),
-        "run_questions_fingerprint": questions_fingerprint(rows),
-        "label_questions_fingerprint": questions_fingerprint(labels),
-        "questions_matching_label": f"{same_q}/{len(labels)}",
+        "run_questions_fingerprint": run_q,
+        "label_questions_fingerprint": label_q,
+        "questions_matching_label": f"{len(present) - len(changed) - len(unchecked)}/{len(expected)}",
+        "question_issues": {
+            "changed": changed,
+            "missing": missing,
+            "duplicate": dup,
+            "unchecked": unchecked,
+            "extra": extra,
+        },
+        "subset": bool(missing),
         "comparable": not reasons,
         "reasons": reasons,
         "warnings": warnings,
@@ -989,15 +1024,16 @@ def run_provenance(rows: list[dict], manifest: dict, meta: dict, labels: list[di
 
 
 def repeat_provenance(provs: list[dict]) -> dict:
-    """반복 비교는 같은 코퍼스·commit·모델·질문셋 실행끼리만."""
-    reasons = []
+    """반복 비교는 각 실행이 비교 가능하고, 코퍼스·commit·모델·질문셋이 서로 같을 때만.
+    같은 잘못(옛 코퍼스 2회, 바뀐 질문셋 2회)이 반복돼도 비교 가능으로 보지 않는다."""
+    reasons = [f"run{i + 1}_not_comparable" for i, p in enumerate(provs) if not p.get("comparable")]
     for key in ("corpus_fingerprint", "commit", "model", "run_questions_fingerprint"):
         vals = {p.get(key) for p in provs}
         if None in vals:
             reasons.append(f"{key}_unknown")
         elif len(vals) > 1:
             reasons.append(f"{key}_differs")
-    return {"comparable": not reasons, "reasons": reasons}
+    return {"comparable": not reasons, "diagnostic_only": bool(reasons), "reasons": reasons}
 
 
 def _question_key(q: str | None) -> str:
@@ -1086,7 +1122,10 @@ def main() -> int:
         "label_meta": meta,
         "runs": [str(r) for r in a.run],
         "provenance": provs,
-        "summaries": [summarize(r) for r in runs],
+        # 실행 환경이 라벨과 맞지 않으면 지표는 진단 전용 (최신 평가로 합산·보고 금지)
+        "summaries": [
+            {**summarize(r), "diagnostic_only": not pv["comparable"]} for r, pv in zip(runs, provs)
+        ],
         "group_summaries": [group_summaries(r) for r in runs],
         "cases": runs,
     }
@@ -1102,7 +1141,8 @@ def main() -> int:
             f" · 모델 {pv['model'] or '?'} · 질문 일치 {pv['questions_matching_label']} → {state}"
         )
         print(
-            f"[{VERSION} | 라벨 {tag}] {path.name}: 사실 정확도 {s['fact_accuracy']} "
+            f"[{VERSION} | 라벨 {tag}]{' [진단 전용]' if s['diagnostic_only'] else ''}"
+            f" {path.name}: 사실 정확도 {s['fact_accuracy']} "
             f"({s['facts_scored']}개 채점) {s['verdicts']}"
         )
         print(f"    검토 필요 {s['facts_review_required']}개 (분모 제외) {s['review_by_reason']}")
@@ -1119,7 +1159,7 @@ def main() -> int:
             )
     if "repeat" in result:
         rp = result["repeat"]["provenance"]
-        note = "" if rp["comparable"] else f" (실행 환경 대조 불가 {rp['reasons']})"
+        note = "" if rp["comparable"] else f" [진단 전용: 실행 환경 대조 불가 {rp['reasons']}]"
         print(
             f"[반복] 사실 일치율 {result['repeat']['fact_agreement']}"
             f" · 사실별 최저 {result['repeat']['fact_accuracy_min']}{note}"
