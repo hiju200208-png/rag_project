@@ -25,11 +25,18 @@ def digest(raw):
 
 def load_private_inputs(chunk_raw, label_raw, question_raw, pin_raw):
     pin=json.loads(pin_raw)
-    if (pin.get("schema")!="day5-private-qa-draft-pin-v1"
+    schema=pin.get("schema")
+    versions={
+        "day5-private-qa-draft-pin-v1": ("qa_fact_labels.draft.json","qa_questions.draft.json"),
+        "day5-private-qa-v2.2-pin": ("qa_fact_labels.v2.2.draft.json","qa_questions.v2.2.draft.json"),
+    }
+    names=versions.get(schema)
+    hashes=pin.get("sha256",{})
+    if (names is None or not isinstance(hashes,dict)
             or pin.get("official") is not False or pin.get("human_approved") is not False
             or pin.get("corpus_sha256")!=digest(chunk_raw)
-            or pin["sha256"]["qa_fact_labels.draft.json"]!=digest(label_raw)
-            or pin["sha256"]["qa_questions.draft.json"]!=digest(question_raw)):
+            or hashes.get(names[0])!=digest(label_raw)
+            or hashes.get(names[1])!=digest(question_raw)):
         raise ValueError("private QA draft pin mismatch")
     chunks=[Chunk.model_validate_json(l) for l in chunk_raw.splitlines()]
     lookup={c.chunk_id:c for c in chunks}
@@ -46,7 +53,24 @@ def load_private_inputs(chunk_raw, label_raw, question_raw, pin_raw):
     qids={q["query_id"] for q in cases}
     if not cases or len(qids)!=len(cases) or len(questions)!=len(cases):
         raise ValueError("duplicate/missing QA cases")
-    if pin.get("cases")!=len(cases) or pin.get("fact_groups")!=sum(len(c["facts"]) for c in cases):
+    if schema=="day5-private-qa-v2.2-pin":
+        counts=pin.get("counts",{})
+        states=Counter(c.get("scoring_state") for c in cases)
+        hold_ids=[c["query_id"] for c in cases if c.get("scoring_state")=="hold"]
+        observation_ids=[c["query_id"] for c in cases if c.get("scoring_state")=="observation_review"]
+        if (not isinstance(counts,dict) or label.get("schema")!="day5-private-qa-v2-draft"
+                or label.get("revision")!="v2.2"
+                or set(states)-{"draft_review","observation_review","hold"}
+                or counts.get("cases")!=len(cases)
+                or counts.get("fact_count")!=sum(len(c["facts"]) for c in cases)
+                or counts.get("review_ready_cases")!=states["draft_review"]
+                or counts.get("review_ready_facts")!=sum(len(c["facts"]) for c in cases if c["scoring_state"]=="draft_review")
+                or counts.get("observation_review_cases")!=states["observation_review"]
+                or counts.get("observation_review_facts")!=sum(len(c["facts"]) for c in cases if c["scoring_state"]=="observation_review")
+                or counts.get("hold_ids")!=hold_ids or counts.get("observation_review_ids")!=observation_ids
+                or any(bool(c.get("exclude_from_automatic_full_evidence_pass"))!=(c["scoring_state"]=="hold") for c in cases)):
+            raise ValueError("QA v2.2 status/count mismatch")
+    elif pin.get("cases")!=len(cases) or pin.get("fact_groups")!=sum(len(c["facts"]) for c in cases):
         raise ValueError("QA count mismatch")
     # Enforce consistency, not truth: the human reviewer still approves labels.
     for q,c in zip(questions,cases,strict=True):
@@ -105,6 +129,8 @@ def evaluate_ranks(chunks,cases,ranks,*,method):
         row={"query_id":c["query_id"],"category":c["category"],"ranked_chunk_ids":ids,
              "fact_groups":len(groups),"expected_status":c["expected_status"],
              "label_caution":c.get("label_caution",False),
+             "scoring_state":c.get("scoring_state","draft_review"),
+             "hold":c.get("scoring_state")=="hold" or bool(c.get("exclude_from_automatic_full_evidence_pass")),
              "missing_anchor_label":bool(c.get("additional_required_source_pages")),
              "scope_violations":[i for i in ids if i not in allowed]}
         for k in (5,20):
@@ -115,10 +141,15 @@ def evaluate_ranks(chunks,cases,ranks,*,method):
                 "all_gold_pages":pages<=observed if pages else None,
                 "missing_chunk_ids":sorted(gold-chosen)}
         out.append(row)
-    scored=[r for r in out if r["fact_groups"]]
+    non_hold=[r for r in out if not r["hold"]]
+    held=[r for r in out if r["hold"]]
+    scored=[r for r in non_hold if r["fact_groups"]]
     measurable=[r for r in scored if not r["missing_anchor_label"]]
     summary={"method":method,"official":False,"answer_accuracy_measured":False,"sdk_calls_by_this_tool":0,
-             "cases":len(out),"answerable_or_partial":len(scored),"no_gold_cases":len(out)-len(scored),
+             "cases":len(out),"non_hold_cases":len(non_hold),"hold_cases":len(held),
+             "hold_fact_groups":sum(r["fact_groups"] for r in held),
+             "observation_review_cases":sum(r["scoring_state"]=="observation_review" for r in non_hold),
+             "answerable_or_partial":len(scored),"no_gold_cases":len(non_hold)-len(scored),
              "fact_groups":sum(r["fact_groups"] for r in scored),"all_pages_measurable_cases":len(measurable),
              "scope_violation_cases":sum(bool(r["scope_violations"]) for r in out),"metrics":{}}
     for k in ("5","20"):
@@ -126,7 +157,7 @@ def evaluate_ranks(chunks,cases,ranks,*,method):
             "all_gold_chunk_cases":sum(r[k]["all_gold_chunks"] for r in scored),
             "complete_fact_groups":sum(r[k]["complete_fact_groups"] for r in scored),
             "all_gold_page_cases_measurable":sum(r[k]["all_gold_pages"] for r in measurable)}
-    return {"summary":summary,"cases":out}
+    return {"summary":summary,"cases":out,"hold_diagnostic":held}
 
 
 def main():

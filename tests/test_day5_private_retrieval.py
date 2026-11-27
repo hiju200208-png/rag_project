@@ -58,3 +58,56 @@ def test_pin_tamper(qa,i):
 def test_invalid_ranks(qa,ranks):
     chunks,cases,_=load_private_inputs(*qa)
     with pytest.raises(ValueError):evaluate_ranks(chunks,cases,ranks,method="synthetic")
+
+
+def v22(qa, *, state="draft_review"):
+    raw, lab, qs, _ = qa
+    labels=json.loads(lab)
+    labels.update(schema="day5-private-qa-v2-draft", revision="v2.2")
+    labels["cases"][0]["scoring_state"]=state
+    if state=="hold":
+        labels["cases"][0]["exclude_from_automatic_full_evidence_pass"]=True
+    lab=enc(labels)
+    pin={"schema":"day5-private-qa-v2.2-pin","official":False,"human_approved":False,
+         "corpus_sha256":digest(raw),"corpus_fingerprint":labels["corpus_fingerprint"],
+         "counts":{"cases":1,"fact_count":1,
+                   "review_ready_cases":int(state=="draft_review"),"review_ready_facts":int(state=="draft_review"),
+                   "observation_review_cases":int(state=="observation_review"),"observation_review_facts":int(state=="observation_review"),
+                   "hold_ids":["local-1"] if state=="hold" else [],
+                   "observation_review_ids":["local-1"] if state=="observation_review" else []},
+         "sha256":{"qa_fact_labels.v2.2.draft.json":digest(lab),"qa_questions.v2.2.draft.json":digest(qs)}}
+    return raw,lab,qs,enc(pin)
+
+
+@pytest.mark.parametrize("state",["draft_review","observation_review","hold"])
+def test_v22_pin_and_hold_separation(qa,state):
+    chunks,cases,_=load_private_inputs(*v22(qa,state=state))
+    report=evaluate_ranks(chunks,cases,{"local-1":["a","b"]},method="synthetic")
+    summary=report["summary"]
+    assert summary["hold_cases"]==int(state=="hold")
+    assert summary["observation_review_cases"]==int(state=="observation_review")
+    assert summary["metrics"]["20"]["complete_fact_groups"]==int(state!="hold")
+    assert len(report["hold_diagnostic"])==int(state=="hold")
+
+
+@pytest.mark.parametrize("i",[0,1,2])
+def test_v22_pin_tamper(qa,i):
+    args=list(v22(qa))
+    args[i]+=b" "
+    with pytest.raises(ValueError):load_private_inputs(*args)
+
+
+def test_v22_hold_count_mismatch(qa):
+    raw,lab,qs,pin=v22(qa,state="hold")
+    p=json.loads(pin)
+    p["counts"]["hold_ids"]=[]
+    with pytest.raises(ValueError):load_private_inputs(raw,lab,qs,enc(p))
+
+
+def test_v22_rejects_promoted_label(qa):
+    raw,lab,qs,pin=v22(qa)
+    l=json.loads(lab)
+    l["human_approved"]=True
+    p=json.loads(pin)
+    p["sha256"]["qa_fact_labels.v2.2.draft.json"]=digest(enc(l))
+    with pytest.raises(ValueError):load_private_inputs(raw,enc(l),qs,enc(p))
