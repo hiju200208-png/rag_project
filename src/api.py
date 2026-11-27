@@ -24,6 +24,7 @@ from src.common.schemas import (
     InvokeResponse,
     Status,
     Usage,
+    runner_citations,
 )
 
 
@@ -81,10 +82,11 @@ def health(manifest: bool = False) -> dict:
 
 def to_runner(r: AgentResult) -> InvokeResponse:
     abstained = r.status in ABSTAIN_STATUSES
+    # 채점 칸 5개는 문서·쪽 단위: 같은 쪽을 두 번 보내지 않고 다음 쪽으로 채운다
     evidence = [] if abstained else [
         Evidence(document_id=c.document_id, pdf_page=c.pdf_page, title=c.document_title,
                  section=c.section, url=c.source_url)
-        for c in r.citations[:5]
+        for c in runner_citations(r.citations)
     ]
     usage = Usage(
         model=GENERATION["model"],
