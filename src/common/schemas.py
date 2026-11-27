@@ -212,9 +212,15 @@ class RequirementSource(BaseModel):
 
     @model_validator(mode="after")
     def validate_scope(self) -> RequirementSource:
+        if not self.requirement_id.strip():
+            raise ValueError("requirement_id must not be blank")
         if self.source_policy == "explicit":
             if self.source_kind is None or self.allowed_document_ids is None:
                 raise ValueError("explicit source must be resolved to a document list")
+            prefix = {"manual": "MAN-", "qsg": "QSG-", "brochure": "BRO-"}[self.source_kind]
+            if any(not doc.startswith(prefix) or not doc[len(prefix):].strip()
+                   for doc in self.allowed_document_ids):
+                raise ValueError("explicit source kind and document ID mismatch")
         elif self.source_policy == "unresolved":
             if self.allowed_document_ids is not None:
                 raise ValueError("unresolved source cannot authorize documents")
@@ -241,6 +247,8 @@ class RequirementEvidence(BaseModel):
 
     @model_validator(mode="after")
     def validate_coverage(self) -> RequirementEvidence:
+        if not self.requirement_id.strip() or not self.reason.strip():
+            raise ValueError("requirement_id and reason must not be blank")
         for ids in (self.candidate_chunk_ids, self.required_chunk_ids,
                     self.available_chunk_ids, self.matched_record_ids, self.missing_facets):
             if len(ids) != len(set(ids)) or any(not x.strip() for x in ids):
@@ -256,6 +264,8 @@ class RequirementEvidence(BaseModel):
             raise ValueError("partial requires available evidence and missing facets")
         if self.state == "missing" and available:
             raise ValueError("missing requires empty available_chunk_ids")
+        if self.state == "unresolved" and available:
+            raise ValueError("unresolved requires empty available_chunk_ids")
         if self.state in {"not_applicable", "not_ready"} and available:
             raise ValueError("unavailable source cannot supply available evidence")
         return self

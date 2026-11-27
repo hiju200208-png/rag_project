@@ -16,6 +16,9 @@ def assert_fixture_contract(data):
     assert [r.requirement_id for r in requirements] == ["R1", "R2"]
     assert [r.allowed_document_ids for r in requirements] == [
         ["BRO-INKJET-T830"], ["MAN-INKJET-CVT830"]]
+    assert [r.source_policy for r in requirements] == ["explicit", "explicit"]
+    assert [r.source_kind for r in requirements] == ["brochure", "manual"]
+    assert [r.requested_unit for r in requirements] == ["ipm", None]
     expected_ids = {r.requirement_id for r in requirements}
 
     def by_requirement(stage):
@@ -31,6 +34,8 @@ def assert_fixture_contract(data):
     assert (s.state, c.state) == ("complete", "partial")
     required = {"mock-bro-value", "mock-bro-note"}
     assert set(s.required_chunk_ids) == set(c.required_chunk_ids) == required
+    assert set(s.candidate_chunk_ids) == set(c.candidate_chunk_ids) == required
+    assert s.matched_record_ids == c.matched_record_ids == ["mock-record"]
     assert set(s.available_chunk_ids) == required
     assert set(c.available_chunk_ids) == {"mock-bro-value"}
     assert set(s.available_chunk_ids) - set(c.available_chunk_ids) == {"mock-bro-note"}
@@ -39,6 +44,8 @@ def assert_fixture_contract(data):
     for r in (search["R2"], context["R2"]):
         assert r.state == "missing" and not r.available_chunk_ids
         assert r.missing_facets == ["procedure"]
+        assert not r.candidate_chunk_ids and not r.required_chunk_ids
+        assert not r.matched_record_ids
 
 
 def test_fixture_roundtrip():
@@ -56,6 +63,12 @@ def test_fixture_roundtrip():
     ("context", 0, "available_chunk_ids", ["mock-bro-value", "mock-bro-note"]),
     ("context", 0, "required_chunk_ids", ["mock-bro-value"]),
     ("context", 0, "missing_facets", ["value"]),
+    ("search", 0, "candidate_chunk_ids", ["mock-bro-value", "mock-bro-note", "mock-foreign"]),
+    ("context", 0, "candidate_chunk_ids", ["mock-bro-value", "mock-foreign"]),
+    ("search", 0, "matched_record_ids", ["mock-foreign-record"]),
+    ("context", 0, "matched_record_ids", ["mock-foreign-record"]),
+    ("context", 1, "candidate_chunk_ids", ["mock-foreign"]),
+    ("search", 1, "matched_record_ids", ["mock-foreign-record"]),
 ])
 def test_fixture_rejects_mislinked_or_wrong_loss(stage, index, field, value):
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -135,3 +148,63 @@ def test_legacy_retrieval_result_unchanged():
     r = RetrievalResult(method="B_hybrid", query="mock")
     assert r.candidates == []
     assert "requirement_evidence" not in r.model_dump()
+
+
+@pytest.mark.parametrize("kind,docs", [
+    ("brochure", ["MAN-INKJET-CVT830"]),
+    ("manual", ["QSG-INKJET-CVT830"]),
+    ("qsg", ["BRO-INKJET-T830"]),
+    ("brochure", ["BRO-INKJET-T830", "MAN-INKJET-CVT830"]),
+    ("brochure", ["BRO-"]),
+])
+def test_explicit_source_rejects_wrong_document_kind(kind, docs):
+    with pytest.raises(ValidationError, match="source kind and document ID mismatch"):
+        RequirementSource(requirement_id="R1", source_policy="explicit",
+                          source_kind=kind, allowed_document_ids=docs)
+
+
+@pytest.mark.parametrize("kind,doc", [
+    ("manual", "MAN-INKJET-CVT830"), ("qsg", "QSG-INKJET-CVT830"),
+    ("brochure", "BRO-INKJET-T830"),
+])
+def test_explicit_source_accepts_matching_kind(kind, doc):
+    assert RequirementSource(requirement_id="R1", source_policy="explicit",
+                             source_kind=kind, allowed_document_ids=[doc]).allowed_document_ids == [doc]
+
+
+@pytest.mark.parametrize("stage", ["search", "context"])
+def test_unresolved_rejects_available_evidence(stage):
+    with pytest.raises(ValidationError, match="unresolved requires empty available_chunk_ids"):
+        RequirementEvidence(requirement_id="R1", stage=stage, state="unresolved",
+                            candidate_chunk_ids=["v"], required_chunk_ids=["v"],
+                            available_chunk_ids=["v"], reason="ambiguous")
+
+
+@pytest.mark.parametrize("stage", ["search", "context"])
+def test_unresolved_keeps_diagnostic_candidates(stage):
+    result = RequirementEvidence(requirement_id="R1", stage=stage, state="unresolved",
+                                 candidate_chunk_ids=["v"], reason="ambiguous")
+    assert result.candidate_chunk_ids == ["v"] and not result.available_chunk_ids
+
+
+@pytest.mark.parametrize("blank", [" ", "\t\n", "\u3000"])
+def test_blank_requirement_id_and_reason(blank):
+    with pytest.raises(ValidationError, match="must not be blank"):
+        RequirementSource(requirement_id=blank, source_policy="any")
+    with pytest.raises(ValidationError, match="must not be blank"):
+        RequirementEvidence(requirement_id=blank, stage="search", state="missing", reason="mock")
+    with pytest.raises(ValidationError, match="must not be blank"):
+        RequirementEvidence(requirement_id="R1", stage="context", state="missing", reason=blank)
+
+
+@pytest.mark.parametrize("index,fields", [
+    (0, {"source_policy": "any", "source_kind": None}),
+    (1, {"source_policy": "any", "source_kind": None}),
+    (0, {"requested_unit": "ppm"}),
+    (1, {"requested_unit": "ipm"}),
+])
+def test_fixture_rejects_changed_source_policy_or_unit(index, fields):
+    data = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    data["requirements"][index].update(fields)
+    with pytest.raises(AssertionError):
+        assert_fixture_contract(data)
