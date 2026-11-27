@@ -407,3 +407,19 @@ def test_thousands_comma_before_korean_unit():
     assert fj.quantities("1,200 dpi, 3 매") == [((1200.0,), "dpi"), ((3.0,), "sheet")]
     f = {"model": A, "item": "출력량", "expected": "3,300매", "unit": "매"}
     assert verdicts(case([f]), f"{A}의 출력량은 4,300매입니다.") == ["WRONG_VALUE"]
+
+
+def test_question_text_must_match_label():
+    lab = {**case([SPEED], question=f"{A}의 흑백 인쇄 속도는?"), "label_source": "facts"}
+    same = {**row(f"{A}의 흑백 인쇄 속도는 최대 12.0 ipm입니다."), "question": f"{A}의  흑백 인쇄 속도는 ?"}
+    changed = {**same, "question": f"{A}의 컬러 인쇄 속도는?"}
+    ok = fj.judge_run([lab], [same])[0]
+    assert ok["question_check"] == "match" and ok["facts"][0]["verdict"] == "CORRECT"
+    skip = fj.judge_run([lab], [changed])
+    assert skip[0]["question_check"] == "mismatch" and skip[0]["facts"] == [] and skip[0]["skipped"]
+    s = fj.summarize(skip)
+    assert s["skipped_question_mismatch"] == ["T-1"] and s["cases"] == 0 and s["facts"] == 0
+    forced = fj.judge_run([lab], [changed], allow_question_mismatch=True)[0]
+    assert forced["question_check"] == "mismatch" and forced["facts"][0]["verdict"] == "CORRECT"
+    nq = fj.judge_run([lab], [row("x")])[0]
+    assert nq["question_check"] == "unchecked" and fj.summarize([nq])["question_unchecked"] == ["T-1"]
