@@ -447,3 +447,34 @@ def analyze_sources(question: str, *, documents: list[dict],
     unassigned = tuple(f for f in risks if f not in assigned)
     return SourceQuery(legacy, tuple(replace(r, unresolved_facets=tuple(dict.fromkeys(
         (*unreviewed_facets(r.requirement.clause), *unassigned)))) for r in out))
+
+
+def analyze_independent_sources(question: str, *, documents: list[dict],
+                                analyzer: Callable[[str], QueryAnalysis] = analyze) -> SourceQuery:
+    """Recover independent explicit clauses from a blocked global analysis.
+    Only explicit semicolon/newline boundaries; no pronoun or source inheritance.
+    Keep blocked clauses visible. Do not reinterpret cross-clause relations.
+    """
+    original = analyze_sources(question,documents=documents,analyzer=analyzer)
+    parts = [p.strip() for p in re.split(r"[;\n]+",question) if p.strip()]
+    if (not original.reasons or len(parts)<2 or len(parts)>MAX_REQUIREMENTS
+            or re.search(r"비교|차이|같은|동시에|함께|둘\s*다|각각|위의|앞의|이\s*모델|그\s*모델|대신|또는|혹은",question)
+            or any(not _SOURCE.search(p) for p in parts)):
+        return original
+    out = []
+    for part in parts:
+        a = analyze_sources(part,documents=documents,analyzer=analyzer)
+        if a.legacy_passthrough or not a.requirements or not a.legacy.requested_models:
+            return original
+        for scoped in a.requirements:
+            rid=f"R{len(out)+1}"
+            src=scoped.source.model_copy(update={"requirement_id":rid})
+            facets=scoped.unresolved_facets
+            if a.reasons:
+                src=RequirementSource(requirement_id=rid,source_policy="unresolved")
+                facets=tuple(dict.fromkeys((*facets,*(f"analysis:{x}" for x in a.reasons))))
+            out.append(replace(scoped,requirement=replace(scoped.requirement,requirement_id=rid),
+                               source=src,unresolved_facets=facets))
+    if len(out)>MAX_REQUIREMENTS or all(x.source.source_policy=="unresolved" for x in out):
+        return original
+    return SourceQuery(original.legacy,tuple(out))

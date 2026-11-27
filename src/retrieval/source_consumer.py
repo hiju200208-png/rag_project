@@ -13,6 +13,7 @@ from src.retrieval.source_query import SourceQuery
 from src.retrieval.source_search import ScopedSearch, search_requirement_with
 from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, SpecSelection
 from src.retrieval.structure_loader import Bundle
+from src.retrieval.source_reviewed_registry import ReviewedTextBinding
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,7 @@ class SourceConsumerCandidate:
 
 
 def prepare_source_consumer_candidate(
-    analysis: SourceQuery, *, bindings: Mapping[str, ReviewedSpecBinding],
+    analysis: SourceQuery, *, bindings: Mapping[str, ReviewedSpecBinding | ReviewedTextBinding],
     bundle: Bundle, store: ChunkStore, ready_document_ids: Collection[str],
     bm25, vector, embed: Callable[[str], np.ndarray], max_chunks: int, k: int = 20,
     pin: EvidencePin | None = None,

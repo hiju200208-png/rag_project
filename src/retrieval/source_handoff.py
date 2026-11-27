@@ -10,6 +10,7 @@ from src.retrieval.source_query import SourceQuery
 from src.retrieval.source_facets import unreviewed_facets
 from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, SpecSelection, select_spec
 from src.retrieval.structure_loader import Bundle
+from src.retrieval.source_reviewed_registry import ReviewedTextBinding, select_reviewed_text
 
 
 @dataclass(frozen=True)
@@ -21,7 +22,7 @@ class OfflineSourceHandoff:
 
 
 def rehearse_source_handoff(analysis: SourceQuery, *,
-                            bindings: Mapping[str, ReviewedSpecBinding], bundle: Bundle,
+                            bindings: Mapping[str, ReviewedSpecBinding | ReviewedTextBinding], bundle: Bundle,
                             store: ChunkStore, ready_document_ids: Collection[str],
                             context_chunks: Sequence[Chunk],
                             pin: EvidencePin | None = None) -> OfflineSourceHandoff:
@@ -44,9 +45,16 @@ def rehearse_source_handoff(analysis: SourceQuery, *,
     selections, search, context = [], [], []
     for scoped in analysis.requirements:
         rid = scoped.requirement.requirement_id
-        sel = (SpecSelection(rid, "unresolved", "query_analysis_unresolved", missing_facets=tuple(dict.fromkeys((*scoped.unresolved_facets, *unreviewed_facets(scoped.requirement.clause))))) if analysis.reasons else
-               select_spec(scoped, bindings.get(rid), bundle=bundle, store=store,
-                           ready_document_ids=ready_document_ids, pin=pin))
+        b = bindings.get(rid)
+        if analysis.reasons:
+            sel = SpecSelection(rid, "unresolved", "query_analysis_unresolved",
+                missing_facets=tuple(dict.fromkeys((*scoped.unresolved_facets, *unreviewed_facets(scoped.requirement.clause)))))
+        elif isinstance(b, ReviewedTextBinding):
+            sel = select_reviewed_text(scoped,b,bundle=bundle,store=store,
+                                      ready_document_ids=ready_document_ids,pin=pin)
+        else:
+            sel = select_spec(scoped,b,bundle=bundle,store=store,
+                              ready_document_ids=ready_document_ids,pin=pin)
         selections.append(sel)
         if sel.group is None:
             for stage, output in (("search", search), ("context", context)):

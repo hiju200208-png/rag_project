@@ -27,6 +27,7 @@ class ReviewedSpecBinding:
     item: str
     conditions: tuple[str, ...]
     fact: FactRequirement
+    covered_facets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,8 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     if not ready or (source.source_policy == "explicit" and ready != set(docs)):
         return result("not_ready", "required_document_not_verified")
     # Do not promote partially understood user conditions into verified facts.
-    if risks:
+    if risks and (binding is None or set(binding.covered_facets) != set(risks)
+                  or any(x.partition(":")[0] not in {"media", "environment"} for x in risks)):
         return result("unresolved", "unreviewed_request_facets", missing_facets=risks)
     is_spec = bool({"spec", "numeric_range"}.intersection(req.intents))
     is_support = ("support" in req.intents and req.answer_type == "yes_no"
@@ -171,4 +173,10 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
                          if chunk.pdf_page <= p <= (chunk.pdf_page_end or chunk.pdf_page))
         if pages != set(record.source_pages):
             return result("unresolved", "anchor_page_mismatch")
-    return result("candidate", "offline_spec_group_only", group)
+    if risks:
+        # A reviewed mapping may cover literal media/environment conditions,
+        # but must not silently infer policy, guarantees or other risk types.
+        condition = group.fact.condition_text or ""
+        if any(f.partition(":")[2].casefold() not in condition.casefold() for f in risks):
+            return result("unresolved", "literal_condition_evidence_missing", missing_facets=risks)
+    return SpecSelection(rid, "candidate", "offline_spec_group_only", group)

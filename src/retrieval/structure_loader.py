@@ -230,7 +230,8 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
             models = _strings(r.get("applicable_models"), "models")
             _require(set(models) <= set(metadata["target_models"]), "model_outside_document")
             ctype = _text(r.get("content_type"), "content_type")
-            _require(ctype in ({"table_row", "footnote"} if v2 else _TYPES), "invalid_content_type")
+            allowed_types = {"table_row", "footnote"} if v2 else (_TYPES | {"support_statement"} if atomic else _TYPES)
+            _require(ctype in allowed_types, "invalid_content_type")
             pages = _pages(r.get("source_pages"), maximum)
             if v2:
                 anchors = (_text(r.get("parent_chunk_id"), "parent_chunk_id"),)
@@ -252,7 +253,7 @@ def validate_bundle(raw: bytes, chunks: Sequence, *, corpus_fingerprint: str,
                     _text(r.get("reviewer"), "reviewer")
                     _text(r.get("review_reason"), "review_reason")
                     _require(bool(anchors), "missing_anchor")
-                    if ctype in {"table_cell", "figure_fact"}:
+                    if ctype in {"table_cell", "figure_fact", "support_statement"}:
                         _text(r.get("value_text"), "value_text")
                 spans = _spans(r.get("source_spans"), maximum)
                 _require(tuple(sorted({s.pdf_page for s in spans})) == pages, "span_page_mismatch")
