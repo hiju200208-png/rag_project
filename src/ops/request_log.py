@@ -47,11 +47,10 @@ def question_fingerprint(question: str) -> str:
 
 def build_record(*, question: str, request_id: str | None, commit: str, http_status: int, result,
                  grounding_failure: bool, latency_ms: float, retrieval_trace: dict | None = None,
-                 usage_audit_id: str | None = None) -> dict:
+                 usage_audit_id: str | None = None, evidence=None) -> dict:
     m = result.metrics
-    # evidence는 Runner 응답(api.to_runner)과 같은 쪽: 보류면 없음, 아니면 문서·쪽이 다른 앞 5개.
-    # evidence_chunk_ids는 그 쪽들의 인용 청크를 모두 남긴다 (readiness가 청크 단위로 필수 근거를 대조).
-    sent = [] if result.status in ABSTAIN_STATUSES else runner_citations(result.citations)
+    sent = (evidence if evidence is not None else
+            ([] if result.status in ABSTAIN_STATUSES else runner_citations(result.citations)))
     sent_pages = {(c.document_id, c.pdf_page) for c in sent}
     sent_chunks = [c for c in result.citations if (c.document_id, c.pdf_page) in sent_pages]
     return {

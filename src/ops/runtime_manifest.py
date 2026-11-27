@@ -11,6 +11,7 @@ from pathlib import Path
 from src.common import config
 from src.data import structure_g03
 from src.data.verify_sources import sha256
+from src.generation.sdk_options import generation_options
 from src.retrieval import indexing, runtime
 from src.retrieval.corpus import chunks_fingerprint, evidence_fingerprint
 from src.retrieval.structure_loader import load_structure_bundle
@@ -26,6 +27,11 @@ def _git(*args: str) -> str | None:
 
 def _settings(method: str, backend: str, prompt_hash: str) -> dict:
     base = config.RETRIEVAL[method].get("base", method)
+    try:
+        sdk_policy = {"state": "configured", "initial": generation_options(config.GENERATION, "initial"),
+                      "followup": generation_options(config.GENERATION, "grounding_retry")}
+    except ValueError:
+        sdk_policy = {"state": "invalid_configuration"}
     return {
         "index": backend,
         "model": config.GENERATION["model"],
@@ -34,6 +40,7 @@ def _settings(method: str, backend: str, prompt_hash: str) -> dict:
         "prompt_version": config.GENERATION["prompt_version"],
         "retrieval": {key: config.RETRIEVAL[key] for key in {method, base}},
         "generation": {key: val for key, val in config.GENERATION.items() if key != "models"},
+        "generation_sdk_policy": sdk_policy,
         "embedding": {key: config.EMBEDDING[key] for key in ("query_timeout_s", "query_max_retries")},
         "cache": "answer_cache_off",
         "timeout_s": config.TIMEOUT_SECONDS,
@@ -110,6 +117,8 @@ def snapshot() -> dict:
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             issues.append(f"index_check_failed:{type(exc).__name__}")
     settings = _settings(method, backend, prompt_hash)
+    if settings["generation_sdk_policy"]["state"] == "invalid_configuration":
+        issues.append("invalid_generation_sdk_options")
     from src.generation import claim_recovery, integration
 
     packing = integration.packing_requested()
@@ -145,6 +154,8 @@ def snapshot() -> dict:
                    "condition_reasoning": integration.enabled() and config.GENERATION.get("day4_condition_reasoning", False),
                    "typed_tables": integration.enabled() and config.GENERATION.get("day4_typed_tables", False),
                    "local_lexical_coverage": integration.enabled() and config.GENERATION.get("day4_lexical_coverage", False),
+                   "requirement_coverage": config.GENERATION.get("rev7_requirement_coverage") is True,
+                   "shared_model_scope": config.GENERATION.get("rev7_shared_model_scope") is True,
                    "rerank": method == "C_rerank",
                    "query_decomposition": config.RETRIEVAL[base].get("query_decomposition", False),
                    "adaptive_retrieval": config.RETRIEVAL[base].get("adaptive_retrieval", False)},

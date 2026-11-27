@@ -7,6 +7,7 @@ from src.common import config
 from src.common.schemas import Candidate, Chunk, RetrievalResult, Status
 from src.generation import answer as generation
 from src.retrieval import adaptive, base, multi_query
+from tests.chunk_index import patch_chunk_index
 
 MODEL = "DCP-T830DW"
 QUERY = f"{MODEL} 인쇄 속도와 해상도는?"
@@ -111,6 +112,7 @@ def test_answer_uses_adaptive_prefix_and_preserves_official_limits(monkeypatch, 
     search = base.SearchOutcome(result=result, context_decision=adaptive.ContextDecision(8, "test", ()))
     monkeypatch.setattr(base, "retrieve_detailed", lambda *a, **kw: search)
     got = []
+    patch_chunk_index(monkeypatch, [chunk])
     monkeypatch.setattr(base, "get_chunks", lambda selected: got.extend(selected) or [chunk])
     monkeypatch.setattr(generation, "_call_llm", lambda _: generation.LlmReply("해상도 600 dpi [c7]", 10, 3))
     limits = []

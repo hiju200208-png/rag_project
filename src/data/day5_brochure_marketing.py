@@ -73,6 +73,38 @@ def _text(page, rect) -> str:
     return "\n".join(out)
 
 
+def regions(pdf, doc_id, table_notes):
+    """Yield original paragraphs with the source page for each printed note."""
+    for did, page_no, rect, models, title in REGIONS:
+        if did != doc_id:
+            continue
+        page = pdf[page_no - 1]
+        text = _text(page, rect)
+        if len(text) < 8:
+            raise ValueError(f"빈 브로슈어 영역: {doc_id} {page_no}쪽 {title}")
+        attached = []
+        if doc_id == "BRO-INKJET-T830":
+            for label in dict.fromkeys(_MARK.findall(text)):
+                matches = [(p, data[label]) for p, data in table_notes.items() if label in data]
+                if len(matches) != 1:
+                    raise ValueError(f"각주를 식별할 수 없음: {doc_id} {label}")
+                p, body = matches[0]
+                attached.append((p, label, body))
+        else:
+            for label in dict.fromkeys(_STAR.findall(text)):
+                definitions = []
+                for block in page.get_text("blocks"):
+                    if block[6] == 0 and block[4].lstrip().startswith("*"):
+                        definitions.extend(line.strip() for line in block[4].splitlines()
+                                           if line.strip().startswith(label + " "))
+                if len(definitions) != 1:
+                    raise ValueError(f"각주를 식별할 수 없음: {doc_id} {page_no}쪽 {label}")
+                attached.append((page_no, label, definitions[0][len(label):].strip()))
+        if len(models) > 1:
+            title = "시리즈 공통 소개 > " + title
+        yield page_no, models, SECTION + " > " + title, text, attached
+
+
 def build(chunk_lines: list[str], facts: dict, raw_dir: Path, ledger: dict | None = None) -> list[str]:
     docs = {d["document_id"]: d for d in metadata()["documents"]}
     existing = [json.loads(x) for x in chunk_lines]

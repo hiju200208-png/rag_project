@@ -1,22 +1,17 @@
 """Runner 응답 계약 검사 (API 규격 v2, 2026-11-22 개정).
 
-규칙은 PR #3 src/ops/check_endpoint.py와 같다. 두 파일이 병합되면 공통 상수는 config.py로 모은다.
+공지에 등록된 문서·인용 쪽 검사는 src.ops.check_endpoint와 공유한다.
 issues는 (level, message) 목록. level = "fail"(그 문항 0점 위험) | "warn"(점수 손해 가능).
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
-from src.common.config import DOC_INKJET, DOC_LASER, EVIDENCE_SCORED, MAX_RETRIEVED_CHUNK_IDS
+from src.common.config import DATA_DIR, EVIDENCE_SCORED, MAX_RETRIEVED_CHUNK_IDS
 
-OFFICIAL_DOCS = {
-    DOC_INKJET,
-    DOC_LASER,
-    "QSG-INKJET-CVT830",
-    "QSG-LASER-CVL2480",
-    "BRO-INKJET-T830",  # Day-5 BROTHER10-PUBLIC-v3 (공지 #735)
-    "BRO-LASER-L2805",
-}
+DOCUMENT_PROFILES = {"v2": "2026-11-26", "v3": "2026-11-27"}
 GENERATION_MODEL = "gpt-6-luna"  # 공식 평가 모델 (PR #3 기준, 공지로 재확인)
 EMBEDDING_MODEL = "text-embedding-3-small"
 KST = timezone(timedelta(hours=9))
@@ -29,7 +24,33 @@ def usage_required(now: datetime | None = None) -> bool:
     return (now or datetime.now(KST)) >= USAGE_REQUIRED_FROM
 
 
-def validate(body: dict, headers: dict | None = None, *, strict_usage: bool | None = None) -> list[Issue]:
+@lru_cache(maxsize=2)
+def _document_pages(profile: str) -> dict[str, int]:
+    notice = DATA_DIR / "notices" / f"{DOCUMENT_PROFILES[profile]}.json"
+    documents = json.loads(notice.read_text(encoding="utf-8"))["documents"]
+    return {doc_id: spec["pages"] for doc_id, spec in documents.items()}
+
+
+def citation_issues(evidence: list, document_profile: str) -> list[Issue]:
+    pages = _document_pages(document_profile)
+    issues: list[Issue] = []
+    for i, item in enumerate(evidence):
+        doc = item.get("document_id") if isinstance(item, dict) else None
+        if not isinstance(doc, str) or doc not in pages:
+            issues.append(("fail", f"evidence[{i}].document_id가 공식 문서 ID가 아님 ({document_profile}): {item}"))
+            continue
+        page = item.get("pdf_page")
+        if page is not None and (type(page) is not int or page < 1):
+            issues.append(("fail", f"evidence[{i}].pdf_page는 1 이상 정수 또는 null: {page!r}"))
+        elif page is not None and document_profile == "v3" and page > pages[doc]:
+            issues.append(("fail", f"evidence[{i}].pdf_page가 {doc}의 실제 {pages[doc]}쪽을 초과: {page}"))
+        elif page is None and i < EVIDENCE_SCORED:
+            issues.append(("warn", f"evidence[{i}].pdf_page 없음 → 문서 일치만 인정"))
+    return issues
+
+
+def validate(body: dict, headers: dict | None = None, *, strict_usage: bool | None = None,
+             document_profile: str = "v2") -> list[Issue]:
     issues: list[Issue] = []
     strict = usage_required() if strict_usage is None else strict_usage
 
@@ -50,15 +71,7 @@ def validate(body: dict, headers: dict | None = None, *, strict_usage: bool | No
     if not isinstance(evidence, list):
         issues.append(("fail", "evidence는 배열이어야 함 (근거 없으면 [])"))
     else:
-        for i, e in enumerate(evidence):
-            if not isinstance(e, dict) or e.get("document_id") not in OFFICIAL_DOCS:
-                issues.append(("fail", f"evidence[{i}].document_id가 공식 문서 ID가 아님: {e}"))
-                continue
-            page = e.get("pdf_page")
-            if page is not None and (not isinstance(page, int) or isinstance(page, bool) or page < 1):
-                issues.append(("fail", f"evidence[{i}].pdf_page는 1 이상 정수 또는 null: {page!r}"))
-            elif page is None and i < EVIDENCE_SCORED:
-                issues.append(("warn", f"evidence[{i}].pdf_page 없음 → 문서 일치만 인정"))
+        issues.extend(citation_issues(evidence, document_profile))
         if abstained is True and evidence:
             issues.append(("warn", "abstained=true인데 evidence가 있음 (거부면 [])"))
         if abstained is False and not evidence:

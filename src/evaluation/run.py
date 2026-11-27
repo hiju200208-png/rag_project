@@ -132,23 +132,23 @@ def make_run_id(config: str, llm: str | None, note: str | None) -> str:
 
 
 # ------------------------------------------------------------------ 실행
-def run_one(endpoint: str, q: dict, run_id: str, config: str) -> dict:
+def run_one(endpoint: str, q: dict, run_id: str, config: str, *, document_profile: str = "v2") -> dict:
     out = invoke(endpoint, q["question"], request_id=f"{run_id}:{q['query_id']}")
     body = out.body or {}
-    issues = contract.validate(body, out.headers) if out.ok else []
+    issues = contract.validate(body, out.headers, document_profile=document_profile) if out.ok else []
     return {
         "run_id": run_id, "config": config, "query_id": q["query_id"], "type": q.get("type"),
         "question": q["question"], "answerable": q.get("answerable", True),
         "kind": out.kind, "http_status": out.http_status, "attempts": out.attempts,
         "latency_ms": out.latency_ms, "size_bytes": out.size_bytes, "error": out.error,
-        "contract_issues": issues, "contract_fail": contract.has_fail(issues),
+        "contract_issues": issues, "contract_fail": contract.has_fail(issues), "document_profile": document_profile,
         "answer": body.get("answer"), "abstained": body.get("abstained", False),
         "evidence": body.get("evidence"), "retrieved_chunk_ids": body.get("retrieved_chunk_ids"),
         "usage": body.get("usage"),
     }
 
 
-def attach_scores(rows: list[dict], questions: dict[str, dict]) -> None:
+def attach_scores(rows: list[dict], questions: dict[str, dict], *, document_profile: str | None = None) -> None:
     ids = [r.get("query_id") for r in rows]
     if any(not isinstance(qid, str) or qid not in questions for qid in ids):
         raise ValueError("log contains a missing or unknown query_id")
@@ -156,6 +156,16 @@ def attach_scores(rows: list[dict], questions: dict[str, dict]) -> None:
         raise ValueError("log contains duplicate query_id values")
     for r in rows:
         question = questions[r["query_id"]]
+        if document_profile and document_profile != r.get("document_profile", "v2"):
+            # 원본 헤더는 로그에 없다. 인용 항목만 다시 검사하고 다른 계약 실패는 보존한다.
+            if r.get("kind") == "ok" and isinstance(r.get("evidence"), list):
+                old = r.get("contract_issues", [])
+                if r.get("contract_fail") and not contract.has_fail(old):
+                    raise ValueError(f"{r['query_id']}: cannot revalidate a contract failure without its reason")
+                issues = [(level, msg) for level, msg in old if not msg.startswith("evidence[")]
+                issues.extend(contract.citation_issues(r["evidence"], document_profile))
+                r.update(contract_issues=issues, contract_fail=contract.has_fail(issues))
+            r["document_profile"] = document_profile
         r["answerable"] = question.get("answerable", True)
         r["scores"] = metrics.score_item(question, r)
 
@@ -186,7 +196,7 @@ def _fmt(v: float | None, pct: bool = True) -> str:
 def print_summary(sm: dict) -> None:
     lat = sm["latency_ms"]
     print("\n[요약]")
-    print(f"  추정 공식 점수(Composite) : {_fmt(sm['composite_estimate'], pct=False)}  (= 100×(0.7×Answer+0.3×Evidence), 내부 추정)")
+    print(f"  로컬 기본 점수(Composite) : {_fmt(sm['composite_estimate'], pct=False)}  (= 100×(0.7×Answer+0.3×Evidence))")
     print(f"  Answer Accuracy           : {_fmt(sm['answer_accuracy'])}"
           + (f"  ※ 자동 채점 못 한 문항 {sm['answer_unscored']}개 제외" if sm["answer_unscored"] else ""))
     print(f"  Evidence Accuracy         : {_fmt(sm['evidence_accuracy'])}  (n={sm['evidence_n']})")
@@ -224,8 +234,10 @@ def save(rows: list[dict], summary: dict, meta: dict) -> Path:
     return log_path
 
 
-def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None,
-        questions_path: Path | None = None, *, verify_runtime: bool = False) -> tuple[list, dict, Path]:
+def run(
+    endpoint: str, questions: list[dict], config: str, llm: str | None, note: str | None,
+    questions_path: Path | None = None, *, verify_runtime: bool = False, document_profile: str = "v2",
+) -> tuple[list, dict, Path]:
     run_id = make_run_id(config, llm, note)
     print(f"[실행] {run_id}  →  {endpoint}  ({len(questions)}문항, 문항당 60초·조건부 재시도 1회)")
     runtime_start = verify_server_runtime(endpoint, config, llm) if verify_runtime else None
@@ -236,7 +248,7 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
     qmap = {q["query_id"]: q for q in questions}
     rows = []
     for q in questions:  # Runner처럼 한 문항씩 순서대로
-        r = run_one(endpoint, q, run_id, config)
+        r = run_one(endpoint, q, run_id, config, document_profile=document_profile)
         r["scores"] = metrics.score_item(q, r)
         rows.append(r)
         print(_line(r), flush=True)
@@ -247,7 +259,7 @@ def run(endpoint: str, questions: list[dict], config: str, llm: str | None, note
     summary = metrics.summarize(rows)
     meta = {"run_id": run_id, "endpoint": endpoint, "config": config, "llm": llm, "note": note,
             # commit = 평가를 돌린 작업 폴더, server_commit = 실제로 답한 서버 (시작·끝이 같을 때만 값)
-            "commit": local_commit,
+            "commit": local_commit, "document_profile": document_profile,
             "server_commit_start": commit_start, "server_commit_end": commit_end,
             "server_commit": commit_start if commit_start and _same_commit(commit_start, commit_end) else None,
             "questions_file": str(questions_path) if questions_path else None,
@@ -279,10 +291,10 @@ def read_log(path: Path) -> list[dict]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def rescore(log_path: Path, questions_path: Path) -> None:
+def rescore(log_path: Path, questions_path: Path, *, document_profile: str | None = None) -> None:
     qmap = {q["query_id"]: q for q in load_questions(questions_path)}
     rows = read_log(log_path)
-    attach_scores(rows, qmap)
+    attach_scores(rows, qmap, document_profile=document_profile)
     for r in rows:
         print(_line(r))
     print_summary(metrics.summarize(rows))
@@ -299,16 +311,18 @@ def main() -> None:
     p.add_argument("--questions", type=Path, default=QUESTIONS_PATH)
     p.add_argument("--only", default=None, help="쉼표로 구분한 query_id")
     p.add_argument("--rescore", type=Path, default=None, help="저장된 로그를 questions.json 기준으로 다시 채점")
+    p.add_argument("--document-profile", choices=contract.DOCUMENT_PROFILES,
+                   help="인용 문서 범위 (새 실행 기본 v2, 재채점은 원래 범위 유지)")
     a = p.parse_args()
 
     if a.rescore:
-        rescore(a.rescore, a.questions)
+        rescore(a.rescore, a.questions, document_profile=a.document_profile)
         return
     if not a.endpoint:
         p.error("--endpoint가 필요합니다")
     only = set(a.only.split(",")) if a.only else None
     run(a.endpoint, load_questions(a.questions, only), a.config, a.llm, a.note,
-        questions_path=a.questions, verify_runtime=a.verify_runtime)
+        questions_path=a.questions, verify_runtime=a.verify_runtime, document_profile=a.document_profile or "v2")
 
 
 if __name__ == "__main__":

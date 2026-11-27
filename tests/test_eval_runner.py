@@ -140,9 +140,76 @@ def test_unjust_refusal_is_wrong_and_excluded_from_evidence():
     assert s["answer"] == 0.0 and s["unjust_refusal"] and s["evidence"] is None
 
 
+@pytest.mark.parametrize("profile,expected_n,expected_evidence,expected_composite", [
+    ("v2", 1, 1.0, 65.0), ("v3", 2, 0.5, 50.0),
+])
+def test_evidence_and_composite_use_the_same_profile(profile, expected_n, expected_evidence, expected_composite):
+    q = {"answerable": True, "gold_evidence": GOLD, "key_facts": ["fixture"]}
+    rows = [_row(answer="fixture", evidence=GOLD), _row(abstained=True)]
+    for row in rows:
+        row["document_profile"] = profile
+        row["scores"] = metrics.score_item(q, row)
+    assert rows[1]["scores"]["evidence"] == (0.0 if profile == "v3" else None)
+    for saved_evidence in (rows[1]["scores"]["evidence"], None):
+        rows[1]["scores"]["evidence"] = saved_evidence
+        sm = metrics.summarize(rows)
+        assert (sm["answer_accuracy"], sm["evidence_n"], sm["evidence_accuracy"]) == (0.5, expected_n, expected_evidence)
+        assert sm["composite_estimate"] == pytest.approx(expected_composite)
+
+
 def test_correct_refusal_scores_one():
     s = metrics.score_item({"answerable": False}, _row(answerable=False, abstained=True))
     assert s["answer"] == 1.0 and s["abstain_ok"]
+
+
+def test_rescore_citations_preserves_unrelated_contract_failure():
+    from src.evaluation.run import attach_scores
+
+    evidence = [{"document_id": "BRO-INKJET-T830", "pdf_page": 7}]
+    old = [("fail", "evidence[0].document_id mismatch"), ("fail", "invalid Content-Type")]
+    row = _row(query_id="B", answer="fixture", evidence=evidence, contract_fail=True, contract_issues=old)
+    questions = {"B": {"answerable": True, "key_facts": ["fixture"], "gold_evidence": evidence}}
+    attach_scores([row], questions, document_profile="v3")
+    assert row["contract_fail"] and row["contract_issues"] == [old[1]]
+    row.update(contract_fail=False, contract_issues=[])
+    attach_scores([row], questions, document_profile="v2")
+    assert row["contract_fail"]
+    attach_scores([row], questions, document_profile="v3")
+    assert not row["contract_fail"] and row["scores"]["evidence"] == 1
+
+
+def test_run_and_saved_v3_rescore_use_answerable_denominator(monkeypatch, tmp_path, capsys):
+    import json
+
+    from src.evaluation import run
+    from src.evaluation.runner_client import InvokeOutcome
+
+    questions = [{"query_id": qid, "question": qid, "answerable": True,
+                  "gold_evidence": GOLD, "key_facts": ["fixture"]} for qid in ("a", "b")]
+
+    def simulate(endpoint, question, request_id):
+        abstained = question == "b"
+        return InvokeOutcome(kind="ok", attempts=1, headers={"Content-Type": "application/json"}, body={
+            "answer": "unknown" if abstained else "fixture", "abstained": abstained,
+            "evidence": [] if abstained else GOLD,
+            "usage": {"model": "gpt-6-luna", "embedding_model": "text-embedding-3-small", "cache_hit": False,
+                      "input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+        })
+
+    monkeypatch.setattr(run, "invoke", simulate)
+    monkeypatch.setattr(run, "server_commit", lambda _: "abc1234")
+    monkeypatch.setattr(run, "RUNS_DIR", tmp_path)
+    monkeypatch.setattr(run, "SCORES_CSV", tmp_path / "summary.csv")
+    source = tmp_path / "questions.json"
+    source.write_text(json.dumps(questions), encoding="utf-8")
+    rows, summary, log = run.run("local-mock", questions, "B_hybrid", None, None, source, document_profile="v3")
+    assert [r["scores"]["evidence"] for r in rows] == [1.0, 0.0]
+    assert summary["answer_accuracy"] == summary["evidence_accuracy"] == 0.5
+    assert summary["composite_estimate"] == 50.0 and summary["evidence_n"] == 2
+    capsys.readouterr()
+    run.rescore(log, source)
+    text = capsys.readouterr().out
+    assert "50.0%  (n=2)" in text and "50.0  (= 100" in text
 
 
 def test_failure_scores_zero_but_stays_in_denominator():

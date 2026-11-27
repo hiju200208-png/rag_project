@@ -13,6 +13,7 @@ import importlib
 import json
 import os
 import subprocess
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,7 +21,7 @@ from unittest.mock import patch
 from src.common import config, usage_audit
 from src.common.model_codes import extract
 from src.common.schemas import ABSTAIN_STATUSES, ERROR_STATUSES
-from src.generation import integration
+from src.generation import brochure_context, coverage_context, integration
 from src.generation.answer import _context, _context_limit, _select_context
 from src.retrieval import runtime, telemetry
 from src.retrieval.corpus import chunks_fingerprint
@@ -35,7 +36,8 @@ def run_manifest(bundle):
     settings = config.GENERATION
     safe_keys = {"provider", "model", "prompt_version", "temperature", "timeout_s",
                  "max_completion_tokens", "max_context_chunks",
-                 "max_context_chunks_comparison", "max_retries"}
+                 "max_context_chunks_comparison", "max_retries", "rev6_coverage_context",
+                 "rev6_compact_header", "rev7_shared_model_scope"}
     return {
         "git_sha": git("rev-parse", "HEAD"),
         "tracked_worktree_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
@@ -61,6 +63,7 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
     answer_module = importlib.import_module("src.generation.answer")
     from src.retrieval import base
 
+    render = partial(_context, requested_models=models)
     prompts = []
 
     def fake_create(**kwargs):
@@ -82,6 +85,7 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
     events = []
     with (patch.object(base, "retrieve", return_value=retrieval),
           patch.object(base, "retrieve_detailed", return_value=detailed),
+          patch.object(runtime, "store", return_value=store),
           patch.object(base, "get_chunks", side_effect=store.get_many),
           patch.object(answer_module, "_context_limit", return_value=limit),
           patch.object(answer_module, "_client", return_value=client),
@@ -104,7 +108,7 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
             raise ValueError("SDK prompt hash mismatch")
         # A fragment in the question is not evidence. Verify the exact
         # original Context text against the observed context hash and prompt.
-        rendered = _context(store.get_many(attempt["chunk_ids"]))
+        rendered = render(store.get_many(attempt["chunk_ids"]))
         exact = (hashlib.sha256(rendered.encode("utf-8")).hexdigest() == attempt["content_sha256"]
                  and rendered in prompt)
         if not exact and attempt["policy"] in {"baseline", "scoped_original", "compound_ranked",
@@ -116,7 +120,7 @@ def mock_dispatch(question, ids, store, models, limit, required, fragments):
         for cid in required:
             source = store.get_many([cid])[0]
             pos = attempt["chunk_ids"].index(cid) + 1 if cid in attempt["chunk_ids"] else None
-            block = _context([source])
+            block = render([source])
             source_checks.append({
                 "chunk_id": cid,
                 "original_hybrid_rank": ids.index(cid) + 1 if cid in ids else None,
@@ -146,11 +150,16 @@ def replay(row, store, *, check_dispatch=False):
             or not all(isinstance(cid, str) for cid in ids) or len(set(ids)) != len(ids)):
         raise ValueError("each row requires a question and 1-20 distinct ranked IDs")
     models = extract(question)
+    render = partial(_context, requested_models=models)
     limit = row.get("context_limit", _context_limit(models))
     if type(limit) is not int or not 1 <= limit <= 10:
         raise ValueError("context_limit must be 1-10")
     ranked = store.get_many(ids)
     baseline = _select_context(ranked, limit)
+    if config.GENERATION.get("rev6_coverage_context"):
+        baseline = coverage_context.extend(question, models, baseline, store=store, fetch=store.get_many)
+        baseline = brochure_context.include_rows(question, models, ranked, baseline)
+    packing_limit = max(limit, len(baseline))
     required = row.get("required_chunk_ids", [])
     fragments = row.get("required_text_fragments", [])
     if not isinstance(required, list) or not isinstance(fragments, list):
@@ -163,10 +172,10 @@ def replay(row, store, *, check_dispatch=False):
         outputs = {}
         for enabled in (False, True):
             config.GENERATION["day4_scoped_context"] = enabled
-            selected = integration.select(question, ranked, baseline, limit=limit,
-                                          render=_context, models=models)
+            selected = integration.select(question, ranked, baseline, limit=packing_limit,
+                                          render=render, models=models)
             chosen = [c.chunk_id for c in selected.chunks]
-            rendered = _context(selected.chunks)
+            rendered = render(selected.chunks)
             outputs["on" if enabled else "off"] = {
                 "policy": selected.policy,
                 "reason": selected.reason,

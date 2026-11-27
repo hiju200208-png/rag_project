@@ -84,7 +84,7 @@
       "bytes": 1783078,
       "collected_at": "2026-11-27T00:39:00Z",
       "collected_by": "zciop-nk",
-      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. Day-5 활성화(2026-11-27): 청크는 src.data.day5_candidate_chunks(검토 장부 기반, append-only)로 만들고 src.data.chunk는 건너뜀. 버전 문자열은 운영 문서의 식별용 명칭.",
+      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. Day-5 활성화(2026-11-27): 청크는 src.data.chunk가 해시 검증된 원본의 사양표와 소개 영역에서 생성. 버전 문자열은 운영 문서의 식별용 명칭.",
       "target_models": ["DCP-T730DW", "DCP-T830DW", "MFC-T930DW"],
       "out_of_scope_models": ["DCP-T236", "DCP-T436W", "DCP-T536DW", "MFC-T935DW"]
     },
@@ -102,7 +102,7 @@
       "bytes": 783912,
       "collected_at": "2026-11-27T00:39:00Z",
       "collected_by": "zciop-nk",
-      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. Day-5 활성화(2026-11-27): 청크는 src.data.day5_candidate_chunks(검토 장부 기반, append-only)로 만들고 src.data.chunk는 건너뜀. 버전 문자열은 운영 문서의 식별용 명칭.",
+      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. Day-5 활성화(2026-11-27): 청크는 src.data.chunk가 해시 검증된 원본의 사양표와 소개 영역에서 생성. 버전 문자열은 운영 문서의 식별용 명칭.",
       "target_models": ["MFC-L2805DW"],
       "out_of_scope_models": ["HL-L2400D"]
     }
