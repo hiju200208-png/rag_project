@@ -186,3 +186,7 @@ uv run pytest -q -p no:cacheprovider
 ## Day-5 출처 요구사항 (계약 후보, 아직 analyze() 미변경)
 
 기존 Requirement의 model/item/conditions/clause 및 coverage_key 유지. 공통 RequirementSource를 requirement_id 기준으로 연결하는 방식으로 STEP 2에서 구현한다. source_policy=any(출처 미지정), explicit(출처 지정), unresolved(연결 불명확). source_kind=manual/qsg/brochure 또는 null. allowed_document_ids는 공식 적용 문서 목록이며 색인 상태와 별개. null은 미계산/미확정으로 무제한 검색을 허용하지 않는다. []는 적용 문서 없음. explicit은 출처 종류와 목록이 필요하고 unresolved는 검색 허용 목록을 만들지 않는다. 질문에 명시된 requested_unit과 기존 conditions를 유지하며 조건별 요구사항을 분리한다. 기존 coverage_key만으로 서로 다른 출처·조건을 병합하지 않는다. 실제 모델/출처/조건 추출·검색 필터·운영 연동은 후속 STEP.
+
+### STEP 2 독립 후보: source_query.analyze_sources
+
+사용법: `analyze_sources(question, documents=official_metadata["documents"])` → SourceQuery. 공식 적용 문서 목록은 호출자가 전달한다(현재 v3는 #104 비활성 등록 후보). 반환 legacy는 기존 B03 진단, requirements는 Requirement + RequirementSource의 쌍. 출처 없는 일반 질문은 legacy_passthrough=True로 원래 요구사항을 보존한다. 단일 명시 출처, 여러 문서의 공통 항목, 접속어로 분리된 문서별 질문, 단일 비교 조건 축(ESAT/에코, A4/Letter 등)을 지원한다. 출처/모델/조건/단위 결합이 모호하면 reasons와 unresolved를 반환하며 무제한 검색으로 연결하면 안 된다. []는 공식 적용 문서 없음, 실제 색인 준비 여부와 구분한다. 검색/생성 호출부는 미연결. 다중 조건 축, 복잡한 자연어 문장 및 실제 신규 자료 검색은 후속 테스트와 팀 리뷰 필요.
