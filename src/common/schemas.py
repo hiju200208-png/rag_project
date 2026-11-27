@@ -10,10 +10,19 @@
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import Enum
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class _PageCitable(Protocol):
+    @property
+    def document_id(self) -> str: ...
+
+    @property
+    def pdf_page(self) -> int | None: ...
 
 
 # ---------------------------------------------------------------- ① 청크
@@ -199,6 +208,28 @@ class InvokeResponse(BaseModel):
     abstained: bool = False
     retrieved_chunk_ids: list[str] = Field(default_factory=list, max_length=20)
     usage: Usage
+
+
+RUNNER_EVIDENCE_LIMIT = 5  # 공식 채점은 evidence 앞 5개만 본다 (Team Agent API 규격 v2 7절)
+
+
+def runner_citations[C: _PageCitable](citations: Sequence[C], limit: int = RUNNER_EVIDENCE_LIMIT) -> list[C]:
+    """Runner로 보낼 근거: 인용 순서대로 문서·쪽(document_id, pdf_page)이 처음 나온 것만 limit개까지.
+
+    채점 칸은 문서·쪽 단위라 같은 쪽 청크가 두 번 들어가면 다른 필요한 쪽이 5칸 밖으로 밀린다.
+    Citation과 Chunk 모두 받는다 (document_id·pdf_page만 본다).
+    """
+    chosen: list[C] = []
+    seen: set[tuple[str, int | None]] = set()
+    for cited in citations:
+        page = (cited.document_id, cited.pdf_page)
+        if page in seen:
+            continue
+        seen.add(page)
+        chosen.append(cited)
+        if len(chosen) >= limit:
+            break
+    return chosen
 
 # ---------------------------------------------------------------- Day 5 내부 계약 후보 (운영 미연결)
 class RequirementSource(BaseModel):

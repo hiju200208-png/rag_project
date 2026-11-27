@@ -19,7 +19,7 @@ from src.generation import adf_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
-from src.common.schemas import AgentResult, Citation, Metrics, Status
+from src.common.schemas import AgentResult, Citation, Metrics, Status, runner_citations
 from src.retrieval import telemetry
 from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
 from src.generation import context_budget, source_scope_reasoning, composed_reasoning
@@ -312,6 +312,16 @@ def _citation(chunk, number: int) -> Citation:
     )
 
 
+def _within_runner_pages(cited: list) -> list:
+    """인용 청크 중 Runner 근거 5칸(문서·쪽 단위)에 들어가는 쪽의 청크만, 인용 순서대로.
+
+    같은 쪽 청크는 모두 남긴다 (화면의 출처 번호용). Runner로는 쪽마다 하나만 나간다 (api.to_runner).
+    예전에는 청크 5개에서 잘라, 같은 쪽 청크가 겹치면 뒤에 인용한 다른 쪽이 근거에서 빠졌다.
+    """
+    pages = {(c.document_id, c.pdf_page) for c in runner_citations(cited)}
+    return [c for c in cited if (c.document_id, c.pdf_page) in pages]
+
+
 def _cited_chunks(text: str, chunks) -> list:
     """Return cited chunks in first-mention order using exact ``[chunk_id]`` matches only."""
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
@@ -498,7 +508,9 @@ def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
 
 
 def _is_compound_question(question: str) -> bool:
-    return integration.enabled() and len(re.findall(r"[?？]", question)) >= 2
+    # Day-4 통합 스위치와 관계없이 적용한다: 근거를 통과한 줄만 남기므로 기본 설정에서도 안전하고,
+    # 기본 설정 서버에서 복합 질문 통째 보류가 남아 있었다 (Day-5 시험 서버, Day-4 공식 04·13).
+    return len(re.findall(r"[?？]", question)) >= 2
 
 
 def _supported_diagnostic_steps(question, text, models, chunks):
@@ -715,8 +727,18 @@ def _word_tokens(text: str) -> set[str]:
     return tokens
 
 
+VERSION_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])v(?=\d)")
+# 다이얼 패드 입력: 원문은 "9 5 4를 누릅니다"처럼 한 자리씩 띄어 쓰고 답은 "954"로 쓴다
+SPACED_KEYPAD_DIGITS_RE = re.compile(r"(?<![\d.,:])\d(?: \d)+(?![\d.,:])(?=\s*(?:을|를|번|#|\*|누르|입력))")
+
+
 def _normalize_numeric_text(text: str) -> str:
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    # 같은 숫자를 다르게 적은 표기: "macOS v14"(원문) = "macOS 14"(답), "9 6 2를 누릅니다" = "962를 누릅니다"
+    # (Day-4 자체 100문항 086·062: 숫자를 원문에서 못 찾아 맞는 답 전체가 보류됨)
+    text = VERSION_PREFIX_RE.sub("", text)
+    # 붙인 숫자 뒤에 한 칸을 둔다: "954를"처럼 조사가 바로 붙으면 NUMBER_RE가 숫자로 보지 않는다
+    text = SPACED_KEYPAD_DIGITS_RE.sub(lambda m: m.group(0).replace(" ", "") + " ", text)
     text = re.sub(r"(?i)(?<![a-z])g\s*/\s*m(?:²|2)(?![a-zA-Z0-9])", "g/m²", text)
     # "60에서 105 g/m²" shares its unit across both endpoints. Keep the
     # complete range in one clause so the lower bound is visible as a number.
@@ -1754,8 +1776,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if _is_insufficient(corrected.text):
             # #86 recovery idea, but retain only the independently rechecked
             # original subset; never relax the existing grounding threshold.
-            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
-                      if integration.enabled() else None)
+            # Day-5 채점은 사실 단위라 근거 있는 부분 답이 전체 보류(0점)보다 낫다: Day-4 통합 스위치와 관계없이 적용
+            # (Day-4 자체 100문항 097: 첫 답의 근거 있는 줄까지 버리고 보류).
+            subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
             if not subset:
                 return insufficient_result()
             corrected = LlmReply(subset, corrected.input_tokens, corrected.output_tokens)
@@ -1791,9 +1814,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         final_text = repair_text(reply.text, "final")
         reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
     evidence_chunks = _cited_chunks(reply.text, chunks)
+    runner_chunks = _within_runner_pages(evidence_chunks)
     if integration.enabled():
         telemetry.record_protected_evidence(selection.protected_ids,
-                                            [c.chunk_id for c in evidence_chunks[:5]])
+                                            [c.chunk_id for c in runner_chunks])
         telemetry.record_atomic_review(atomic_review.review(question, reply.text, chunks, requested_models))
 
     metrics = current_metrics()
@@ -1804,7 +1828,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks[:5], 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(runner_chunks, 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
