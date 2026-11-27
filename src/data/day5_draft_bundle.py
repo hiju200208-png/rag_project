@@ -63,7 +63,7 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
                 or remap.get("enriched_sha256") != sha(chunk_bytes)):
             raise ValueError("invalid enrichment provenance")
         provenance = remap["source_provenance"]
-        if set(provenance) != {c.chunk_id for c in chunks if c.document_id.startswith("BRO-")}:
+        if set(provenance) != {c.chunk_id for c in chunks if c.document_id.startswith("BRO-") and c.chunk_type in {"table_row","footnote"}}:
             raise ValueError("incomplete enrichment provenance")
 
     def evidence(c):

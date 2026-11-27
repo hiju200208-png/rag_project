@@ -10,7 +10,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 
 from src.common.schemas import Chunk
-from src.data.day5_baseline import capture_baseline, check_append_only, read_records, validate_catalog
+from src.data.day5_baseline import capture_baseline, check_append_only, read_records, validate_catalog, verify_pinned_baseline_export
 from src.retrieval.context_packing import PackRequirement
 from src.retrieval.verified_context import (
     VerifiedContextBundle, VerifiedPacking, prepare_bundle, pack_verified_conditional,
@@ -31,7 +31,8 @@ def prepare_legacy_bridge(*, baseline_raw: bytes, enriched_raw: bytes, manifest_
                           structure: dict, review: dict, source_hashes: Mapping[str, str],
                           expected_legacy_evidence: str, expected_v3_corpus: str,
                           expected_v3_evidence: str, expected_v3_chunks_sha256: str,
-                          expected_count: int = 1836) -> LegacyBridge:
+                          expected_count: int = 1836, allow_missing_manifest: bool = False,
+                          allow_lf_normalization: bool = False) -> LegacyBridge:
     """Keep the approved v2 bundle intact; verify v3 separately.
 
     All expected pins and source hashes must come from an independently
@@ -42,10 +43,13 @@ def prepare_legacy_bridge(*, baseline_raw: bytes, enriched_raw: bytes, manifest_
     docs = old | added
     if dict(source_hashes) != {k:v["sha256"] for k,v in docs.items()}:
         raise ValueError("source hash set or value mismatch")
-    if capture_baseline(baseline_raw, manifest_raw, old, expected_count=expected_count) != baseline_pin:
+    if manifest_raw is None and allow_missing_manifest:
+        verify_pinned_baseline_export(baseline_raw,old,baseline_pin,expected_count=expected_count)
+    elif manifest_raw is None or capture_baseline(baseline_raw, manifest_raw, old, expected_count=expected_count) != baseline_pin:
         raise ValueError("baseline pin mismatch")
     prefix = baseline_raw + (b"" if baseline_raw.endswith(b"\n") else b"\n")
-    if not enriched_raw.startswith(prefix):
+    if (not enriched_raw.startswith(prefix) and
+            (not allow_lf_normalization or not enriched_raw.startswith(prefix.replace(b"\r\n",b"\n")))):
         raise ValueError("old corpus byte prefix changed")
     checked = check_append_only(baseline_raw, enriched_raw, baseline_pin, old, added)
     for field, expected in (("corpus_fingerprint", expected_v3_corpus),

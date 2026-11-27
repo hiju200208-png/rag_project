@@ -142,6 +142,24 @@ def capture_baseline(raw: bytes, manifest_raw: bytes, docs: dict, *, expected_co
             "evidence_fingerprint": evidence_fingerprint(chunks, {k: d["sha256"] for k, d in docs.items()})}
 
 
+def verify_pinned_baseline_export(raw: bytes, docs: dict, pin: dict, *, expected_count: int) -> dict:
+    """Verify independently pinned export when the historical index manifest is absent.
+
+    This does NOT verify the historical index manifest or physical index.
+    """
+    chunks = read_records(raw, docs)
+    actual = {"chunks": len(chunks), "by_document": dict(Counter(c.document_id for c in chunks)),
+              "chunks_sha256": digest(raw), "corpus_fingerprint": chunks_fingerprint(chunks),
+              "evidence_fingerprint": evidence_fingerprint(chunks, {k:d["sha256"] for k,d in docs.items()})}
+    if (len(chunks) != expected_count or set(actual["by_document"]) != set(docs)
+            or set(pin) != {*actual, "manifest_sha256"}
+            or any(pin[k] != v for k,v in actual.items())
+            or not isinstance(pin["manifest_sha256"],str) or len(pin["manifest_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in pin["manifest_sha256"])):
+        raise ValueError("baseline export pin mismatch")
+    return dict(pin)
+
+
 def check_append_only(baseline_raw: bytes, candidate_raw: bytes, baseline_pin: dict,
                       old: dict, added: dict) -> dict:
     """Compare against the separately captured baseline; no re-chunking old PDFs."""

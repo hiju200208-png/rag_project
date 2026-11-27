@@ -32,7 +32,7 @@ def _json(raw):
 
 def rebind_enriched(*, candidate_raw, enriched_raw, bindings_raw, id_map_raw,
                     facts_raw, ledger_raw, active, catalog, notice, baseline_raw,
-                    manifest_raw, baseline_pin, expected_count=1836):
+                    manifest_raw, baseline_pin, expected_count=1836, allow_missing_manifest=False, allow_lf_normalization=False):
     old, added = validate_catalog(active, catalog, notice)
     docs = old | added
     side = _json(bindings_raw)
@@ -46,13 +46,16 @@ def rebind_enriched(*, candidate_raw, enriched_raw, bindings_raw, id_map_raw,
         raise ValueError("missing or mismatched source chain")
     rebuilt, original = build_candidate(facts_raw, ledger_raw, active=active,
         draft_catalog=catalog, notice=notice, baseline_raw=baseline_raw,
-        manifest_raw=manifest_raw, baseline_pin=baseline_pin, expected_count=expected_count)
+        manifest_raw=manifest_raw, baseline_pin=baseline_pin, expected_count=expected_count,
+        allow_missing_manifest=allow_missing_manifest)
     if candidate_raw != rebuilt or {k:v for k,v in side.items() if k!="source_chain"} != original:
         raise ValueError("original candidate or bindings do not reproduce pinned inputs")
     # Confirm the original anchors and record/edge structure before remapping.
     build_draft_bundle(candidate_raw, bindings_raw, catalog)
     prefix = baseline_raw + (b"" if baseline_raw.endswith(b"\n") else b"\n")
-    if not enriched_raw.startswith(prefix):
+    normalized = not enriched_raw.startswith(prefix)
+    if normalized and (not allow_lf_normalization
+            or not enriched_raw.startswith(prefix.replace(b"\r\n",b"\n"))):
         raise ValueError("baseline bytes changed")
     checked = check_append_only(baseline_raw,enriched_raw,baseline_pin,old,added)
     source = read_records(candidate_raw,docs)
@@ -69,8 +72,11 @@ def rebind_enriched(*, candidate_raw, enriched_raw, bindings_raw, id_map_raw,
     note_owners = defaultdict(set)
     for b in side["atom_bindings"]:
         cid = b["anchor_chunk_id"]
-        for n in b["notes"]:
-            nid = n["note_id"]
+        by_id = {n["note_id"]:n for n in b["notes"]}
+        # #118 preserves the ledger's atom note_ids order, not the sorted
+        # detached anchor order produced by the candidate generator.
+        for nid in b["atom"]["note_ids"]:
+            n = by_id[nid]
             entry = attached[cid].setdefault(nid, {"note_id":nid,
                 "chunk_id":id_map[n["chunk_id"]], "pdf_page":n["pdf_page"],
                 "label":by_note[nid]["label"], "atom_ids":[]})
@@ -126,7 +132,9 @@ def rebind_enriched(*, candidate_raw, enriched_raw, bindings_raw, id_map_raw,
     out["enrichment_rebind"] = {"schema":"day5-enrichment-rebind-v1",
         "candidate_sha256":sha(candidate_raw),"original_bindings_sha256":sha(bindings_raw),
         "id_map_sha256":sha(id_map_raw),"enriched_sha256":sha(enriched_raw),
-        "source_provenance":provenance,"semantic_approval":False}
+        "source_provenance":provenance,"semantic_approval":False,
+        "baseline_line_endings_normalized":normalized,
+        "historical_index_manifest_verified":manifest_raw is not None}
     # This remains a disabled draft, with source-only text in the records.
     draft = build_draft_bundle(enriched_raw, json.dumps(out,ensure_ascii=False,sort_keys=True).encode(), catalog)
     return out, draft

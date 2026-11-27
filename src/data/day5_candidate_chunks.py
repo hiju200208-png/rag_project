@@ -12,7 +12,7 @@ from pathlib import Path
 
 from src.common.schemas import Chunk
 from src.data.day5_baseline import (
-    capture_baseline, check_append_only, validate_catalog, verify_pdf_files,
+    capture_baseline, check_append_only, validate_catalog, verify_pdf_files, verify_pinned_baseline_export,
 )
 from src.data.day5_review_gate import report
 from src.data.day5_brochure_layout import extract_document
@@ -52,9 +52,14 @@ def _chunk(doc, model, page, cid, section, text, kind):
 
 
 def build_candidate(draft_raw, ledger_raw, *, active, draft_catalog, notice,
-                    baseline_raw, manifest_raw, baseline_pin, expected_count=1836):
+                    baseline_raw, manifest_raw, baseline_pin, expected_count=1836, allow_missing_manifest=False):
     old, added = validate_catalog(active, draft_catalog, notice)
-    baseline = capture_baseline(baseline_raw, manifest_raw, old, expected_count=expected_count)
+    if manifest_raw is None and allow_missing_manifest:
+        baseline = verify_pinned_baseline_export(baseline_raw,old,baseline_pin,expected_count=expected_count)
+    else:
+        if manifest_raw is None:
+            raise ValueError("historical manifest required")
+        baseline = capture_baseline(baseline_raw, manifest_raw, old, expected_count=expected_count)
     if baseline != baseline_pin:
         raise ValueError("independent baseline pin mismatch")
     draft = json.loads(draft_raw)
