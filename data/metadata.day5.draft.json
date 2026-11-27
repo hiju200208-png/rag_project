@@ -1,0 +1,188 @@
+{
+  "_note": "출처·해시·버전 목록만 담는다. 원문 텍스트는 넣지 않는다. 문서 ID는 운영 공지 값. 갱신·검증: python -m src.data.verify_sources",
+  "documents": [
+    {
+      "document_id": "MAN-INKJET-CVT830",
+      "title": "잉크젯 공통 온라인 사용자 설명서",
+      "product_line": "inkjet",
+      "source_url": "https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpt830dw/kor/PDF/PDF.pdf",
+      "local_file": "data/raw/inkjet_common_ko.pdf",
+      "version": "KOR 버전 0",
+      "pdf_created": "2024-11-26",
+      "sha256": "8887de50224f50958ce4652873feb1761904176854e3f70517e6710a9d401287",
+      "pages": 466,
+      "collected_at": "2026-11-20T02:15:50Z",
+      "collected_by": "hiju200208-png",
+      "note": "공식 URL 재다운로드 sha256 일치 확인(2026-11-20)",
+      "target_models": [
+        "DCP-T530DW",
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "DCP-T835DW",
+        "MFC-T930DW"
+      ],
+      "out_of_scope_models": [
+        "DCP-T535DW",
+        "DCP-T536DW",
+        "DCP-T735DW",
+        "MFC-T935DW"
+      ]
+    },
+    {
+      "document_id": "MAN-LASER-CVL2508",
+      "title": "흑백 레이저 공통 온라인 사용자 설명서",
+      "product_line": "laser_mono",
+      "source_url": "https://support.brother.com/g/s/id/htmldoc/mfc/cv_dcpl2508dw/kor/PDF/PDF.pdf",
+      "local_file": "data/raw/laser_mono_common_ko.pdf",
+      "version": "KOR 버전 0",
+      "pdf_created": "2023-10-19",
+      "sha256": "b53fe97856ebb4cf5c7c1a1f0c21893452bd70337363a4e16e4f5b64e0992280",
+      "pages": 633,
+      "collected_at": "2026-11-20T02:15:50Z",
+      "collected_by": "hiju200208-png",
+      "note": "공식 URL 재다운로드 sha256 일치 확인(2026-11-20). sha256은 운영 공지 값과 일치",
+      "target_models": [
+        "HL-L2464DW",
+        "DCP-L2605DW",
+        "DCP-L2640DW",
+        "MFC-L2805DW",
+        "MFC-L2885DW"
+      ],
+      "out_of_scope_models": [
+        "HL-L2480DW",
+        "DCP-L2680DW",
+        "MFC-L2800DW",
+        "MFC-L2820DW",
+        "MFC-L2880DW",
+        "MFC-L2880DWXL",
+        "MFC-L2920DW"
+      ]
+    },
+    {
+      "document_id": "QSG-INKJET-CVT830",
+      "title": "잉크젯 빠른 설정 가이드",
+      "kind": "qsg",
+      "layout": "columns",
+      "product_line": "inkjet",
+      "source_url": "https://download.brother.com/welcome/doc101574/cv_dcpt830dw_kor_qsg_a.pdf",
+      "local_file": "data/raw/QSG-INKJET-CVT830.pdf",
+      "version": "KOR 버전 A",
+      "pdf_created": "2026-02-18",
+      "sha256": "9c48b9b77861f38384c260dc3156bbc616ab35d113d21de8aad74b7b90891c10",
+      "pages": 7,
+      "collected_at": "2026-11-23T11:31:00Z",
+      "collected_by": "hiju200208-png",
+      "note": "Day-2 추가 자료(BROTHER10-PUBLIC-v2 공지). sha256·쪽수·크기(8,463,180 bytes) 공지 값과 일치. 목차 없음, 2단 배치, 단계 a~m",
+      "target_models": [
+        "DCP-T530DW",
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "DCP-T835DW",
+        "MFC-T930DW"
+      ],
+      "out_of_scope_models": [
+        "DCP-T535DW",
+        "DCP-T536DW",
+        "DCP-T735DW",
+        "MFC-T935DW"
+      ]
+    },
+    {
+      "document_id": "QSG-LASER-CVL2480",
+      "title": "흑백 레이저 빠른 설정 가이드",
+      "kind": "qsg",
+      "layout": "grid",
+      "product_line": "laser_mono",
+      "source_url": "https://download.brother.com/welcome/doc101432/cv_hll2480dw_kor_qsg.pdf",
+      "local_file": "data/raw/QSG-LASER-CVL2480.pdf",
+      "version": "KOR 버전 0",
+      "pdf_created": "2023-07-12",
+      "sha256": "46ae3f930e39901434c11ebaf7dd18d31102f2bff567b783cf2aa074eb1ee43b",
+      "pages": 2,
+      "collected_at": "2026-11-23T11:31:00Z",
+      "collected_by": "hiju200208-png",
+      "note": "Day-2 추가 자료(BROTHER10-PUBLIC-v2 공지). sha256·쪽수·크기(2,087,017 bytes) 공지 값과 일치. 목차 없음, 단계 1~8이 격자 배치. model_groups의 LCD·터치스크린 구분은 MAN-LASER-CVL2508 PDF 622쪽 '액정 디스플레이(LCD)' 행 기준",
+      "target_models": [
+        "HL-L2464DW",
+        "DCP-L2605DW",
+        "DCP-L2640DW",
+        "MFC-L2805DW",
+        "MFC-L2885DW"
+      ],
+      "out_of_scope_models": [
+        "HL-L2480DW",
+        "DCP-L2680DW",
+        "MFC-L2800DW",
+        "MFC-L2820DW",
+        "MFC-L2880DW",
+        "MFC-L2880DWXL",
+        "MFC-L2920DW",
+        "DCP-L2600D",
+        "DCP-L2625DW",
+        "MFC-L2806DW",
+        "MFC-L2861DW",
+        "MFC-L2886DW"
+      ],
+      "model_groups": {
+        "LCD": [
+          "HL-L2464DW",
+          "DCP-L2605DW",
+          "DCP-L2640DW",
+          "MFC-L2805DW"
+        ],
+        "터치스크린": [
+          "MFC-L2885DW"
+        ]
+      }
+    },
+    {
+      "document_id": "BRO-INKJET-T830",
+      "title": "브라더 무한잉크 제품 브로슈어",
+      "kind": "brochure",
+      "product_line": "inkjet",
+      "source_url": "https://www.brother-korea.com/-/media/ap2/korea/products/dcp-t830dw/dcp-t830dw_brochure.pdf",
+      "local_file": "data/raw/BRO-INKJET-T830.pdf",
+      "version": "브라더 무한잉크 제품 브로슈어",
+      "pdf_created": "2024-12-10",
+      "sha256": "9e91abc9a92ca6fa0e7ff5178b2228d5fa931732b4cde043a616051524f7adad",
+      "pages": 8,
+      "bytes": 1783078,
+      "collected_at": "2026-11-27T00:39:00Z",
+      "collected_by": "zciop-nk",
+      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. 파싱 및 색인 미검증. 버전 문자열은 운영 문서의 식별용 명칭.",
+      "target_models": [
+        "DCP-T730DW",
+        "DCP-T830DW",
+        "MFC-T930DW"
+      ],
+      "out_of_scope_models": [
+        "DCP-T236",
+        "DCP-T436W",
+        "DCP-T536DW",
+        "MFC-T935DW"
+      ]
+    },
+    {
+      "document_id": "BRO-LASER-L2805",
+      "title": "MFC-L2805DW 제품 브로슈어",
+      "kind": "brochure",
+      "product_line": "laser_mono",
+      "source_url": "https://www.brother-korea.com/-/media/ap2/korea/products/mfc-l2805dw/20240404062046_mfc-l2805dw_fn.pdf",
+      "local_file": "data/raw/BRO-LASER-L2805.pdf",
+      "version": "MFC-L2805DW 제품 브로슈어",
+      "pdf_created": "2023-12-11",
+      "sha256": "74f6a2f8f628ae346593f52b6d330a0cba95e2f8f9f4edc53d5f2c27e9988949",
+      "pages": 6,
+      "bytes": 783912,
+      "collected_at": "2026-11-27T00:39:00Z",
+      "collected_by": "zciop-nk",
+      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. 파싱 및 색인 미검증. 버전 문자열은 운영 문서의 식별용 명칭.",
+      "target_models": [
+        "MFC-L2805DW"
+      ],
+      "out_of_scope_models": [
+        "HL-L2400D"
+      ]
+    }
+  ]
+}
