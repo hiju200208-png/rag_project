@@ -208,3 +208,34 @@ def test_fixture_rejects_changed_source_policy_or_unit(index, fields):
     data["requirements"][index].update(fields)
     with pytest.raises(AssertionError):
         assert_fixture_contract(data)
+
+
+@pytest.mark.parametrize("model,payload,wrong_field,value", [
+    (RequirementSource, {"requirement_id": "R1", "source_policy": "any"},
+     "allowed_documents_ids", ["BRO-INKJET-T830"]),
+    (RequirementSource, {"requirement_id": "R1", "source_policy": "any"},
+     "requested_units", "ipm"),
+    (RequirementEvidence, {"requirement_id": "R1", "stage": "context", "state": "missing",
+                           "candidate_chunk_ids": ["v"], "required_chunk_ids": ["v"], "reason": "mock"},
+     "available_chunks_ids", ["v"]),
+    (RequirementEvidence, {"requirement_id": "R1", "stage": "search", "state": "missing",
+                           "reason": "mock"}, "unexpected_field", True),
+])
+@pytest.mark.parametrize("entry", ["constructor", "dict", "json"])
+def test_new_contract_rejects_unknown_fields(model, payload, wrong_field, value, entry):
+    invalid = {**payload, wrong_field: value}
+    with pytest.raises(ValidationError) as exc:
+        if entry == "constructor":
+            model(**invalid)
+        elif entry == "dict":
+            model.model_validate(invalid)
+        else:
+            model.model_validate_json(json.dumps(invalid))
+    assert any(error["type"] == "extra_forbidden" and error["loc"] == (wrong_field,)
+               for error in exc.value.errors())
+    assert model.model_validate(payload).model_dump() == model.model_validate_json(json.dumps(payload)).model_dump()
+
+
+def test_legacy_extra_field_behavior_unchanged():
+    result = RetrievalResult(method="B_hybrid", query="mock", unrelated_field=True)
+    assert "unrelated_field" not in result.model_dump()
