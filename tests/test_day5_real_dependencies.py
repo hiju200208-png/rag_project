@@ -15,7 +15,7 @@ from src.retrieval.source_query import analyze_sources
 from src.retrieval.source_search import search_requirement_with
 from src.retrieval.tokenizer import tokenize
 from src.retrieval.vector import VectorIndex
-from test_day5_source_connection import prepared, two_sources, binding, chunk, DOCS, MAN, BRO, MODEL
+from test_day5_source_connection import prepared, two_sources, binding, synthetic_pin, chunk, DOCS, MAN, BRO, MODEL
 
 OTHER = "MFC-L2885DW"
 
@@ -74,10 +74,21 @@ def test_real_chroma_consumer_handoff(prepared, tmp_path):
     out = prepare_source_consumer_candidate(a,
           bindings={r.requirement.requirement_id: binding(r) for r in a.requirements},
           bundle=bundle, store=store, ready_document_ids=[MAN, BRO], bm25=bm25,
-          vector=local, embed=lambda _: vector(1.), max_chunks=3)
+          vector=local, embed=lambda _: vector(1.), max_chunks=3, pin=synthetic_pin(store, bundle))
     assert [r.state for r in out.context] == ["complete", "complete"]
     assert [(c.document_id, c.pdf_page) for c in out.chunks] == [(MAN, 10), (BRO, 2), (BRO, 1)]
     assert not out.production_enabled
+    # Exercise the actual existing generation context renderer without an API call.
+    from src.generation.answer import _context, _prompt
+    from src.retrieval.source_rendered import pack_rendered_source_candidate, verify_final_render
+    packed = pack_rendered_source_candidate(out, render_context=_context,
+              render_prompt=lambda context: _prompt('v2').format(models=MODEL,
+                   question='Synthetic source comparison', context=context),
+              estimate_tokens=lambda prompt: len(prompt.encode('utf-8')), max_prompt_tokens=100000)
+    assert [e.state for e in packed.candidate.context] == ['complete', 'complete']
+    assert packed.citation_keys == ((MAN, 10), (BRO, 2), (BRO, 1))
+    verify_final_render(packed, chunks=packed.candidate.chunks,
+                        rendered_context=packed.rendered_context, rendered_prompt=packed.rendered_prompt)
 
 
 @pytest.mark.skipif(os.environ.get("DAY5_TEST_LOCAL_PG") != "1", reason="disposable CI pgvector only")

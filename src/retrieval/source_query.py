@@ -124,6 +124,25 @@ def _conditions(text: str) -> dict[str, list[str]]:
     return result
 
 
+# Negative or excluded measurement labels must not become positive facts.
+# Conservative scope guard, not a general negation parser.
+_MEASURE_NEG_AFTER = re.compile(
+    r"^\s*(?:(?:가|이|은|는|을|를|와|과|도|만|로|으로)\s*)?"
+    r"(?:아닌|아니라|아니고|아닐|말고|제외|이외|외의|빼고|없이|"
+    r"(?:사용|적용|지원|선택|설정|인쇄|측정)(?:하|되)?지\s*(?:않|말)|"
+    r"not\b|excluded\b|except\b|only\s+not\b)", re.I)
+_MEASURE_NEG_BEFORE = re.compile(
+    r"(?:\b(?:not|except|excluding|without|other\s+than|non[- ]?)\s*|"
+    r"(?:제외(?:할|한|하는)|빼야\s*할)\s*)$", re.I)
+
+
+def measurement_excluded(text: str) -> bool:
+    return any(
+        _MEASURE_NEG_AFTER.search(text[m.end():]) or _MEASURE_NEG_BEFORE.search(text[:m.start()])
+        for _, _, pattern in _MEASURE for m in re.finditer(pattern, text, re.I)
+    )
+
+
 def _bound_model_parts(body, recognize_scope, analyzer):
     """Split explicitly paired model/items; never infer a Cartesian product."""
     scope = recognize_scope(body)
@@ -181,6 +200,8 @@ def analyze_sources(question: str, *, documents: list[dict],
         return blocked("invalid_official_catalog")
     if marks and _negated_source(question):
         return blocked("source_exclusion_unresolved")
+    if measure and measurement_excluded(question) and ("spec" in legacy.question_intents or "numeric_range" in legacy.question_intents):
+        return blocked("measurement_exclusion_unresolved")
     parts = []
     inherited = ()
     for clause in filter(str.strip, _BREAK.split(question)):
@@ -235,6 +256,9 @@ def analyze_sources(question: str, *, documents: list[dict],
         if len(units) > 1:
             return blocked("ambiguous_unit_binding")
         analysis = analyzer(body.replace("각각", "") if alternatives else body)
+        if conditions and measurement_excluded(body) and any(
+                {"spec", "numeric_range"}.intersection(r.intents) for r in analysis.requirements):
+            return blocked("measurement_exclusion_unresolved")
         if analysis.fallback_required and set(analysis.fallback_reasons) - {"no_intent_matched"}:
             return blocked("legacy_requirement_unresolved")
         if not analysis.requirements:
