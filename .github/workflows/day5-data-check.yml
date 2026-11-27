@@ -29,6 +29,9 @@ jobs:
         run: |
           python -m pip install uv==0.10.0
           uv sync --locked --no-default-groups --group dev
+          uv export --locked --all-groups --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/day5-constraints.txt"
+          uv pip install --constraint "$RUNNER_TEMP/day5-constraints.txt" pymupdf
+          uv pip check
       - name: Run available Day 5 data synthetic regressions
         shell: bash
         run: |

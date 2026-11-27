@@ -147,3 +147,31 @@ def test_official_brochure_scope_is_exact(inputs, fault):
         notice["documents"]["BRO-OTHER"] = notice["documents"].pop("BRO-LASER-L2805")
     with pytest.raises(ValueError, match="brochure"):
         validate_catalog(active, draft, notice)
+
+
+@pytest.mark.parametrize("fault", [None, "hash", "pages", "bytes"])
+def test_real_synthetic_pdf_verification(tmp_path, inputs, fault):
+    import hashlib
+    import pymupdf
+
+    old, _ = validate_catalog(*inputs)
+    doc_id = next(iter(old))
+    path = tmp_path / "synthetic.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf.new_page()
+        pdf.save(path)
+    raw = path.read_bytes()
+    doc = old[doc_id] | {"sha256": hashlib.sha256(raw).hexdigest(), "pages": 2}
+    official = {"documents": {doc_id: {"bytes": len(raw)}}}
+    if fault == "hash":
+        doc["sha256"] = "0" * 64
+    elif fault == "pages":
+        doc["pages"] = 3
+    elif fault == "bytes":
+        official["documents"][doc_id]["bytes"] += 1
+    if fault:
+        with pytest.raises(ValueError, match="PDF"):
+            verify_pdf_files({doc_id: doc}, official, {doc_id: path})
+    else:
+        assert verify_pdf_files({doc_id: doc}, official, {doc_id: path})[doc_id]["state"] == "verified"
