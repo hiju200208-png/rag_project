@@ -74,4 +74,5 @@ jobs:
             tests/test_day5_draft_bundle.py \
             tests/test_day5_review_hardening.py \
             tests/test_day5_reviewed_registry.py \
-            tests/test_day5_generation_runtime.py
+            tests/test_day5_generation_runtime.py \
+            tests/test_day5_review_package.py

@@ -117,7 +117,7 @@ def pack_rendered_source_candidate(
         elif not required:
             statuses.append(RequirementEvidence.model_validate(old.model_dump()))
         else:
-            reason = rejected.get(rid, "rendered_context_incomplete")
+            reason = rejected.get(rid, old.reason if old.state != "complete" else "rendered_context_incomplete")
             # A shared anchor cannot authorize a group rejected for provenance
             # or budget, even if all of its IDs happen to be present.
             state = "partial" if available and missing else "missing" if not available else "unresolved"

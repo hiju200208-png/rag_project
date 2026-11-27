@@ -166,6 +166,10 @@ def main():
         facts_raw, a.ledger.read_bytes(), active=active, draft_catalog=catalog,
         notice=notice, baseline_raw=a.baseline.read_bytes(), manifest_raw=a.manifest.read_bytes(),
         baseline_pin=load(a.baseline_pin)["baseline"])
+    for did, d in added.items():
+        covered = {a["model"] for a in sidecar["atom_bindings"] if a["document_id"] == did}
+        if covered != set(d["target_models"]):
+            raise ValueError("reviewed model coverage missing: " + did)
     sidecar["source_chain"] = provenance
     # Never overwrite a previous export or use the normal corpus filename.
     a.output_dir.mkdir(parents=True, exist_ok=False)
