@@ -210,8 +210,10 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
            per_request: int = 2, cap: int = 10) -> list:
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""
     from src.generation.source_scope_reasoning import include_ranked_lan_spec
+    from src.generation import print_rate_context
 
     chunks = include_ranked_lan_spec(question, models, ranked, chunks, cap)
+    chunks = print_rate_context.include(question, models, chunks, store, cap)
     if len(chunks) >= cap:
         return list(chunks)
     if store is None:
@@ -269,4 +271,6 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
         add(fetch(structural_siblings(out, models, store, request_anchors=added)))
     from src.generation import manual_footnotes
     out = manual_footnotes.extend(question, models, out, store=store, cap=cap)
-    return _include_media_limit(question, models, ranked, out, store, cap)
+    out = _include_media_limit(question, models, ranked, out, store, cap)
+    from src.generation import troubleshooting_links
+    return troubleshooting_links.extend(question, models, ranked, out, store, cap)
