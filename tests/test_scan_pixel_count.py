@@ -22,6 +22,18 @@ def test_distinct_optical_axes_with_mixed_units_and_reversed_input():
     assert proof.lines[0].endswith(f"[{ROW.chunk_id}]")
 
 
+def test_grounding_recomputes_total_and_requires_current_evidence(monkeypatch):
+    from src.generation import answer
+
+    monkeypatch.setitem(answer.GENERATION, "rev6_coverage_context", True)
+    line = certify(ASK, [MODEL], [ROW]).lines[0]
+    assert answer._claims_are_grounded(line, [MODEL], [ROW], question=ASK)
+    assert not answer._claims_are_grounded(line.replace("480,000", "480,001"), [MODEL], [ROW], question=ASK)
+    assert not answer._claims_are_grounded(line, [MODEL], [], question=ASK)
+    monkeypatch.setitem(answer.GENERATION, "rev6_coverage_context", False)
+    assert answer._measured_quantity_answer(ASK, [MODEL], [ROW]) is None
+
+
 def test_optical_brochure_variant_and_explicit_physical_constant():
     row = ROW.model_copy(update={"text": "스캔 해상도: 광학: 최대 1,100 x 200 dpi"})
     question = (f"1 inch = 25.4 mm. {MODEL} 브로셔의 광학 해상도 최댓값으로 "

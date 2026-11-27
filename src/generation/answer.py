@@ -17,7 +17,7 @@ from functools import lru_cache, partial
 
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
-from src.generation import inventory_total, scan_pixel_count
+from src.generation import inventory_total, power_usage, scan_pixel_count, zoom_setting
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -597,7 +597,7 @@ def _measured_quantity_answer(question, models, chunks):
     """Compute a complete answer only for a fully parsed request and cited source rows."""
     if not question or not models or not GENERATION.get("rev6_coverage_context"):
         return None
-    for certifier in (inventory_total, scan_pixel_count):
+    for certifier in (inventory_total, power_usage, scan_pixel_count, zoom_setting):
         proof = certifier.certify(question, models, chunks)
         if proof is not None:
             return "\n".join(proof.lines)
@@ -610,8 +610,9 @@ def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *,
     A model absent from an applicability list may only be used for an explicit negative-support
     conclusion when the same cited list applies to another requested model (for example DEV-06).
     """
-    if text and text == _measured_quantity_answer(question, requested_models, chunks):
-        return True
+    measured = _measured_quantity_answer(question, requested_models, chunks)
+    if measured is not None:
+        return text == measured
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
     # A comparison row may contain several short sentences followed by one or more citations.
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.

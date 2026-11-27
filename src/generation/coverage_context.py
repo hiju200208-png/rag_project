@@ -165,9 +165,19 @@ def _include_copy_mode_steps(question, models, ranked, chunks, store, cap):
             if (row.chunk_type == "procedure" and model in row.applicable_models
                     and abs(row.pdf_page - anchor.pdf_page) <= 1 and _COPY_MENU.search(row.text)):
                 matches[row.chunk_id] = row
-    if len(matches) == 1 and not matches.keys() & {c.chunk_id for c in chunks}:
-        return [*chunks, *matches.values()]
-    return chunks
+    if len(matches) != 1:
+        return chunks
+    steps = next(iter(matches.values()))
+    present = {c.chunk_id for c in chunks}
+    additions = [] if steps.chunk_id in present else [steps]
+    # The menu instructions and the manual's definition can be separate chunks.
+    intros = {c.chunk_id: c for c in ranked[:20] if c.document_id == steps.document_id
+              and _base_section(c) == _base_section(steps) and c.pdf_page == steps.pdf_page
+              and c.chunk_type == "text" and model in c.applicable_models
+              and "정렬" in c.text and "순서" in c.text and len(c.text) <= 400}
+    if len(intros) == 1 and not intros.keys() & present:
+        additions.extend(intros.values())
+    return [*chunks, *additions[:cap - len(chunks)]]
 
 
 def _include_media_limit(question, models, ranked, chunks, store, cap):
@@ -238,10 +248,11 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
            per_request: int = 2, cap: int = 10) -> list:
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""
     from src.generation.source_scope_reasoning import include_ranked_lan_spec
-    from src.generation import print_rate_context
+    from src.generation import power_usage, print_rate_context
 
     chunks = include_ranked_lan_spec(question, models, ranked, chunks, cap)
     chunks = print_rate_context.include(question, models, chunks, store, cap)
+    chunks = power_usage.extend(question, models, ranked, chunks, store, cap)
     if len(chunks) >= cap:
         return list(chunks)
     if store is None:

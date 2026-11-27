@@ -35,6 +35,14 @@ def test_links_selected_brochure_to_scoped_manual_sibling(rows):
     assert select(rows) == [rows[0], rows[2]]
 
 
+def test_includes_ranked_definition_when_budget_allows(rows):
+    brochure, anchor, steps = rows
+    intro = anchor.model_copy(update={"pdf_page": 7, "chunk_id": "MAN-TEST#p7#00",
+                                      "text": "정렬 기능이 복사본을 원고의 순서에 맞춥니다."})
+    assert select((brochure, intro, steps)) == [brochure, steps, intro]
+    assert select((brochure, intro, steps), cap=2) == [brochure, steps]
+
+
 @pytest.mark.parametrize("changes", [
     {"applicable_models": ["MFC-T930DW"]}, {"text": "[정렬]을 선택합니다."},
     {"pdf_page": 12}, {"document_id": "MAN-OTHER"}, {"section": "팩스"},
