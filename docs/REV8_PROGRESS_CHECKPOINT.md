@@ -1,5 +1,27 @@
 # Rev8 진행 기록
 
+## E·F 후속 최적화 · ROUND 5 완료
+
+2026-11-27 KST. `codex/rev8-day5-ef-optimization`, 실측 커밋 `0b9977c57377b36809bc93aeb1e17ddd4ce19c25`, 기준 main `46eab23c8f976b785e0561431280b9273f4e487b`. 후속 커밋은 공유 보고서와 체크포인트 갱신이다.
+
+| 세트 | 기준 A / B | 최종 A / B | 문항별 최저 기준 → 최종 |
+|---|---:|---:|---:|
+| Day-5 | 75.57 / 76.82 | 83.12 / 87.41 | 71.96 → 83.12 |
+| Day-3 | 98.89 / 100.00 | 100.00 / 100.00 | 98.89 → 100.00 |
+| Day-4 | 95.92 / 95.34 | 96.50 / 96.51 | 94.76 → 94.76 |
+
+Day-5 E·F의 문항별 최저 기본점수는 71.96에서 83.12로 올랐다. 두 번 모두 충족한 사실은 124/179개에서 148/179개로 늘었다. 기존 두 회차 모두 답변 만점이던 32문항 중 32개를 유지했고 9문항이 새로 두 회차 만점을 받았다.
+
+기존 실측 240건 재사용. 집중 실험 36요청·83,913 SDK 토큰. 최종 240요청에서 SDK 492호출·515,201토큰. 신규 서비스 요청 276건으로 검증을 마쳤다.
+
+최종 커밋의 전체·Strict 테스트가 각각 2,337개 통과했다. 실패·건너뜀은 0개다. PostgreSQL 18.4와 pgvector 0.8.7을 사용한 격리 통합 테스트도 통과했다.
+
+활성 설정은 `B_hybrid`, Chroma, Rev6 coverage·compact header, 브로슈어 연계이며 생성 초기 SDK에는 `max_completion_tokens`만 지정했다. 미달 목표와 회귀 문항 수는 [후속 검증 보고서](REV8_DAY5_MAX_OPTIMIZATION_REPORT.md)에 기록했다.
+
+로컬 증빙은 `results/eval_runs/rev8-ef-opt/`의 회차별 `responses.jsonl`, `agent.jsonl`, `usage_audit.jsonl`, `drafts.jsonl`, `conditions.json`, `status.json`이다. 집계는 `final-statistics.json`, `final-runtime-audit.json`, `regression/day{3,4}/score_summary.json`에, 상세 판정은 `PRIVATE_DAY5_60_상세.md`에 보존했다.
+
+재개 시 `git fetch origin codex/rev8-day5-ef-optimization`로 최신 문서를 확인한다. 원본 로그 장비에서 `python -X utf8 compare_ef.py` 및 `python -X utf8 qa_runs.py`로 다시 집계할 수 있다. 해당 명령은 비공개 결과 폴더에서 실행한다. 고정 세트 실측은 완료했고 공식 Hidden과 운영 배포는 팀 검토 범위다.
+
 ## E·F 후속 최적화 · ROUND 2
 
 2026-11-27 KST. 브랜치 `codex/rev8-day5-ef-optimization`의 시작 커밋은 `46eab23c8f976b785e0561431280b9273f4e487b`이다. #119의 HEAD `0e3600b`는 이 커밋의 조상이며 #120에서 기존 기술을 main에 병합했다.
