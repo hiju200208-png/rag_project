@@ -8,6 +8,12 @@
 - 공식 PDF 6종과 2,015청크 색인을 재사용한다. 기본 경로는 B_hybrid, Rev6 근거 보강과 압축 헤더 활성, 최초 생성 reasoning effort 미지정이다. 평가에 쓰는 E·F는 개발 세트다.
 - 로컬 결과는 저장소 루트 기준 `results/eval_runs/day5-ef60-46eab23`, `rev8-main-merge`, 이번 작업의 `rev8-ef-opt`에 보존한다. 질문·정답·초안은 Git에서 제외한다. 기존 실측의 상위 검색, 최종 근거, 답변을 대조하고 생성 단계가 기록되지 않은 대표 실패만 새로 계측한다.
 
+### ROUND 3 실측 및 ROUND 4 보완
+
+추가 실측 22건을 순차 실행했다. 기존 버전에서 초안 진단 4건, 브로슈어 후보 `63e4494` 5건, 인터페이스 후보 `da198c9` 5건, 평량 후보 `c18e611` 8건이다. 보완 전 평량 후보에서 정확한 근거 비교는 회복됐지만 상충하는 설명을 통과시키는 반례가 있어 교정 중이다. 보호 문항에서 기본 모델의 생성 변동도 기록했다. 원본 SDK 영수증과 응답은 `probe-diagnostic`, `probe-rows`, `probe-scope`, `probe-generation`에 보존한다.
+
+최종 동결 전에는 안전 보완과 설명서 각주 연결을 별도로 실측한다. 최종 E·F 120건과 Day-3·4 120건은 한 후보에서 실행한다. 재개 시 결과 경로의 `status.json`, 커밋 SHA, 질문 해시를 먼저 확인한다.
+
 ## ROUND 5 · 최종 검증 완료
 
 2026-11-27 KST, 브랜치 `integration/rev8-day5-max-optimization`, 실행 SHA `f4d84432495e16502dffaa7a0c89c626a0e282dc`. 보고서·체크포인트만 포함한 마지막 커밋은 `git rev-parse HEAD`로 확인한다. PR #120의 기준 브랜치는 `integration/rev72-performance-recovery`다.
