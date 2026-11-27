@@ -8,3 +8,9 @@
 - 로그: Git 제외 로컬 결과 폴더(질문·정답·응답 미커밋)
 - 남은 작업: E-Q24/F-Q08 검색 누락 해결, grounding retry 기여도 측정(첫 답 원문 로깅 필요), B 실행, 팀 fact-eval-v1 판정
 - 재개: `uv run python -m src.evaluation.live_round --questions <질문> --output <새 폴더> --sha <HEAD> --fingerprint <색인 지문> --questions-sha256 <SHA> --env-file .env --server-defaults`
+
+## 19:31 KST 갱신
+
+- 공식 1회차 30문항 로컬 재실행 완료: 답변 19 / 보류 11, 토큰 100,326, P95 12.15s
+- 최우선 다음 작업: 계산형 질문(5건)의 grounding retry 후 전체 보류 해결, 입력 사양 줄 부분 답변 보존
+- 런타임 코드 변경 0건 유지
