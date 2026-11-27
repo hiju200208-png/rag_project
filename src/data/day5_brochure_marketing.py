@@ -10,7 +10,7 @@
 - 기존 청크(설명서 · QSG · 사양표)는 바이트 그대로 두고, 새 청크만 끝에 붙인다.
 
     python -m src.data.day5_brochure_marketing --chunks <dir>/chunks.enriched.jsonl \
-        --facts <private>/facts_review.json --raw-dir data/raw --output <dir>/chunks.v3.jsonl
+        --facts <private>/facts_review.json --ledger <private>/review_ledger.json --raw-dir data/raw         --output <dir>/chunks.v3.jsonl
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def _text(page, rect) -> str:
     return "\n".join(out)
 
 
-def build(chunk_lines: list[str], facts: dict, raw_dir: Path) -> list[str]:
+def build(chunk_lines: list[str], facts: dict, raw_dir: Path, ledger: dict | None = None) -> list[str]:
     docs = {d["document_id"]: d for d in metadata()["documents"]}
     existing = [json.loads(x) for x in chunk_lines]
     template = {c["document_id"]: c for c in existing if c["document_id"].startswith("BRO-")}
@@ -118,6 +118,52 @@ def build(chunk_lines: list[str], facts: dict, raw_dir: Path) -> list[str]:
                      chunk_type="text", section=f"{SECTION} > {title}", pdf_page=page_no, pdf_page_end=None,
                      printed_page=None, text=text)
         out.append(json.dumps(chunk, ensure_ascii=False))
+    if ledger is not None:
+        out += _unmarked_rows(facts, ledger, template, seq)
+    return out
+
+
+def _clean(s: str) -> str:
+    return re.sub(r"\s+", " ", s or "").strip()
+
+
+def _unmarked_rows(facts: dict, ledger: dict, template: dict, seq: dict) -> list[str]:
+    """사양표에서 대상 모델 칸이 '-'로 표시돼 검토 장부에서 제외(out_of_scope)된 셀을 모델 · 쪽별 청크로.
+
+    값 사실이 아니라 '표에 -로 표시됨'이라는 원문 상태를 그대로 적고, 근거를 대조할 수 있게
+    같은 행의 다른 대상 모델 값과 같은 표의 '기능' 행 값을 원문 그대로 나란히 둔다 (해석 문장 없음)."""
+    cells = {c["candidate_id"]: c for c in facts["cells"]}
+    excluded = [cells[r["candidate_id"]] for r in ledger["reviews"]
+                if r["decision"] == "excluded" and cells[r["candidate_id"]]["value_text_raw"].strip() in {"-", "–", "—"}]
+    groups: dict[tuple[str, int, str], list[dict]] = {}
+    for c in excluded:
+        groups.setdefault((c["document_id"], c["pdf_page"], c["model"]), []).append(c)
+
+    def row_key(c):
+        return c["candidate_id"].rsplit(":c", 1)[0]
+
+    out = []
+    for (doc_id, page, model), rows in groups.items():
+        lines = [f"제품 브로슈어 사양표(PDF {page}쪽)에서 {model} 열이 '-'로 표시된 항목:"]
+        func = [c for c in facts["cells"] if c["document_id"] == doc_id and c["pdf_page"] == page
+                and [_clean(x) for x in c["item_path_raw"]] == ["기능"]]
+        for c in rows:
+            others = [o for o in facts["cells"] if row_key(o) == row_key(c) and o["model"] != model]
+            other = " / ".join(f"{o['model']}: {_clean(o['value_text_raw'])}" for o in others)
+            # 원문 상태 그대로: 칸은 '-'이고 값이 없다 (생성 검증기가 부정 결론의 근거 줄로 읽을 수 있게 문장으로)
+            lines.append(f"- {' > '.join(_clean(x) for x in c['item_path_raw'])}: {model} 칸은 '-'로 표시되어 값이 없습니다"
+                         + (f" (같은 행 {other})" if other else ""))
+        if func:
+            lines.append("같은 표 '기능' 행: " + " / ".join(f"{f['model']}: {_clean(f['value_text_raw'])}" for f in func))
+        key = (doc_id, page)
+        seq[key] = seq.get(key, 0) + 1
+        base = template[doc_id]
+        chunk = {k: base[k] for k in base if k not in {"chunk_id", "text", "section", "pdf_page", "pdf_page_end",
+                                                       "printed_page", "applicable_models", "chunk_type"}}
+        chunk.update(chunk_id=f"{doc_id}#p{page}#{seq[key]:02d}", applicable_models=[model], chunk_type="table_row",
+                     section="제품 브로슈어 사양표 > '-' 표시 항목", pdf_page=page, pdf_page_end=None,
+                     printed_page=None, text="\n".join(lines))
+        out.append(json.dumps(chunk, ensure_ascii=False))
     return out
 
 
@@ -126,10 +172,12 @@ def main() -> int:
     p.add_argument("--chunks", type=Path, required=True)
     p.add_argument("--facts", type=Path, required=True)
     p.add_argument("--raw-dir", type=Path, required=True)
+    p.add_argument("--ledger", type=Path, required=True, help="검토 장부 ('-' 셀 제외 판정)")
     p.add_argument("--output", type=Path, required=True)
     a = p.parse_args()
     lines = [x for x in a.chunks.read_text(encoding="utf-8").splitlines() if x.strip()]
-    out = build(lines, json.loads(a.facts.read_text(encoding="utf-8")), a.raw_dir)
+    out = build(lines, json.loads(a.facts.read_text(encoding="utf-8")), a.raw_dir,
+                json.loads(a.ledger.read_text(encoding="utf-8")))
     if out[:len(lines)] != lines:
         raise ValueError("existing chunks changed")
     ids = [json.loads(x)["chunk_id"] for x in out]
