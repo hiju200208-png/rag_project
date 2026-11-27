@@ -76,4 +76,6 @@ jobs:
             tests/test_day5_reviewed_registry.py \
             tests/test_day5_generation_runtime.py \
             tests/test_day5_review_package.py \
-            tests/test_day5_enrichment_rebind.py
+            tests/test_day5_enrichment_rebind.py \
+            tests/test_day5_legacy_bridge.py \
+            tests/test_verified_integration_candidates.py
