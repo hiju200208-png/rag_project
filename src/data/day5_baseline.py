@@ -14,6 +14,29 @@ from src.common.schemas import Chunk
 from src.retrieval.corpus import chunks_fingerprint, evidence_fingerprint
 
 
+# Dataset-specific scope pinned to BROTHER10-PUBLIC-v3 and the reviewed
+# brochure column headers; do not infer coverage from the ten-model union.
+BROCHURE_SCOPE = {
+    "BRO-INKJET-T830": (
+        frozenset({"DCP-T730DW", "DCP-T830DW", "MFC-T930DW"}),
+        frozenset({"DCP-T236", "DCP-T436W", "DCP-T536DW", "MFC-T935DW"}),
+    ),
+    "BRO-LASER-L2805": (
+        frozenset({"MFC-L2805DW"}), frozenset({"HL-L2400D"}),
+    ),
+}
+
+
+def validate_input_combination(*, chunks, manifest, candidate, baseline_pin) -> None:
+    """Reject incomplete verification requests before reading any input."""
+    if (chunks is None) != (manifest is None):
+        raise ValueError("chunks and manifest must be supplied together")
+    if (candidate is None) != (baseline_pin is None):
+        raise ValueError("candidate and independent baseline pin must be supplied together")
+    if candidate is not None and (chunks is None or manifest is None):
+        raise ValueError("candidate verification requires chunks and manifest")
+
+
 def digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -37,8 +60,12 @@ def validate_catalog(active: dict, draft: dict, notice: dict) -> tuple[dict, dic
     if any(all_docs.get(k) != d for k, d in old.items()):
         raise ValueError("existing metadata changed")
     added = {k: d for k, d in all_docs.items() if k not in old}
-    if len(added) != 2 or any(not k.startswith("BRO-") or d.get("kind") != "brochure" for k, d in added.items()):
-        raise ValueError("expected two new brochure documents")
+    if set(added) != set(BROCHURE_SCOPE) or any(d.get("kind") != "brochure" for d in added.values()):
+        raise ValueError("expected two official brochure documents")
+    for doc_id, (targets, excluded) in BROCHURE_SCOPE.items():
+        doc = added[doc_id]
+        if set(doc["target_models"]) != targets or set(doc.get("out_of_scope_models", [])) != excluded:
+            raise ValueError(f"brochure model scope mismatch: {doc_id}")
     if notice.get("dataset") != "BROTHER10-PUBLIC-v3" or set(notice["documents"]) != set(all_docs):
         raise ValueError("official document set mismatch")
     old_models = {m for d in old.values() for m in d["target_models"]}
@@ -153,6 +180,11 @@ def main() -> int:
     p.add_argument("--candidate", type=Path)
     p.add_argument("--baseline-pin", type=Path)
     args = p.parse_args()
+    try:
+        validate_input_combination(chunks=args.chunks, manifest=args.manifest,
+                                   candidate=args.candidate, baseline_pin=args.baseline_pin)
+    except ValueError as exc:
+        p.error(str(exc))
     active, draft, notice = (json.loads(f.read_bytes()) for f in (args.active, args.draft, args.notice))
     old, added = validate_catalog(active, draft, notice)
     docs = old | added
@@ -163,8 +195,6 @@ def main() -> int:
         report["baseline"] = capture_baseline(raw, args.manifest.read_bytes(), old, expected_count=args.expected_count)
         report["state"] = "baseline_files_verified"
         if args.candidate:
-            if not args.baseline_pin:
-                raise ValueError("independent baseline pin required")
             pin = json.loads(args.baseline_pin.read_bytes())["baseline"]
             if pin != report["baseline"]:
                 raise ValueError("baseline pin mismatch")

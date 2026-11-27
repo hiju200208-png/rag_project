@@ -5,7 +5,7 @@ from copy import deepcopy
 import pytest
 
 from src.common.schemas import Chunk
-from src.data.day5_baseline import capture_baseline, check_append_only, validate_catalog, verify_pdf_files
+from src.data.day5_baseline import capture_baseline, check_append_only, validate_catalog, verify_pdf_files, validate_input_combination
 from src.retrieval.corpus import chunks_fingerprint
 
 
@@ -16,7 +16,16 @@ def inputs():
                 "pages": 2, "sha256": "a"*64, "source_url": "https://example.invalid/"+str(i),
                 "version": "test", "target_models": ["MFC-L2805DW"], "out_of_scope_models": []}
     old = [doc(i, "MAN" if i < 2 else "QSG") for i in range(4)]
-    new = [doc(i, "BRO") for i in range(4, 6)]
+    for d in old:
+        d["target_models"] = ["DCP-T730DW", "DCP-T830DW", "MFC-T930DW", "MFC-L2805DW"]
+    new = [
+        doc(4, "BRO") | {"document_id": "BRO-INKJET-T830",
+                         "target_models": ["DCP-T730DW", "DCP-T830DW", "MFC-T930DW"],
+                         "out_of_scope_models": ["DCP-T236", "DCP-T436W", "DCP-T536DW", "MFC-T935DW"]},
+        doc(5, "BRO") | {"document_id": "BRO-LASER-L2805",
+                         "target_models": ["MFC-L2805DW"],
+                         "out_of_scope_models": ["HL-L2400D"]},
+    ]
     active, draft = {"documents": old}, {"documents": deepcopy(old+new)}
     notice = {"dataset": "BROTHER10-PUBLIC-v3", "documents": {d["document_id"]: {"pages": d["pages"], "sha256": d["sha256"]} for d in old+new}}
     return active, draft, notice
@@ -84,7 +93,7 @@ def test_catalog_rejects_drift(inputs, fault):
     elif fault == "duplicate": draft["documents"].append(draft["documents"][-1])
     elif fault == "hash": draft["documents"][-1]["sha256"] = "b"*64
     elif fault == "new_model": draft["documents"][-1]["target_models"] = ["OTHER"]
-    elif fault == "notice": notice["documents"].pop("BRO-4")
+    elif fault == "notice": notice["documents"].pop("BRO-INKJET-T830")
     else: draft["documents"][-1]["out_of_scope_models"] = ["MFC-L2805DW"]
     with pytest.raises(ValueError): validate_catalog(active,draft,notice)
 
@@ -92,3 +101,49 @@ def test_catalog_rejects_drift(inputs, fault):
 def test_missing_pdf_is_not_verified(inputs):
     old, added = validate_catalog(*inputs)
     assert all(x["state"] == "missing" for x in verify_pdf_files(old|added, inputs[2], {}).values())
+
+
+@pytest.mark.parametrize("flags", [
+    (True, False, False, False),
+    (False, True, False, False),
+    (True, True, True, False),
+    (True, True, False, True),
+    (False, False, True, True),
+    (True, False, True, True),
+])
+def test_incomplete_input_combinations_rejected(flags):
+    args = dict(zip(("chunks", "manifest", "candidate", "baseline_pin"),
+                    ("path" if flag else None for flag in flags)))
+    with pytest.raises(ValueError):
+        validate_input_combination(**args)
+
+
+@pytest.mark.parametrize("flags", [
+    (False, False, False, False),
+    (True, True, False, False),
+    (True, True, True, True),
+])
+def test_complete_input_combinations_allowed(flags):
+    args = dict(zip(("chunks", "manifest", "candidate", "baseline_pin"),
+                    ("path" if flag else None for flag in flags)))
+    validate_input_combination(**args)
+
+
+@pytest.mark.parametrize("fault", ["missing_target", "wrong_valid_model", "extra_valid_model",
+                                   "missing_exclusion", "wrong_id"])
+def test_official_brochure_scope_is_exact(inputs, fault):
+    active, draft, notice = inputs
+    ink, laser = draft["documents"][-2:]
+    if fault == "missing_target":
+        ink["target_models"].pop()
+    elif fault == "wrong_valid_model":
+        laser["target_models"] = ["DCP-T730DW"]
+    elif fault == "extra_valid_model":
+        ink["target_models"].append("MFC-L2805DW")
+    elif fault == "missing_exclusion":
+        ink["out_of_scope_models"].pop()
+    else:
+        laser["document_id"] = "BRO-OTHER"
+        notice["documents"]["BRO-OTHER"] = notice["documents"].pop("BRO-LASER-L2805")
+    with pytest.raises(ValueError, match="brochure"):
+        validate_catalog(active, draft, notice)

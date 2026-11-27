@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 # ---------------------------------------------------------------- ① 청크
@@ -199,3 +199,77 @@ class InvokeResponse(BaseModel):
     abstained: bool = False
     retrieved_chunk_ids: list[str] = Field(default_factory=list, max_length=20)
     usage: Usage
+
+# ---------------------------------------------------------------- Day 5 내부 계약 후보 (운영 미연결)
+class RequirementSource(BaseModel):
+    """요구사항별 출처 제약. 질문에서 추출한 조건이며 확인된 사실이 아니다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requirement_id: str = Field(min_length=1)
+    source_kind: Literal["manual", "qsg", "brochure"] | None = None
+    source_policy: Literal["any", "explicit", "unresolved"]
+    allowed_document_ids: list[str] | None = None
+    requested_unit: str | None = None
+
+    @model_validator(mode="after")
+    def validate_scope(self) -> RequirementSource:
+        if not self.requirement_id.strip():
+            raise ValueError("requirement_id must not be blank")
+        if self.source_policy == "explicit":
+            if self.source_kind is None or self.allowed_document_ids is None:
+                raise ValueError("explicit source must be resolved to a document list")
+            prefix = {"manual": "MAN-", "qsg": "QSG-", "brochure": "BRO-"}[self.source_kind]
+            if any(not doc.startswith(prefix) or not doc[len(prefix):].strip()
+                   for doc in self.allowed_document_ids):
+                raise ValueError("explicit source kind and document ID mismatch")
+        elif self.source_policy == "unresolved":
+            if self.allowed_document_ids is not None:
+                raise ValueError("unresolved source cannot authorize documents")
+        elif self.source_kind is not None:
+            raise ValueError("any source cannot specify a source kind")
+        ids = self.allowed_document_ids
+        if ids is not None and (len(ids) != len(set(ids)) or any(not x.strip() for x in ids)):
+            raise ValueError("invalid document list")
+        return self
+
+
+class RequirementEvidence(BaseModel):
+    """요구사항 하나의 특정 단계 근거 상태. complete는 정답 보증이 아니다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requirement_id: str = Field(min_length=1)
+    stage: Literal["search", "context"]
+    state: Literal["complete", "partial", "missing", "not_applicable", "not_ready", "unresolved"]
+    candidate_chunk_ids: list[str] = Field(default_factory=list)
+    required_chunk_ids: list[str] = Field(default_factory=list)
+    available_chunk_ids: list[str] = Field(default_factory=list)
+    matched_record_ids: list[str] = Field(default_factory=list)
+    missing_facets: list[str] = Field(default_factory=list)
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_coverage(self) -> RequirementEvidence:
+        if not self.requirement_id.strip() or not self.reason.strip():
+            raise ValueError("requirement_id and reason must not be blank")
+        for ids in (self.candidate_chunk_ids, self.required_chunk_ids,
+                    self.available_chunk_ids, self.matched_record_ids, self.missing_facets):
+            if len(ids) != len(set(ids)) or any(not x.strip() for x in ids):
+                raise ValueError("duplicate or blank evidence entries")
+        available = set(self.available_chunk_ids)
+        required = set(self.required_chunk_ids)
+        if not available <= set(self.candidate_chunk_ids):
+            raise ValueError("available evidence must come from authorized candidates")
+        if self.state == "complete":
+            if not required or not required <= available or self.missing_facets:
+                raise ValueError("complete requires every verified required chunk and no missing facet")
+        if self.state == "partial" and (not available or not self.missing_facets):
+            raise ValueError("partial requires available evidence and missing facets")
+        if self.state == "missing" and available:
+            raise ValueError("missing requires empty available_chunk_ids")
+        if self.state == "unresolved" and available:
+            raise ValueError("unresolved requires empty available_chunk_ids")
+        if self.state in {"not_applicable", "not_ready"} and available:
+            raise ValueError("unavailable source cannot supply available evidence")
+        return self
