@@ -56,11 +56,8 @@ def test_lifetime_division_by_question_daily_volume_passes():
     assert grounded(text, [L2805], [TONER_STD, TONER_XL], Q_TONER)
 
 
-def test_wrong_lifetime_days_are_rejected():
-    text = f"- 표준 토너(1,200페이지)는 하루 60페이지 기준 약 25일 사용합니다. [{TONER_STD.chunk_id}]"
-    # "일"은 수치 단위 목록 밖이라 검사되지 않으므로, 단위가 붙는 값으로 틀린 계산을 확인한다
+def test_wrong_lifetime_pages_are_rejected():
     wrong = f"- 표준 토너는 하루 60페이지 기준 총 1,500페이지를 인쇄합니다. [{TONER_STD.chunk_id}]"
-    assert grounded(text, [L2805], [TONER_STD], Q_TONER)  # 기존 동작 유지 (일 단위 미검사)
     assert not grounded(wrong, [L2805], [TONER_STD], Q_TONER)
 
 
@@ -79,6 +76,45 @@ def test_non_calculation_question_still_needs_source_value():
     question = f"{L2805}의 표준 토너는 몇 페이지 인쇄할 수 있나요?"
     text = f"- 표준 토너는 약 2,400페이지 인쇄할 수 있습니다. [{TONER_STD.chunk_id}]"
     assert not grounded(text, [L2805], [TONER_STD], question)
+
+
+COPY_T830 = chunk("BRO-INKJET-T830#p7#14", "복사 속도(ESAT/sESAT): 최대 13.0 ipm(흑백) 및 10.5 ipm(컬러)", ["DCP-T830DW"])
+SCAN_L = chunk("BRO-LASER-L2805#p5#11", "스캔 속도 ( 흑백 / 컬러 ): [A4] 22.5 / 7.5 ipm", [L2805])
+Q_COLOR = "DCP-T830DW로 A4 원고 14장을 컬러로 연속 복사하면 브로셔의 컬러 복사 속도(ESAT) 기준으로 대략 얼마나 걸리나요?"
+Q_SCAN = f"{L2805}로 40면을 흑백으로 스캔하면 브로셔의 흑백 스캔 속도로 대략 얼마나 걸리나요?"
+
+
+# --- 지나 님 #129 리뷰 반례 4종: 단위 · 흑백/컬러 · 사용 일수 · 질문 가정값 ----------------------------
+def test_unit_mismatch_in_calculation_is_rejected():
+    # 분당 속도 × 초를 그대로 곱하면 단위가 맞지 않는다 (13.0 ipm × 10초 ≠ 130매)
+    question = f"{T930}로 10초 동안 흑백 복사를 쉬지 않고 하면 몇 매 더 복사되나요?"
+    text = f"- {T930}: 최대 13.0 ipm × 10초 = 130매입니다. [{COPY_T930.chunk_id}]"
+    assert not grounded(text, [T930], [COPY_T930], question)
+
+
+def test_black_and_color_values_are_not_mixed():
+    ok = f"- 컬러 복사 속도 최대 10.5 ipm 기준, 14장 ÷ 10.5 ipm ≈ 1분 20초입니다. [{COPY_T830.chunk_id}]"
+    mixed = f"- 컬러 복사 속도 기준, 14장 ÷ 13.0 ipm ≈ 1분 5초입니다. [{COPY_T830.chunk_id}]"
+    assert grounded(ok, ["DCP-T830DW"], [COPY_T830], Q_COLOR)
+    assert not grounded(mixed, ["DCP-T830DW"], [COPY_T830], Q_COLOR)
+
+
+def test_black_and_color_slash_row_is_not_mixed():
+    ok = f"- 흑백 스캔 속도 22.5 ipm 기준, 40면 ÷ 22.5 ipm ≈ 1분 47초입니다. [{SCAN_L.chunk_id}]"
+    mixed = f"- 흑백 스캔 기준, 40면 ÷ 7.5 ipm ≈ 5분 20초입니다. [{SCAN_L.chunk_id}]"
+    assert grounded(ok, [L2805], [SCAN_L], Q_SCAN)
+    assert not grounded(mixed, [L2805], [SCAN_L], Q_SCAN)
+
+
+def test_wrong_usage_days_are_rejected_in_calculation_question():
+    wrong = f"- 표준 토너(1,200페이지)는 하루 60페이지 기준 약 25일 사용합니다. [{TONER_STD.chunk_id}]"
+    assert not grounded(wrong, [L2805], [TONER_STD], Q_TONER)
+
+
+def test_question_assumption_stated_as_spec_is_rejected():
+    # 질문의 "하루 60페이지"는 가정값이지 토너 사양이 아니다
+    text = f"- {L2805} 표준 토너는 60페이지를 인쇄할 수 있습니다. [{TONER_STD.chunk_id}]"
+    assert not grounded(text, [L2805], [TONER_STD], Q_TONER)
 
 
 def test_question_premise_value_is_not_accepted_without_calculation_request():
