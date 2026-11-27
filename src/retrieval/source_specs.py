@@ -75,8 +75,8 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
                 ready_document_ids: Collection[str], pin: EvidencePin | None = None) -> SpecSelection:
     """Match one atomic specification and its explicit relations offline.
 
-    The existing loader does not yet authorize atomic v3 records. Synthetic
-    reviewed bundles may exercise this interface; never enable them in runtime.
+    A separately reviewed and independently pinned atomic bundle can exercise
+    this offline interface. Draft or synthetic fixtures are not runtime approval.
     """
     req = scoped.requirement
     rid = req.requirement_id

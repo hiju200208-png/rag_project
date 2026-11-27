@@ -55,3 +55,61 @@ def test_invalid_bindings_rejected(generated, fault):
     else: b["source_spans"][0]["pdf_page"] = 2
     with pytest.raises(ValueError):
         build_draft_bundle(chunks, enc(sidecar), catalog)
+
+
+def reviewed_fixture(generated):
+    """Artificial independent review for test only; no production approval helper."""
+    chunks, sidecar, catalog = generated
+    d = build_draft_bundle(chunks, enc(sidecar), catalog)
+    d.update(schema_version="day5-atomic-reviewed-v1",
+             semantic_approval=True, review_reference="synthetic-test-only")
+    for r in d["records"] + d["edges"]:
+        r.update(verified=True, review_status="reviewed",
+                 reviewer="synthetic reviewer", review_reason="synthetic test")
+    return chunks, d, catalog
+
+
+def checked_reviewed(chunks, d, catalog, *, trusted=True, trusted_sha=None):
+    rows = [Chunk.model_validate_json(l) for l in chunks.splitlines()]
+    raw = enc(d)
+    docs = {x["document_id"]:x for x in catalog["documents"]}
+    pins = dict(trusted_structure_sha256=trusted_sha or sha(raw),
+                trusted_chunks_sha256=sha(chunks),
+                trusted_corpus_fingerprint=chunks_fingerprint(rows)) if trusted else {}
+    return validate_bundle(raw, rows, corpus_fingerprint=chunks_fingerprint(rows),
+        chunks_sha256=sha(chunks), documents=docs, **pins)
+
+
+def test_independent_reviewed_schema_loads_offline_and_resolves_note(generated):
+    from src.retrieval.structure_engine import find_structure_evidence
+    from src.retrieval.structure_matching import FactRequirement
+    chunks, d, catalog = reviewed_fixture(generated)
+    b = checked_reviewed(chunks, d, catalog)
+    assert b.state == "validated" and not b.production_enabled
+    root = next(r for r in b.records if r.required_relations)
+    match = find_structure_evidence(b, [FactRequirement("R1", root.applicable_models[0],
+        root.item_path, root.condition_text, root.unit, root.document_id)], [])
+    assert match.state == "candidate"
+    assert len(match.groups[0].anchor_chunk_ids) == 2
+    assert [r.source_pages for r in match.groups[0].records] == [(7,), (6,)]
+    assert checked_reviewed(chunks, d, catalog, trusted=False).state == "disabled"
+
+
+@pytest.mark.parametrize("fault", ["self_relabel", "record_unreviewed", "edge_unreviewed",
+    "reviewer_missing", "wrong_anchor_page", "wrong_edge_page", "tamper", "production"])
+def test_reviewed_loader_rejects_unapproved_or_invalid(generated, fault):
+    chunks, d, catalog = reviewed_fixture(generated)
+    prior_sha = sha(enc(d))
+    root = next(r for r in d["records"] if r.get("required_relations"))
+    if fault == "self_relabel": d.pop("semantic_approval")
+    elif fault == "record_unreviewed": root.update(verified=False, review_status="pending")
+    elif fault == "edge_unreviewed": d["edges"][0].update(verified=False, review_status="pending")
+    elif fault == "reviewer_missing": root["reviewer"] = ""
+    elif fault == "wrong_anchor_page":
+        root["source_pages"] = [8]
+        for s in root["source_spans"]: s["pdf_page"] = 8
+    elif fault == "wrong_edge_page": d["edges"][0]["source_spans"][0]["pdf_page"] = 8
+    elif fault == "tamper": root["value_text"] = "tampered"
+    else: d["production_enabled"] = True
+    result = checked_reviewed(chunks, d, catalog, trusted_sha=prior_sha if fault=="tamper" else None)
+    assert result.state == "invalid" and not result.records and not result.production_enabled

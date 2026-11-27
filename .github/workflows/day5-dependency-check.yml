@@ -61,6 +61,7 @@ jobs:
             tests/test_bm25.py \
             tests/test_vector_index.py \
             tests/test_supabase_backend.py \
+            tests/test_structure_loader.py \
             tests/test_structure_matching.py \
             tests/test_structure_relations.py \
             tests/test_structure_engine.py \
