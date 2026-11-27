@@ -149,6 +149,8 @@ def _provider_error_context(exc: Exception) -> str:
 
 
 _DISPATCH: ContextVar[dict | None] = ContextVar("generation_dispatch", default=None)
+# Rev6 compact Context header: the models the current request asks about.
+_RENDER_MODELS: ContextVar[tuple] = ContextVar("rev6_render_models", default=())
 
 
 def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: str) -> LlmReply:
@@ -301,11 +303,18 @@ def _context(chunks) -> str:
             f"{chunk.document_id}#p{chunk.pdf_page}#"
         )
         source_line = "" if has_source_in_id else f"문서: {chunk.document_id} / PDF {chunk.pdf_page}쪽\n"
+        section, models = chunk.section or "-", list(chunk.applicable_models)
+        if GENERATION.get("rev6_compact_header"):
+            # Rev6: the " › model list" suffix repeats the applicability line; list only the asked models.
+            section = section.split(" › ", 1)[0]
+            asked = _RENDER_MODELS.get()
+            if asked:
+                models = [m for m in models if m in asked] or models
         blocks.append(
             f"[{chunk.chunk_id}]\n"
             f"{source_line}"
-            f"절: {chunk.section or '-'}\n"
-            f"적용 모델: {aliases.get(tuple(chunk.applicable_models)) or ', '.join(chunk.applicable_models)}\n"
+            f"절: {section}\n"
+            f"적용 모델: {aliases.get(tuple(chunk.applicable_models)) or ', '.join(models)}\n"
             f"본문: {chunk.text}"
         )
     return "\n\n".join(blocks)
@@ -1356,6 +1365,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     # 비교 질문은 max_context_chunks_comparison, 검색(B05)이 더 넓게 정하면 그쪽을 따른다
     context_limit = _context_limit(requested_models)
+    _RENDER_MODELS.set(tuple(requested_models))
     try:
         rerank_input_tokens = 0
         rerank_output_tokens = 0
@@ -1418,6 +1428,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     try:
         ranked = get_chunks(ids[:max(CONTEXT_POOL, context_limit)])
         chunks = _select_context(ranked, context_limit)
+        if GENERATION.get("rev6_coverage_context"):
+            # Rev6 (verified on Day-3/4 first submissions): per-request BM25 sources and
+            # structurally dependent same-section sources, appended up to 10 chunks.
+            from src.generation import coverage_context
+            chunks = telemetry.observe("coverage_context", coverage_context.extend,
+                                       question, requested_models, chunks)
+            context_limit = max(context_limit, len(chunks))
         selection = integration.ContextSelection(tuple(chunks))
         if integration.enabled():
             try:
