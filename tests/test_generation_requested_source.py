@@ -3,6 +3,7 @@ import pytest
 
 from src.common.schemas import Candidate, Chunk, RetrievalResult, Status
 from src.generation import answer as module
+from tests.chunk_index import patch_chunk_index
 
 INK, LASER = "DCP-T830DW", "MFC-L2805DW"
 
@@ -22,6 +23,7 @@ MAN_POWER_TEXT = f"{LASER}의 대기 소비 전력(평균)은 약 43 W입니다.
 
 
 def run(monkeypatch, question, draft, context, models=None):
+    patch_chunk_index(monkeypatch, list(context))
     from src.retrieval import base
 
     monkeypatch.setattr(base, "retrieve", lambda *a, **k: RetrievalResult(
