@@ -417,9 +417,11 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         cited = [by_id[cid] for cid in cited_ids if cid in by_id]
         if not cited:
             return False
-        plain_claim = limit_calculation.consume_ratio(INLINE_CITATION_RE.sub("", claim), question, requested_models, cited)
-        if plain_claim is None:
-            return False
+        plain_claim = INLINE_CITATION_RE.sub("", claim)
+        if GENERATION.get("rev6_coverage_context"):
+            plain_claim = limit_calculation.consume_ratio(plain_claim, question, requested_models, cited)
+            if plain_claim is None:
+                return False
         if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
             return False
         # A shared chunk can contain separate rows for several models. A number
@@ -783,8 +785,16 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
         if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks, question=question):
             kept.append(line)
             passed += 1
-    if not factual or passed == factual or passed / factual < keep_ratio:
+    if not factual or passed == factual:
         return None
+    if passed / factual < keep_ratio:
+        # A fully source-verified calculation remains true even when the model
+        # adds several unsupported sentences. Preserve other verified lines as
+        # usual and give the normal correction attempt its first opportunity.
+        calculation = (limit_calculation.certify(question, requested_models, chunks)
+                       if keep_ratio <= PARTIAL_KEEP_MIN and GENERATION.get("rev6_coverage_context") else None)
+        if not calculation or not set(calculation.lines).issubset(kept):
+            return None
     subset = "\n".join(kept)
     if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks, question=question):
         return None

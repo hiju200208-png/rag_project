@@ -49,6 +49,8 @@ def test_counted_files_require_one_size_one_count_and_a_unique_cited_limit():
     wrong = f"첨부 파일 개수 한도는 2개입니다. [{row.chunk_id}]"
     assert calc.repair(proof, wrong) == "\n".join(proof.lines)
     assert calc.repair(proof, "INSUFFICIENT_EVIDENCE") == "INSUFFICIENT_EVIDENCE"
+    mixed = f"파일당 3 MB씩 7개를 전송합니다. 첨부 문서의 형식은 JPEG입니다. [{row.chunk_id}]"
+    assert all(line in calc.repair(proof, mixed) for line in (*proof.lines, "형식은 JPEG입니다"))
 
 
 def test_partial_recovery_keeps_only_recomputed_cited_limits_and_grounded_other_facts(monkeypatch):
@@ -72,7 +74,8 @@ def test_source_quantity_keeps_the_prefix(source, answer):
     assert not _numeric_pairs_are_supported("통신 속도는 19.2 bps입니다.", [row])
 
 
-def test_ratio_binds_both_model_rows_property_units_and_direction():
+def test_ratio_binds_both_model_rows_property_units_and_direction(monkeypatch):
+    monkeypatch.setitem(GENERATION, "rev6_coverage_context", True)
     cs = [chunk("용량: 24 MB"), chunk("용량: 48MB", B, "BRO-SYN#p2#04")]
     q = f"{A}의 용량은 {B}의 몇 배인가요?"
     citations = " ".join(f"[{c.chunk_id}]" for c in cs)
@@ -87,3 +90,39 @@ def test_ratio_binds_both_model_rows_property_units_and_direction():
                   f"{B} 용량은 {A} 용량의 0.5배입니다."):
         assert not ok(wrong)
     assert not ok(claim, cs[:1])
+
+
+def test_labeled_division_requires_matching_expression_and_original_owner_rows(monkeypatch):
+    monkeypatch.setitem(GENERATION, "rev6_coverage_context", True)
+    cs = [chunk("용량: 30 MB"), chunk("용량: 12MB", B, "BRO-SYN#p2#04")]
+    q = f"{A}의 용량은 {B}의 몇 배인가요?"
+    citations = " ".join(f"[{c.chunk_id}]" for c in cs)
+    plain = "용량 비율: 30 MB ÷ 12 MB = 2.5배입니다."
+    assigned = f"용량: {A}는 30 MB, {B}는 12 MB이며, 30 ÷ 12 = **2.5배**입니다."
+    def ok(text):
+        return _claims_are_grounded(f"{text} {citations}", [A, B], cs, question=q)
+    assert ok(plain) and ok(assigned)
+    for wrong in (plain.replace("2.5배", "3배"), plain.replace("30 MB ÷ 12 MB", "12 MB ÷ 30 MB"),
+                  plain.replace("÷", "+"), plain.replace("MB", "GB"), plain.replace("용량", "속도"),
+                  plain.replace("입니다", "가 아닙니다"), assigned.replace("는 12", "는 30"),
+                  assigned.replace(A, B)):
+        assert not ok(wrong)
+    assert not _claims_are_grounded(f"{plain} [{cs[0].chunk_id}]", [A, B], cs, question=q)
+    monkeypatch.setitem(GENERATION, "rev6_coverage_context", False)
+    assert not ok(plain)
+
+
+def test_verified_calculation_survives_several_invalid_duplicates_and_preserves_independent_sentence(monkeypatch):
+    monkeypatch.setitem(GENERATION, "rev6_coverage_context", True)
+    row = chunk("• 최대 6개의 파일(총 18MB)을 이메일에 첨부할 수 있습니다.\n첨부 문서의 형식은 JPEG입니다.",
+                cid="MAN-SYN#p9#01")
+    q = f"{A}에서 3 MB짜리 파일 7개를 메일로 보냅니다. 첨부 한도를 초과합니까?"
+    proof = calc.certify(q, [A], [row])
+    bad = [f"분석 결과에 의한 전송량은 {amount} MB입니다. [{row.chunk_id}]" for amount in (65, 80, 99, 100, 111)]
+    bad[0] = bad[0].replace("입니다. [", "입니다. 첨부 문서의 형식은 JPEG입니다. [")
+    repaired = calc.repair(proof, "\n".join(bad))
+    result = _grounded_subset(repaired, [A], [row], 0.5, question=q)
+    assert result and all(line in result for line in (*proof.lines, "첨부 문서의 형식은 JPEG입니다."))
+    assert not any(str(value) in result for value in (65, 80, 99, 100, 111))
+    assert not _grounded_subset("\n".join(bad), [A], [row], 0.5, question=q)
+    assert not _grounded_subset(repaired, [A], [row], 0.8, question=q)

@@ -123,7 +123,7 @@ def certify(question, models, chunks):
 
 
 def repair(calculation, draft):
-    """같은 한도 행을 이미 인용한 계산 줄만 확인된 결과로 교체한다."""
+    """같은 행을 인용한 정량 답에 증명된 계산을 붙인다. 다른 사실은 원래 검증기에 남긴다."""
     if not calculation:
         return draft
     from src.retrieval.tokenizer import tokenize
@@ -132,30 +132,36 @@ def repair(calculation, draft):
         plain = re.sub(_MODEL, "", _CITE.sub("", _normalize(line)), flags=re.I)
         return set(tokenize(re.sub(r"[0-9]+(?:\.[0-9]+)?", " ", plain)))
 
-    # Other prose citing this same paragraph can establish an independent fact.
-    # Leave the whole line intact if its vocabulary goes beyond this calculation.
-    arithmetic = content(" ".join(calculation.statements)) | content(
-        "제시된 값의 합계 총량 개당 실제 이번 기준 무게 평량 용지 급지 경로 한도 상한 최대 "
-        "가능합니다 불가능합니다 해당합니다 적용됩니다 무겁습니다 들어갑니다 넘습니다 "
-        "벗어납니다 여유 남은 남았습니다 초과분 부족분 차이 가지 둘 모두 뿐입니다 "
-        "메일 한 통 이메일 한 건 허용하지 않습니다 수용할 수 있습니다 메가바이트"
-    )
-    lines = draft.splitlines()
-    relevant = [i for i, line in enumerate(lines)
-                if set(_CITE.findall(line)) == {calculation.source}
-                and re.search(r"상한|범위|용지\s*무게|한도|초과|급지|첨부\s*파일", line)
-                and content(line) <= arithmetic]
-    if not relevant:
+    # Wording determines whether an existing line can safely be omitted as
+    # redundant. It cannot invalidate a calculation proved from the source.
+    arithmetic = content(" ".join(calculation.statements))
+    lines = []
+    for line in draft.splitlines():
+        # A single trailing citation already scopes the entire source line.
+        # Separate sentences so an unsupported calculation cannot also remove
+        # an independent, directly sourced instruction or format constraint.
+        refs = list(_CITE.finditer(line))
+        if len(refs) == 1 and refs[0][1] == calculation.source and not line[refs[0].end():].strip():
+            body = line[:refs[0].start()].strip()
+            clauses = re.split(r"(?<=[.!?])\s+(?=\S)", body)
+            if len(clauses) > 1:
+                lines.extend(f"{clause} [{calculation.source}]" for clause in clauses)
+                continue
+        lines.append(line)
+    numeric = [i for i, line in enumerate(lines) if set(_CITE.findall(line)) == {calculation.source}
+               and re.search(r"\d", re.sub(_MODEL, "", _CITE.sub("", line), flags=re.I))]
+    if not numeric:
         return draft
-    selected = set(relevant)
-    return "\n".join([*lines[:relevant[0]], *calculation.lines,
-                      *(line for i, line in enumerate(lines) if i > relevant[0] and i not in selected)])
+    redundant = {i for i in numeric if content(lines[i]) <= arithmetic}
+    return "\n".join([*lines[:numeric[0]], *calculation.lines,
+                      *(line for i, line in enumerate(lines) if i >= numeric[0] and i not in redundant)])
 
 
 def consume_ratio(claim, question, models, cited):
     """명시된 모델 간 단일 속성 비율만 검증하고 나머지 주장은 기존 검증기에 넘긴다."""
     if len(models or ()) != 2 or not question or "배" not in claim:
         return claim
+    claim = claim.replace("**", "")
     factors = list(_FACTOR.finditer(claim))
     req = _RATIO_REQUEST.search(question)
     if not factors or not req:
@@ -196,8 +202,24 @@ def consume_ratio(claim, question, models, cited):
     directed = re.fullmatch(rf"{left}(?:은|는|이|가)\s*{right}의", prefix, re.I)
     if directed is None:
         directed = re.fullmatch(rf"{left}\s*[÷/]\s*{right}\s*=", prefix, re.I)
-    if directed is None or any(
-        raw is not None and Decimal(raw) != expected for raw, expected in ((directed["x"], a), (directed["y"], b))
-    ):
+    if directed:
+        if any(raw is not None and Decimal(raw) != expected
+               for raw, expected in ((directed["x"], a), (directed["y"], b))):
+            return None
+        return claim[:factor.start()] + "비율" + claim[factor.end():]
+
+    # An explicit arithmetic expression may refer back to two source-bound
+    # values. Require the question's property as its heading, the same ordered
+    # operands, and (when written) both model assignments and their exact units.
+    metric = r"\s*".join(map(re.escape, label.strip().split()))
+    value_unit = rf"({_N})\s*(?:{re.escape(ua)})?"
+    head = rf"{metric}(?:\s*(?:비율|배율))?\s*[:：]\s*"
+    bindings = (rf"{owners[0]}(?:은|는)\s*({_N})\s*{re.escape(ua)}\s*,\s*"
+                rf"{owners[1]}(?:은|는)\s*({_N})\s*{re.escape(ub)}(?:이며|이고)?\s*,\s*")
+    algebra = re.fullmatch(rf"{head}(?:{bindings})?{value_unit}\s*[÷/]\s*{value_unit}\s*=", prefix, re.I)
+    if not algebra or any(raw is not None and Decimal(raw) != expected
+                          for raw, expected in zip(algebra.groups(), (a, b, a, b))):
         return None
-    return claim[:factor.start()] + "비율" + claim[factor.end():]
+    # The explicit bindings allow model coverage to survive a calculation-only
+    # line. The verified expression itself has no remaining numerical assertion.
+    return f"{owners[0]} {label}와 {owners[1]} {label}의 비율"
