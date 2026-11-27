@@ -1431,9 +1431,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if GENERATION.get("rev6_coverage_context"):
             # Rev6 (verified on Day-3/4 first submissions): per-request BM25 sources and
             # structurally dependent same-section sources, appended up to 10 chunks.
-            from src.generation import coverage_context
+            from src.generation import brochure_context, coverage_context
             chunks = telemetry.observe("coverage_context", coverage_context.extend,
                                        question, requested_models, chunks)
+            chunks = brochure_context.include_rows(question, requested_models, ranked, chunks)
             context_limit = max(context_limit, len(chunks))
         selection = integration.ContextSelection(tuple(chunks))
         if integration.enabled():
