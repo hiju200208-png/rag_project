@@ -51,7 +51,7 @@ def test_explicit_manual_statement_still_supports_unsupported():
     assert grounded(f"{MODEL}는 팩스 기능을 지원하지 않습니다. [{MANUAL_NO.chunk_id}]")
 
 
-# --- 초안에 미지원 결론이 섞여도 '-' 표시 부분은 남기고 보류하지 않는다 (강님 회귀: 나경 043·047·048) ---
+# --- 초안에 미지원 결론이 섞여도 '-' 표시 부분은 남기고 보류하지 않는다 (희주님 회귀: 나경 043·047·048) ---
 ASK = f"{MODEL} 브로슈어 사양표에서 팩스 메모리 전송 칸은 어떻게 표시돼 있어?"
 REPORT = f"브로슈어 사양표에서 {MODEL}의 팩스 메모리 전송 칸은 '-'로 표시되어 있습니다."
 
