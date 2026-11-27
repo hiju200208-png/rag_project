@@ -95,3 +95,50 @@ def test_unknown_symbols_are_not_unsupported(prepared,value):
 def test_wrong_support_direction_never_matches(prepared):
     r,b,p = support_fixture(prepared,"지원","ADF 양면 자동 수신")
     assert select(r,b,p).state == "unresolved"
+
+
+@pytest.mark.parametrize("fault,expected", [
+    ("unresolved_source", "unresolved"), ("empty_scope", "not_applicable"),
+    ("unready", "not_ready"), ("invalid_contract", "unresolved"),
+    ("analysis_unresolved", "unresolved"),
+])
+def test_early_exit_keeps_all_facets(prepared, fault, expected):
+    from test_day5_source_consumer import render_candidate
+    store, bundle = prepared
+    a = a4_letter()
+    r = replace(a.requirements[0], unresolved_facets=("guarantee:보증",),
+                requirement=replace(a.requirements[0].requirement,
+                                    clause=a.requirements[0].requirement.clause+" 회의실"))
+    b = binding(r)
+    ready = [MAN, BRO]
+    if fault == "unresolved_source":
+        r = replace(r, source=r.source.model_copy(update={"source_policy":"unresolved", "allowed_document_ids":None, "source_kind":None}))
+    elif fault == "empty_scope":
+        r = replace(r, source=r.source.model_copy(update={"allowed_document_ids":[]}))
+    elif fault == "unready":
+        ready = []
+    elif fault == "invalid_contract":
+        r = replace(r, source=r.source.model_copy(update={"requirement_id":""}))
+    a = replace(a, requirements=(r,), reasons=("synthetic ambiguity",) if fault == "analysis_unresolved" else ())
+    out = prepare_source_consumer_candidate(a, bindings={r.requirement.requirement_id:b},
+            bundle=bundle, store=store, ready_document_ids=ready, bm25=None, vector=None,
+            embed=lambda _: pytest.fail("must not search"), max_chunks=3, pin=synthetic_pin(store,bundle))
+    rendered = render_candidate(out)
+    for e in (*out.search, *out.context, *rendered.candidate.context):
+        assert e.state == expected
+        assert set(e.missing_facets) == {"guarantee:보증", "environment:회의실"}
+        assert not e.available_chunk_ids
+    assert not rendered.candidate.chunks
+
+
+def test_incomplete_requirement_preserves_independent_complete_group(prepared, monkeypatch):
+    from test_day5_source_consumer import run, render_candidate
+    from test_day5_source_connection import two_sources
+    a = two_sources()
+    a = replace(a, requirements=(replace(a.requirements[0], unresolved_facets=("guarantee:보증",)), a.requirements[1]))
+    out, calls = run(prepared, monkeypatch, analysis=a)
+    rendered = render_candidate(out)
+    assert calls == [a.requirements[1].requirement.requirement_id]
+    assert [e.state for e in rendered.candidate.context] == ["unresolved","complete"]
+    assert rendered.candidate.context[0].missing_facets == ["guarantee:보증"]
+    assert [c.chunk_id for c in rendered.candidate.chunks] == ["bro","note"]

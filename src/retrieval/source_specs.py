@@ -81,8 +81,10 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     req = scoped.requirement
     rid = req.requirement_id
 
+    risks = tuple(dict.fromkeys((*scoped.unresolved_facets, *unreviewed_facets(req.clause))))
+
     def result(state, reason, group=None, missing_facets=()):
-        return SpecSelection(rid, state, reason, group, tuple(missing_facets))
+        return SpecSelection(rid, state, reason, group, tuple(dict.fromkeys((*risks, *missing_facets))))
 
     try:
         source = RequirementSource.model_validate(scoped.source.model_dump())
@@ -97,7 +99,6 @@ def select_spec(scoped: ScopedRequirement, binding: ReviewedSpecBinding | None, 
     if not ready or (source.source_policy == "explicit" and ready != set(docs)):
         return result("not_ready", "required_document_not_verified")
     # Do not promote partially understood user conditions into verified facts.
-    risks = tuple(dict.fromkeys((*scoped.unresolved_facets, *unreviewed_facets(req.clause))))
     if risks:
         return result("unresolved", "unreviewed_request_facets", missing_facets=risks)
     is_spec = bool({"spec", "numeric_range"}.intersection(req.intents))

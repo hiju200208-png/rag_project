@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from src.common.schemas import Chunk, RequirementEvidence
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.source_query import SourceQuery
+from src.retrieval.source_facets import unreviewed_facets
 from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, SpecSelection, select_spec
 from src.retrieval.structure_loader import Bundle
 
@@ -43,7 +44,7 @@ def rehearse_source_handoff(analysis: SourceQuery, *,
     selections, search, context = [], [], []
     for scoped in analysis.requirements:
         rid = scoped.requirement.requirement_id
-        sel = (SpecSelection(rid, "unresolved", "query_analysis_unresolved", missing_facets=scoped.unresolved_facets) if analysis.reasons else
+        sel = (SpecSelection(rid, "unresolved", "query_analysis_unresolved", missing_facets=tuple(dict.fromkeys((*scoped.unresolved_facets, *unreviewed_facets(scoped.requirement.clause))))) if analysis.reasons else
                select_spec(scoped, bindings.get(rid), bundle=bundle, store=store,
                            ready_document_ids=ready_document_ids, pin=pin))
         selections.append(sel)
