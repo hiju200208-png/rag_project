@@ -35,7 +35,12 @@ def plan(question, models, *, documents):
 
 def verify_runtime(store, bm25, vector, documents, *, expected_corpus, expected_evidence):
     rows = store.all()
-    hashes = {d["document_id"]: d["sha256"] for d in documents}
+    try:
+        hashes = {d["document_id"]: d["sha256"] for d in documents}
+    except (KeyError, TypeError) as exc:
+        raise RetrievalError("Day-5 scoped candidate runtime pin mismatch") from exc
+    if any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes.values()):
+        raise RetrievalError("Day-5 scoped candidate runtime pin mismatch")
     if (len(hashes) != len(documents)
             or any(not re.fullmatch(r"[0-9a-f]{64}", x or "") for x in (expected_corpus, expected_evidence))
             or set(hashes) != {c.document_id for c in rows}

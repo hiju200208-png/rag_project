@@ -53,7 +53,9 @@ def test_explicit_compound_reserves_both_sources(monkeypatch):
 
 
 def test_pins_and_index_order_are_required():
-    docs = [d for d in DOCS if d["document_id"] in {MAN, BRO}]
+    # Scope-only fixture deliberately has no source hash. Supply synthetic pins.
+    docs = [{"document_id": MAN, "sha256": "a"*64},
+            {"document_id": BRO, "sha256": "b"*64}]
     rows = [chunk("m1", MAN, 10), chunk("b1", BRO, 2)]
     store = ChunkStore(rows)
     fp = chunks_fingerprint(rows)
@@ -66,3 +68,9 @@ def test_pins_and_index_order_are_required():
     bm.chunk_ids.reverse()
     with pytest.raises(RetrievalError, match="pin mismatch"):
         route.verify_runtime(store, bm, vec, docs, expected_corpus=fp, expected_evidence=ep)
+
+
+def test_missing_source_hash_fails_closed():
+    with pytest.raises(RetrievalError, match="pin mismatch"):
+        route.verify_runtime(ChunkStore([]), None, None, [{"document_id": MAN}],
+            expected_corpus="a"*64, expected_evidence="b"*64)
