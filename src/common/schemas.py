@@ -254,6 +254,8 @@ class RequirementEvidence(BaseModel):
                 raise ValueError("complete requires every verified required chunk and no missing facet")
         if self.state == "partial" and (not available or not self.missing_facets):
             raise ValueError("partial requires available evidence and missing facets")
+        if self.state == "missing" and available:
+            raise ValueError("missing requires empty available_chunk_ids")
         if self.state in {"not_applicable", "not_ready"} and available:
             raise ValueError("unavailable source cannot supply available evidence")
         return self
