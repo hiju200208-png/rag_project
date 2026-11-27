@@ -14,6 +14,11 @@ uv run python -m src.evaluation.fact_judge \
 
 `--run`을 두 번 이상 주면 반복 비교(사실별 일치율, 사실별 최저 정확도)도 출력한다.
 
+**질문 원문 대조:** 문항 ID가 같아도 실행 기록의 `question`이 라벨의 `question`과 다르면(라벨 개정으로 질문이 바뀐 경우)
+그 문항은 채점하지 않고 `skipped_question_mismatch`에 따로 남긴다. 공백·문장부호 차이는 같은 질문으로 본다.
+새 라벨은 같은 질문으로 다시 실행한 기록에만 적용하고, 옛 질문 기록은 옛 질문 기준 라벨로 채점한다.
+어느 한쪽에 질문이 없으면 `question_unchecked`로 표시한다. 일부러 섞어 보려면 `--allow-question-mismatch`.
+
 ## 라벨 입력 (우선순위)
 
 | 출처 | `label_source` | 설명 |
@@ -85,14 +90,15 @@ uv run python -m src.evaluation.fact_judge \
 
 - `label_meta`: 라벨 파일 이름·sha256·schema·revision·corpus_fingerprint·사실 수.
   **라벨 버전(v1/v2)이 다른 결과는 비교하거나 합산하지 않는다.** 콘솔 줄에도 `라벨 <revision> <sha256 앞 12자리>`를 찍는다.
-- `summaries[]`: `fact_accuracy`(REVIEW 제외, 동일 가중), 판정별 개수, 답변 불가 정답 수, `cases_with_forbidden_hit`.
+- `summaries[]`: `fact_accuracy`(REVIEW 제외, 동일 가중), 판정별 개수, 답변 불가 정답 수, `cases_with_forbidden_hit`,
+  `skipped_question_mismatch`(질문 불일치로 제외한 문항), `question_unchecked`.
   - `review_by_reason`, `review_facts`: 분모에서 뺀 REVIEW_REQUIRED 사실을 사유별 개수와 사실 목록(`query_id`·`fact_id`·사유)으로 따로 남긴다.
 - `repeat`: `fact_agreement`, `fact_accuracy_min`.
 - `cases[][]`: 사실별 판정과 사유, `fact_id`, `label_source`.
 
 ## 점검 기록
 
-- 합성 테스트 47개(`tests/test_fact_judge.py`): 공식 PDF 원문·평가 정답 없이 가상값만 쓴다.
+- 합성 테스트 48개(`tests/test_fact_judge.py`): 공식 PDF 원문·평가 정답 없이 가상값만 쓴다.
 - 비공개 QA v2 라벨(저장소 밖)로 다섯 가지 합성 답변 점검: 정답 문장, 모델별 한 줄 압축, 금지값 바꿔 넣기, 형제 사실끼리 값 맞바꾸기, 숫자만 바꾸기.
   템플릿 답변이라 실제 생성 답변의 다양한 표현은 실행 기록으로 다시 확인해야 한다.
 - 회귀 기준선(2회 실행)을 `key_facts_adapter`로 재채점했을 때 문항별 결과가 기존 `answer_score`와 모두 같았다. 기존 라벨이 키워드라서 생기는 정상적인 일치이고, 차이는 모델·단위·조건을 담은 `facts` 라벨에서 드러난다.
