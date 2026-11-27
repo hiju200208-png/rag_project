@@ -334,10 +334,26 @@ def _cited_chunks(text: str, chunks) -> list:
     return cited
 
 
+# 브로슈어 사양표에서 값 대신 '-'만 적힌 칸 (#118의 '-' 표시 항목 청크)
+DASH_CELL_RE = re.compile(r"['‘’\"]\s*[-–—]\s*['‘’\"]")
+# 지원 여부를 부정으로 확정하는 결론 ("값이 없습니다"처럼 표시 상태만 옮긴 말은 제외)
+SUPPORT_NEGATION_RE = re.compile(r"지원하지\s*(?:않|못)|지원되지\s*않|미지원|불가|(?:사용|이용)할\s*수\s*없")
+
+
 def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> bool:
-    """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다."""
+    """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다.
+
+    '-' 칸은 값이 적혀 있지 않다는 원문 상태일 뿐 미지원 근거가 아니다 (Day-5 팀 합의, 나경님 11/27).
+    그래서 '-' 행은 "'-'로 표시되어 값이 없습니다"처럼 표시 상태만 옮긴 주장에만 근거가 되고,
+    "지원하지 않습니다"·"미지원" 결론은 설명서의 명시적 부정 문장이 따로 있어야 한다.
+    """
     claim_tokens = _word_tokens(claim.replace(model, ""))
+    reports_dash_only = bool(DASH_CELL_RE.search(claim)) and not SUPPORT_NEGATION_RE.search(claim)
     for row in re.split(r"[\r\n|;•]+", text):
+        if DASH_CELL_RE.search(row):
+            if reports_dash_only and (model in row or claim_tokens & _word_tokens(row)):
+                return True
+            continue
         if not _has_negative_support_marker(row):
             continue
         if model in row or claim_tokens & _word_tokens(row):
