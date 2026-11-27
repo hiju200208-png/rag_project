@@ -26,8 +26,21 @@ uv run python -m src.evaluation.fact_judge \
 
 **실행 환경 식별:** `--run-manifest <json>`(러너 meta·`conditions.json` 등, 없으면 실행 기록 폴더의 `conditions.json`)에서
 코퍼스 지문·commit·모델·`questions_sha256`을 읽고, 실행 기록의 모델(`usage.model`)·질문셋 지문과 함께 `provenance`에 남긴다.
-라벨의 `corpus_fingerprint`와 실행 코퍼스가 다르거나 모를 때, 한 실행에 모델이 섞였을 때는 `comparable: false`
-("비교 불가 — 진단용, 최신 결과와 합산 금지")로 표시한다. 반복 비교도 코퍼스·commit·모델·질문셋이 모두 같을 때만 비교 가능으로 본다.
+아래 중 하나라도 해당하면 `comparable: false`, 지표는 `diagnostic_only`("[진단 전용]", 최신 평가와 합산·보고 금지)로 둔다 (fail closed).
+
+| 사유 | 조건 |
+|---|---|
+| `label_corpus_unknown` · `run_corpus_unknown` · `corpus_mismatch` | 라벨·실행 코퍼스 지문을 모르거나 다름 |
+| `run_commit_unknown` · `model_unknown` | commit 또는 모델을 모름 |
+| `mixed_models` · `manifest_model_mismatch` | 한 실행에 모델이 섞임, manifest와 실행 기록 모델이 다름 |
+| `question_mismatch` · `question_unchecked` | 질문 원문이 라벨과 다르거나 대조할 질문이 없음 |
+| `duplicate_query_id` | 한 실행에 같은 문항 ID가 두 번 이상 |
+| `subset_run` | 채점 대상 문항 일부만 실행 (hold 문항은 빠져도 됨) → `subset: true` 진단 |
+| `question_set_differs` | 위에 해당하지 않는데 질문셋 지문이 다름 |
+
+라벨에 없는 문항이 실행에 더 있으면 `rows_without_label` 경고만 남긴다.
+반복 비교는 각 실행이 모두 비교 가능하고 코퍼스·commit·모델·질문셋이 서로 같을 때만 비교 가능이다.
+같은 잘못(옛 코퍼스 2회, 바뀐 질문셋 2회)이 반복돼도 `runN_not_comparable`로 진단 전용이 된다.
 
 ## 라벨 입력 (우선순위)
 
@@ -101,17 +114,18 @@ uv run python -m src.evaluation.fact_judge \
 
 - `label_meta`: 라벨 파일 이름·sha256·schema·revision·corpus_fingerprint·사실 수.
   **라벨 버전(v1/v2)이 다른 결과는 비교하거나 합산하지 않는다.** 콘솔 줄에도 `라벨 <revision> <sha256 앞 12자리>`를 찍는다.
-- `provenance[]`: 실행별 코퍼스 지문·commit·모델·질문셋 지문, `comparable`·`reasons`·`warnings`.
-- `summaries[]`: 주 정확도 묶음. `fact_accuracy`(REVIEW 제외, 동일 가중), 판정별 개수, 답변 불가 정답 수, `cases_with_forbidden_hit`,
+- `provenance[]`: 실행별 코퍼스 지문·commit·모델·질문셋 지문, `question_issues`(changed·missing·duplicate·unchecked·extra),
+  `subset`, `comparable`·`reasons`·`warnings`.
+- `summaries[]`: 주 정확도 묶음. `diagnostic_only`, `fact_accuracy`(REVIEW 제외, 동일 가중), 판정별 개수, 답변 불가 정답 수, `cases_with_forbidden_hit`,
   `skipped_question_mismatch`(질문 불일치로 제외한 문항), `question_unchecked`, `excluded_groups`(분모에서 뺀 묶음별 문항·사실 수).
 - `group_summaries[]`: `hold`·`observation_review` 묶음별 같은 형식의 별도 집계.
   - `review_by_reason`, `review_facts`: 분모에서 뺀 REVIEW_REQUIRED 사실을 사유별 개수와 사실 목록(`query_id`·`fact_id`·사유)으로 따로 남긴다.
-- `repeat`: `fact_agreement`, `fact_accuracy_min`(주 묶음만), `provenance.comparable`.
+- `repeat`: `fact_agreement`, `fact_accuracy_min`(주 묶음만), `provenance`(`comparable`·`diagnostic_only`·`reasons`).
 - `cases[][]`: 사실별 판정과 사유, `fact_id`, `label_source`.
 
 ## 점검 기록
 
-- 합성 테스트 52개(`tests/test_fact_judge.py`): 공식 PDF 원문·평가 정답 없이 가상값만 쓴다.
+- 합성 테스트 55개(`tests/test_fact_judge.py`): 공식 PDF 원문·평가 정답 없이 가상값만 쓴다.
 - 비공개 QA v2 라벨(저장소 밖)로 다섯 가지 합성 답변 점검: 정답 문장, 모델별 한 줄 압축, 금지값 바꿔 넣기, 형제 사실끼리 값 맞바꾸기, 숫자만 바꾸기.
   템플릿 답변이라 실제 생성 답변의 다양한 표현은 실행 기록으로 다시 확인해야 한다.
 - 회귀 기준선(2회 실행)을 `key_facts_adapter`로 재채점했을 때 문항별 결과가 기존 `answer_score`와 모두 같았다. 기존 라벨이 키워드라서 생기는 정상적인 일치이고, 차이는 모델·단위·조건을 담은 `facts` 라벨에서 드러난다.
