@@ -4,6 +4,7 @@ import pytest
 from src.common.schemas import Chunk
 from src.generation.brochure_context import include_rows
 from src.retrieval.bm25 import BM25Index
+from src.retrieval.corpus import ChunkStore
 
 
 A, B = "DCP-T830DW", "MFC-T930DW"
@@ -60,3 +61,34 @@ def test_indistinguishable_rows_do_not_choose_by_serial(data):
     other = a.model_copy(update={"chunk_id": "BRO-SYN#p2#01", "pdf_page": 2})
     index = BM25Index.build([*manual, a, other])
     assert include_rows("브로슈어의 밀봉 레버는?", [A], [a, other], manual[:5], bm25=index) == manual[:5]
+
+
+def test_measurement_uses_linked_note_for_exact_model_scope(data):
+    manual, _, _, _, _ = data
+    note = row("BRO-SYN", 4, "(x) 합성 시편으로 시험", [A], "footnote")
+    single = row("BRO-SYN", 3, f"압축 강도: 77\n[각주 x: 같은 브로슈어 PDF 1쪽, {note.chunk_id}]", [A], "table_row")
+    wrong = note.model_copy(update={"applicable_models": [B]})
+    chosen = [single, manual[0]]
+    question = f"{A} 브로슈어에 적힌 압축 강도의 측정 조건은?"
+    assert include_rows(question, [A], chosen, chosen, cap=2, store=ChunkStore([single, note])) == [single, note]
+    assert include_rows(question, [A], chosen, chosen, cap=2, store=ChunkStore([single, wrong])) == chosen
+    assert include_rows(f"{A} 브로슈어에서 압축 강도는?", [A], chosen, chosen,
+                        cap=2, store=ChunkStore([single, note])) == chosen
+
+
+def test_list_items_recover_unique_peer_rows_for_all_models(data):
+    manual, _, _, _, _ = data
+    cloth_a = row("BRO-SYN", 1, "원단: 비단, 면직", [A], "table_row")
+    cloth_b = row("BRO-SYN", 2, "원단: 면직", [B], "table_row")
+    ink_a = row("BRO-SYN", 3, "안료: 군청", [A], "table_row")
+    ink_b = row("BRO-SYN", 4, "안료: 군청, 주홍", [B], "table_row")
+    ambiguous = row("BRO-SYN", 5, "안료: 청색", [B], "table_row")
+    rows = [cloth_a, cloth_b, ink_a, ink_b]
+    ranked = [manual[0], cloth_a]
+    index = BM25Index.build([*manual, *rows])
+    question = f"브로슈어에서 {A}와 {B}의 비단, 주홍 지원 여부를 비교해 주세요."
+    kept = include_rows(question, [A, B], ranked, ranked, cap=5, bm25=index, store=ChunkStore(rows))
+    assert kept == [manual[0], *rows]
+    for bad_case in ([*rows, ambiguous], [cloth_a, ink_a, ink_b]):
+        assert include_rows(question, [A, B], ranked, ranked, cap=5, bm25=index, store=ChunkStore(bad_case)) == ranked
+    assert include_rows(question, [A, B], ranked, ranked, cap=3, bm25=index, store=ChunkStore(rows)) == ranked

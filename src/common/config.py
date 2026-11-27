@@ -157,6 +157,7 @@ GENERATION = {
     "rev7_requirement_coverage": os.environ.get("RAG_REV7_REQUIREMENT_COVERAGE") == "1",
     # Rev8의 Day-5 및 Day-3·4 A/B에서 검증한 정확도 프로필. 각 기능은 0으로 끌 수 있다.
     "rev6_coverage_context": os.environ.get("RAG_REV6_COVERAGE_CONTEXT", "1") == "1",
+    "rev8_brochure_relations": os.environ.get("RAG_REV8_BROCHURE_RELATIONS", "1") == "1",
     "rev6_compact_header": os.environ.get("RAG_REV6_COMPACT_HEADER", "1") == "1",
     "rev7_shared_model_scope": os.environ.get("RAG_REV7_SHARED_MODEL_SCOPE") == "1",
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
