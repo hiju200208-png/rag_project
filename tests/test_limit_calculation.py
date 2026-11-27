@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.generation import limit_calculation as calc
-from src.generation.answer import _claims_are_grounded, _numeric_pairs_are_supported
+from src.generation.answer import GENERATION, _claims_are_grounded, _grounded_subset, _numeric_pairs_are_supported
 
 
 A, B = "MFC-T930DW", "DCP-T830DW"
@@ -27,6 +27,8 @@ def test_paired_ranges_are_verified_per_original_column(value, inside, margins):
     for line, upper, ok, margin in zip(proof.statements, (40, 60), inside, margins):
         assert ("범위 안입니다" in line) == ok
         assert (f"상한까지 {margin} mm 남습니다" if value <= upper else f"상한보다 {margin} mm 큽니다") in line
+    if sum(inside) == 1:
+        assert ("상단 슬롯" if inside[0] else "하단 슬롯") + "만" in proof.statements[-1]
     assert calc.certify(q.replace("mm 원고", "cm 원고"), [A], [row]) is None
     assert calc.certify(q, [B], [row]) is None
     assert calc.certify(q.replace("원고", "원고와 2 mm 용지"), [A], [row]) is None
@@ -37,8 +39,8 @@ def test_counted_files_require_one_size_one_count_and_a_unique_cited_limit():
                 cid="MAN-SYN#p9#01")
     q = f"{A}에서 3 MB짜리 파일 7개를 메일로 보냅니다. 첨부 한도를 초과합니까?"
     proof = calc.certify(q, [A], [row])
-    assert "총 21 MB" in proof.statements[1] and "2개를 초과" in proof.statements[1]
-    assert "0개를 초과" in calc.certify(q.replace("7개", "6개"), [A], [row]).statements[1]
+    assert "총 21 MB" in proof.statements[1] and "모두 초과" in proof.statements[1]
+    assert "0개입니다" in calc.certify(q.replace("7개", "6개"), [A], [row]).statements[1]
     assert calc.certify(q.replace("3 MB", "3 GB"), [A], [row]) is None
     assert calc.certify(q.replace("메일로", "외부 파일 2개와 함께 메일로"), [A], [row]) is None
     assert calc.certify(q, [A], [row, chunk(row.text.replace("18MB", "16MB"), cid="MAN-SYN#p8#01")]) is None
@@ -47,6 +49,20 @@ def test_counted_files_require_one_size_one_count_and_a_unique_cited_limit():
     wrong = f"첨부 파일 개수 한도는 2개입니다. [{row.chunk_id}]"
     assert calc.repair(proof, wrong) == "\n".join(proof.lines)
     assert calc.repair(proof, "INSUFFICIENT_EVIDENCE") == "INSUFFICIENT_EVIDENCE"
+
+
+def test_partial_recovery_keeps_only_recomputed_cited_limits_and_grounded_other_facts(monkeypatch):
+    monkeypatch.setitem(GENERATION, "rev6_coverage_context", True)
+    row = chunk("허용 폭 (위 슬롯 / 아래 슬롯): 10 - 40 mm / 20 - 60 mm")
+    q = f"{A} 브로슈어에서 52 mm 폭은 위 슬롯과 아래 슬롯의 상한까지 얼마나 남나요?"
+    proof = calc.certify(q, [A], [row])
+    other = chunk("별도 표시가 켜지면 헤드 청소 버튼을 누릅니다.", cid="BRO-SYN#p3#01")
+    extra = f"표시가 켜지면 헤드 청소 버튼을 누릅니다. [{other.chunk_id}]"
+    wrong = f"다른 용지함의 용량은 888매입니다. [{row.chunk_id}]"
+    draft = "\n".join([*proof.lines, extra, wrong])
+    assert _grounded_subset(draft, [A], [row, other], 0.5, question=q) == "\n".join([*proof.lines, extra])
+    assert not _claims_are_grounded(proof.lines[1].replace("8 mm 남습니다", "9 mm 남습니다"), [A], [row], question=q)
+    assert not _claims_are_grounded(proof.lines[0], [A], [other], question=q)
 
 
 @pytest.mark.parametrize("source,answer", [("19.2kbps", "19.2 kbps"), ("19.2 kbps", "19.2kbps")])

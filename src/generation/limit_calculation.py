@@ -61,6 +61,9 @@ def _range_statements(question, row, amount, unit):
                   else f"상한까지 {_fmt(difference)} {display} 남습니다")
         lines.append(f"{label}의 범위는 {_fmt(low)}~{_fmt(high)} {display}입니다. "
                      f"질문의 {_fmt(amount)} {display}는 {fit}. {margin}.")
+    inside = [label for label, (lo, hi) in zip(labels, ranges) if lo <= amount <= hi]
+    if len(inside) == 1:
+        lines[-1] += f" 두 항목 중 {inside[0]}만 이 범위 조건을 충족합니다."
     return tuple(lines)
 
 
@@ -76,9 +79,11 @@ def _file_statements(question, row, amount, unit):
     if count < 1 or len(re.findall(r"[0-9]+\s*개", question)) != 1:
         return ()
     verdicts = ["초과합니다" if item else "초과하지 않습니다" for item in exceed]
+    exceeded = sum(exceed)
+    overall = "두 한도를 모두 초과합니다." if exceeded == 2 else f"초과한 한도는 {exceeded}개입니다."
     return (f"첨부 파일 개수 한도는 {max_count}개이며, 질문의 {count}개는 한도를 {verdicts[0]}.",
             f"전체 용량 한도는 {_fmt(max_total)} {unit}입니다. 파일당 {_fmt(amount)} {unit} × {count}개"
-            f" = 총 {_fmt(total)} {unit}로 용량 한도를 {verdicts[1]}. 두 한도 중 {sum(exceed)}개를 초과합니다.")
+            f" = 총 {_fmt(total)} {unit}로 용량 한도를 {verdicts[1]}. {overall}")
 
 
 def certify(question, models, chunks):

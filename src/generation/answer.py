@@ -374,8 +374,14 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
     claims = [claim for claim in re.split(r"\r?\n+", text)
               if claim.strip() and not _is_heading_line(claim, requested_models)]
+    calculation = (limit_calculation.certify(question, requested_models, chunks)
+                   if GENERATION.get("rev6_coverage_context") else None)
+    verified_lines = calculation.lines if calculation else ()
     mentioned = set()
     for claim in claims:
+        if claim.strip() in verified_lines:
+            mentioned.update(requested_models)
+            continue
         cited_ids = INLINE_CITATION_RE.findall(claim)
         cited = [by_id[cid] for cid in cited_ids if cid in by_id]
         if not cited:
@@ -1868,11 +1874,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     def grounded(text, models, evidence):
-        if calculated_limits and tuple(models) == tuple(requested_models):
-            verified = limit_calculation.certify(question, models, evidence)
-            if verified == calculated_limits and set(verified.lines) <= set(text.splitlines()):
-                other = "\n".join(line for line in text.splitlines() if line not in verified.lines)
-                return not other.strip() or _claims_are_grounded(other, models, evidence, question=question)
         if composed_plan is not None and text == composed_plan.text and tuple(models)==tuple(requested_models):
             return composed_reasoning.verify_exact(composed_plan, question, requested_models, evidence, ranked_ids=ids)
         if source_plan is not None and text == source_plan.text and tuple(models)==tuple(requested_models):
