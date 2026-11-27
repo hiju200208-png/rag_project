@@ -116,6 +116,11 @@ def test_direct_sources_and_byte_budget():
     assert not se.pack((target,), ranked, [chunk("b00", "")], limit=5, render=render, question=question)
     assert not se.pack(tuple(chunk(f"external{i}", "가상") for i in range(4)),
                        ranked, ranked[:5], limit=5, render=render, question=question)
+    existing = [chunk(f"keep{i}", f"가상 부가 설명 {i}") for i in range(3)]
+    assert ids(se.pack((target,), ranked, [ranked[4], *existing[:2]], limit=3,
+                       render=render, question=question)) == ["keep0", "keep1", "target"]
+    assert not se.pack((target,), ranked, [ranked[4], *existing], limit=4,
+                       render=render, question=question)
     assert not se.pack((ranked[0],), ranked, ranked[:5], limit=5, render=render, question=question)
 
 
