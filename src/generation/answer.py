@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 
 from src.common import usage_audit
-from src.generation import adf_inputs, usb_cable_inputs
+from src.generation import adf_inputs, limit_calculation, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -30,7 +30,7 @@ from src.generation.sdk_options import generation_options
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
-    r"g/m²|°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|bps|ppm|ipm|W|V|A|g|"
+    r"g/m²|°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|Gbps|Mbps|kbps|bps|ppm|ipm|W|V|A|g|"
     r"초|분|시간|페이지|쪽|매|장|대|개|m|%"
 )
 NUMBER_RE = re.compile(
@@ -380,7 +380,9 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         cited = [by_id[cid] for cid in cited_ids if cid in by_id]
         if not cited:
             return False
-        plain_claim = INLINE_CITATION_RE.sub("", claim)
+        plain_claim = limit_calculation.consume_ratio(INLINE_CITATION_RE.sub("", claim), question, requested_models, cited)
+        if plain_claim is None:
+            return False
         if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
             return False
         # A shared chunk can contain separate rows for several models. A number
@@ -1576,6 +1578,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if candidate:
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
+        calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
+                             if GENERATION.get("rev6_coverage_context") else None)
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -1641,6 +1645,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     telemetry.record_claim_recovery({"phase": phase, "reason": "typed_condition_certified" if decision_plan else "typed_table_certified",
                         "source_ids": list(certified.ids), "fields": list(certified.request.fields)})
                     return certified.text
+            if calculated_limits:
+                repaired = limit_calculation.repair(calculated_limits, text)
+                if repaired != text:
+                    telemetry.record_claim_recovery({"phase": phase, "reason": "cited_limit_calculation",
+                                                     "source_ids": [calculated_limits.source]})
+                    return repaired
             if recovery_plan is None:
                 return text
             repair = claim_recovery.recover(recovery_plan, text, chunks, requested_models)
@@ -1858,6 +1868,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     def grounded(text, models, evidence):
+        if calculated_limits and tuple(models) == tuple(requested_models):
+            verified = limit_calculation.certify(question, models, evidence)
+            if verified == calculated_limits and set(verified.lines) <= set(text.splitlines()):
+                other = "\n".join(line for line in text.splitlines() if line not in verified.lines)
+                return not other.strip() or _claims_are_grounded(other, models, evidence, question=question)
         if composed_plan is not None and text == composed_plan.text and tuple(models)==tuple(requested_models):
             return composed_reasoning.verify_exact(composed_plan, question, requested_models, evidence, ranked_ids=ids)
         if source_plan is not None and text == source_plan.text and tuple(models)==tuple(requested_models):

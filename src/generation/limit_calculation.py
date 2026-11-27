@@ -1,0 +1,198 @@
+"""질문의 실제 입력량과 인용된 한도 행으로부터 확인 가능한 비교만 복원한다."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+import re
+import unicodedata
+
+from src.common.model_codes import recognition
+
+_N = r"[0-9]{1,8}(?:\.[0-9]{1,6})?"
+_UNIT = r"g/m2|mm|cm|kg|MB|GB"
+_QUANTITY = re.compile(rf"(?<![.\w+-])({_N})\s*({_UNIT})(?![A-Za-z0-9])", re.I)
+_RANGES = re.compile(
+    rf"(?P<label>[^:()]+)\(\s*(?P<a>[^/()]+)\s*/\s*(?P<b>[^/()]+)\s*\)\s*:\s*"
+    rf"({_N})\s*[-~–]\s*({_N})\s*({_UNIT})\s*/\s*({_N})\s*[-~–]\s*({_N})\s*({_UNIT})", re.I,
+)
+_FILE_INPUT = re.compile(rf"({_N})\s*(MB|GB)\s*(?:짜리|크기의)\s*(?:[A-Za-z0-9]+\s*)?(?:파일|문서)?\s*([0-9]{{1,6}})\s*개", re.I)
+_FILE_LIMIT = re.compile(rf"최대\s*([0-9]+)개의?\s*(?:문서|파일)\s*\(총\s*({_N})\s*(MB|GB)\)\s*[을를]?\s*(?:이메일|전자\s*메일)에\s*첨부", re.I)
+_CITE = re.compile(r"\[((?:BRO|MAN|QSG)-[^\[\]\s]+#p\d+#\d+)\]")
+_MODEL = r"(?:DCP|MFC|HL)-[A-Z0-9]+"
+_RATIO_REQUEST = re.compile(rf"({_MODEL})(?:의)?\s+([가-힣A-Za-z ]{{1,24}}?)(?:은|는|이|가)\s+({_MODEL})(?:의|에\s*비해)\s*몇\s*배", re.I)
+_FACTOR = re.compile(rf"(?<![\w.])([+-]?{_N})\s*배(?=$|[ .,)]|입니|이다|이며|예요|로|가|를|에)")
+_SCALAR = re.compile(rf"([^:()]+):\s*({_N})\s*(MB|GB|kg|mm|cm|ppm|ipm|[kmg]?bps)", re.I)
+
+
+def _normalize(text):
+    return re.sub(r"g\s*/\s*m\s*2", "g/m2", unicodedata.normalize("NFKC", text), flags=re.I)
+
+
+def _fmt(value):
+    return format(value.normalize(), "f")
+
+
+@dataclass(frozen=True)
+class Calculation:
+    source: str
+    statements: tuple[str, ...]
+
+    @property
+    def lines(self):
+        return tuple(f"- {line} [{self.source}]" for line in self.statements)
+
+
+def _range_statements(question, row, amount, unit):
+    match = _RANGES.fullmatch(row)
+    if not match or set(u.lower() for u in (match[6], match[9])) != {unit.lower()}:
+        return ()
+    labels = [match["a"].strip(), match["b"].strip()]
+    if labels[0] == labels[1] or not all(label in question for label in labels):
+        return ()
+    ranges = [(Decimal(match[4]), Decimal(match[5])), (Decimal(match[7]), Decimal(match[8]))]
+    if any(low > high for low, high in ranges):
+        return ()
+    display = "g/㎡" if unit.lower() == "g/m2" else unit
+    lines = []
+    for label, (low, high) in zip(labels, ranges):
+        difference = high - amount
+        fit = "범위 안입니다" if low <= amount <= high else "범위 밖입니다"
+        margin = (f"상한보다 {_fmt(-difference)} {display} 큽니다" if difference < 0
+                  else f"상한까지 {_fmt(difference)} {display} 남습니다")
+        lines.append(f"{label}의 범위는 {_fmt(low)}~{_fmt(high)} {display}입니다. "
+                     f"질문의 {_fmt(amount)} {display}는 {fit}. {margin}.")
+    return tuple(lines)
+
+
+def _file_statements(question, row, amount, unit):
+    supplied = _FILE_INPUT.findall(question)
+    limit = _FILE_LIMIT.search(row)
+    if len(supplied) != 1 or not limit or supplied[0][1].lower() != limit[3].lower():
+        return ()
+    count = int(supplied[0][2])
+    max_count, max_total = int(limit[1]), Decimal(limit[2])
+    total = amount * count
+    exceed = count > max_count, total > max_total
+    if count < 1 or len(re.findall(r"[0-9]+\s*개", question)) != 1:
+        return ()
+    verdicts = ["초과합니다" if item else "초과하지 않습니다" for item in exceed]
+    return (f"첨부 파일 개수 한도는 {max_count}개이며, 질문의 {count}개는 한도를 {verdicts[0]}.",
+            f"전체 용량 한도는 {_fmt(max_total)} {unit}입니다. 파일당 {_fmt(amount)} {unit} × {count}개"
+            f" = 총 {_fmt(total)} {unit}로 용량 한도를 {verdicts[1]}. 두 한도 중 {sum(exceed)}개를 초과합니다.")
+
+
+def certify(question, models, chunks):
+    if not question or len(models) != 1 or not re.search(r"한도|상한", question):
+        return None
+    rec = recognition(question)
+    if not rec.safe_to_apply or list(rec.targets) != list(models):
+        return None
+    q = _normalize(question)
+    inputs = _QUANTITY.findall(q)
+    if len(inputs) != 1 or re.search(r"(?:제외|빼고|말고|가정|압축|분할|서로\s*다른)", q):
+        return None
+    value, unit = inputs[0]
+    amount = Decimal(value)
+    file_query = bool(re.search(r"첨부", q) and re.search(r"파일|문서", q)
+                      and re.search(r"메일", q) and re.search(r"초과|넘", q))
+    range_query = bool(re.search(r"상한", q) and re.search(r"얼마|몇|차이|여유|남", q))
+    if not file_query and not range_query:
+        return None
+    candidates = set()
+    for chunk in chunks:
+        if models[0] not in chunk.applicable_models:
+            continue
+        if "브로슈어" in q and not chunk.document_id.startswith("BRO-"):
+            continue
+        for row in chunk.text.splitlines():
+            row = _normalize(row).strip()
+            if file_query:
+                result = _file_statements(q, row, amount, unit)
+            elif chunk.chunk_type == "table_row":
+                result = _range_statements(q, row, amount, unit)
+            else:
+                continue
+            if result:
+                candidates.add(Calculation(chunk.chunk_id, result))
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def repair(calculation, draft):
+    """같은 한도 행을 이미 인용한 계산 줄만 확인된 결과로 교체한다."""
+    if not calculation:
+        return draft
+    from src.retrieval.tokenizer import tokenize
+
+    def content(line):
+        plain = re.sub(_MODEL, "", _CITE.sub("", _normalize(line)), flags=re.I)
+        return set(tokenize(re.sub(r"[0-9]+(?:\.[0-9]+)?", " ", plain)))
+
+    # Other prose citing this same paragraph can establish an independent fact.
+    # Leave the whole line intact if its vocabulary goes beyond this calculation.
+    arithmetic = content(" ".join(calculation.statements)) | content(
+        "제시된 값의 합계 총량 개당 실제 이번 기준 무게 평량 용지 급지 경로 한도 상한 최대 "
+        "가능합니다 불가능합니다 해당합니다 적용됩니다 무겁습니다 들어갑니다 넘습니다 "
+        "벗어납니다 여유 남은 남았습니다 초과분 부족분 차이 가지 둘 모두 뿐입니다 "
+        "메일 한 통 이메일 한 건 허용하지 않습니다 수용할 수 있습니다 메가바이트"
+    )
+    lines = draft.splitlines()
+    relevant = [i for i, line in enumerate(lines)
+                if set(_CITE.findall(line)) == {calculation.source}
+                and re.search(r"상한|범위|용지\s*무게|한도|초과|급지|첨부\s*파일", line)
+                and content(line) <= arithmetic]
+    if not relevant:
+        return draft
+    selected = set(relevant)
+    return "\n".join([*lines[:relevant[0]], *calculation.lines,
+                      *(line for i, line in enumerate(lines) if i > relevant[0] and i not in selected)])
+
+
+def consume_ratio(claim, question, models, cited):
+    """명시된 모델 간 단일 속성 비율만 검증하고 나머지 주장은 기존 검증기에 넘긴다."""
+    if len(models or ()) != 2 or not question or "배" not in claim:
+        return claim
+    factors = list(_FACTOR.finditer(claim))
+    req = _RATIO_REQUEST.search(question)
+    if not factors or not req:
+        return claim
+    numerator, label, denominator = req.groups()
+    owners = [numerator.upper(), denominator.upper()]
+    if len(factors) != 1 or set(owners) != set(models):
+        return None
+    values = []
+    for idx, owner in enumerate(owners):
+        rows = set()
+        for c in cited:
+            if (c.chunk_type != "table_row" or owner not in c.applicable_models
+                    or owners[1-idx] in c.applicable_models):
+                continue
+            row = _SCALAR.fullmatch(c.text.partition("\n")[0].strip())
+            if row and row[1].replace(" ", "") == label.replace(" ", ""):
+                rows.add((Decimal(row[2]), row[3].lower()))
+        if len(rows) != 1:
+            return None
+        values.append(rows.pop())
+    (a, ua), (b, ub) = values
+    factor = factors[0]
+    if ua != ub or not b or Decimal(factor[1]) * b != a:
+        return None
+    # A mentioned before B does not establish A/B ("A 대비 B가 ...").
+    # Recognize a directed possessive or division, checking every written operand.
+    def operand(owner, name):
+        metric = r"\s*".join(map(re.escape, label.strip().split()))
+        return (rf"{re.escape(owner)}(?:의)?\s*{metric}"
+                rf"(?:\s*(?P<{name}>{_N})\s*{re.escape(ua)})?")
+
+    left, right = operand(owners[0], "x"), operand(owners[1], "y")
+    prefix = claim[:factor.start()].replace("**", "").strip().lstrip("-• ").strip()
+    suffix = claim[factor.end():].replace("**", "").strip()
+    if not re.fullmatch(r"(?:입니다|이다|예요)?[.]?", suffix):
+        return None
+    directed = re.fullmatch(rf"{left}(?:은|는|이|가)\s*{right}의", prefix, re.I)
+    if directed is None:
+        directed = re.fullmatch(rf"{left}\s*[÷/]\s*{right}\s*=", prefix, re.I)
+    if directed is None or any(
+        raw is not None and Decimal(raw) != expected for raw, expected in ((directed["x"], a), (directed["y"], b))
+    ):
+        return None
+    return claim[:factor.start()] + "비율" + claim[factor.end():]

@@ -1,0 +1,73 @@
+from types import SimpleNamespace
+
+import pytest
+
+from src.generation import limit_calculation as calc
+from src.generation.answer import _claims_are_grounded, _numeric_pairs_are_supported
+
+
+A, B = "MFC-T930DW", "DCP-T830DW"
+
+
+def chunk(text, owner=A, cid="BRO-SYN#p2#03"):
+    return SimpleNamespace(chunk_id=cid, document_id=cid.partition("#")[0], applicable_models=[owner],
+                           chunk_type="table_row", text=text, section="합성 비교표")
+
+
+@pytest.mark.parametrize("value,inside,margins", [
+    (8, (False, False), (32, 52)),
+    (40, (True, True), (0, 20)),
+    (45, (False, True), (5, 15)),
+    (65, (False, False), (25, 5)),
+])
+def test_paired_ranges_are_verified_per_original_column(value, inside, margins):
+    row = chunk("허용 폭 (상단 슬롯 / 하단 슬롯): 10 - 40 mm / 20 - 60 mm")
+    q = f"{A} 브로슈어에서 {value} mm 원고가 상단 슬롯과 하단 슬롯의 상한까지 얼마나 남나요?"
+    proof = calc.certify(q, [A], [row])
+    for line, upper, ok, margin in zip(proof.statements, (40, 60), inside, margins):
+        assert ("범위 안입니다" in line) == ok
+        assert (f"상한까지 {margin} mm 남습니다" if value <= upper else f"상한보다 {margin} mm 큽니다") in line
+    assert calc.certify(q.replace("mm 원고", "cm 원고"), [A], [row]) is None
+    assert calc.certify(q, [B], [row]) is None
+    assert calc.certify(q.replace("원고", "원고와 2 mm 용지"), [A], [row]) is None
+
+
+def test_counted_files_require_one_size_one_count_and_a_unique_cited_limit():
+    row = chunk("• 최대 6개의 파일(총 18MB)을 이메일에 첨부할 수 있습니다.",
+                cid="MAN-SYN#p9#01")
+    q = f"{A}에서 3 MB짜리 파일 7개를 메일로 보냅니다. 첨부 한도를 초과합니까?"
+    proof = calc.certify(q, [A], [row])
+    assert "총 21 MB" in proof.statements[1] and "2개를 초과" in proof.statements[1]
+    assert "0개를 초과" in calc.certify(q.replace("7개", "6개"), [A], [row]).statements[1]
+    assert calc.certify(q.replace("3 MB", "3 GB"), [A], [row]) is None
+    assert calc.certify(q.replace("메일로", "외부 파일 2개와 함께 메일로"), [A], [row]) is None
+    assert calc.certify(q, [A], [row, chunk(row.text.replace("18MB", "16MB"), cid="MAN-SYN#p8#01")]) is None
+    keep = f"첨부 파일 한도와 별도로 이미지 파일의 형식은 JPEG입니다. [{row.chunk_id}]"
+    assert calc.repair(proof, keep) == keep
+    wrong = f"첨부 파일 개수 한도는 2개입니다. [{row.chunk_id}]"
+    assert calc.repair(proof, wrong) == "\n".join(proof.lines)
+    assert calc.repair(proof, "INSUFFICIENT_EVIDENCE") == "INSUFFICIENT_EVIDENCE"
+
+
+@pytest.mark.parametrize("source,answer", [("19.2kbps", "19.2 kbps"), ("19.2 kbps", "19.2kbps")])
+def test_source_quantity_keeps_the_prefix(source, answer):
+    row = chunk(f"통신 속도: {source}")
+    assert _numeric_pairs_are_supported(f"통신 속도는 {answer}입니다.", [row])
+    assert not _numeric_pairs_are_supported("통신 속도는 19.2 bps입니다.", [row])
+
+
+def test_ratio_binds_both_model_rows_property_units_and_direction():
+    cs = [chunk("용량: 24 MB"), chunk("용량: 48MB", B, "BRO-SYN#p2#04")]
+    q = f"{A}의 용량은 {B}의 몇 배인가요?"
+    citations = " ".join(f"[{c.chunk_id}]" for c in cs)
+    claim = f"{A} 용량 24 MB는 {B} 용량 48 MB의 0.5배입니다."
+    ok = lambda text, evidence=cs: _claims_are_grounded(f"{text} {citations}", [A, B], evidence, question=q)
+    assert ok(claim) and ok(claim.replace("0.5배", "0.5 배"))
+    assert ok(f"{A} 용량 24 MB ÷ {B} 용량 48 MB = 0.5배입니다.")
+    for wrong in (claim.replace("0.5배", "2배"), claim.replace("0.5배", "2 배"),
+                  claim.replace("24 MB", "48 MB"), claim.replace("용량", "속도"),
+                  claim.replace("24 MB는", "24 MB 대비"), claim.replace("48 MB의", "48 MB가"),
+                  claim.replace("입니다", "가 아닙니다"), claim.replace("24 MB는", "24 GB는"),
+                  f"{B} 용량은 {A} 용량의 0.5배입니다."):
+        assert not ok(wrong)
+    assert not ok(claim, cs[:1])
