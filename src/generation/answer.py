@@ -412,6 +412,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
                      if GENERATION.get("rev6_coverage_context") else None)
     ratio = limit_calculation.certify_ratio(question, requested_models, chunks) if ratio_request else None
     verified_lines = calculation.lines if calculation else ()
+    weight_lines = {proof.line: proof.owner for proof in paper_weight_inputs.certify(question, requested_models, chunks)}
     mentioned = set()
     for claim in claims:
         if claim.strip() in verified_lines:
@@ -427,8 +428,10 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         if not cited:
             return False
         plain_claim = INLINE_CITATION_RE.sub("", claim)
-        numeric_text = paper_weight_inputs.numeric_claim(plain_claim, question, requested_models, cited)
-        if numeric_text is None or not _numeric_pairs_are_supported(
+        # The exact line, including citation, must match the independent row
+        # calculation. All remaining claims still use the original checks.
+        numeric_text = weight_lines.get(claim.strip(), plain_claim)
+        if not _numeric_pairs_are_supported(
             numeric_text, cited, requested_models=requested_models, question=question
         ):
             return False
@@ -1640,6 +1643,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
                             if GENERATION.get("rev6_coverage_context") else None)
+        paper_comparisons = paper_weight_inputs.certify(question, requested_models, chunks)
         context_text = render(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -1716,6 +1720,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if repaired != text:
                     telemetry.record_claim_recovery({"phase": phase, "reason": "cited_ratio_calculation",
                                                      "source_ids": list(calculated_ratio.sources)})
+                    return repaired
+            if paper_comparisons:
+                repaired = paper_weight_inputs.repair(paper_comparisons, text)
+                if repaired != text and _claims_are_grounded(repaired, requested_models, chunks, question=question):
+                    telemetry.record_claim_recovery({"phase": phase, "reason": "cited_paper_weight",
+                                                     "source_ids": [item.source for item in paper_comparisons]})
                     return repaired
             if recovery_plan is None:
                 return text
