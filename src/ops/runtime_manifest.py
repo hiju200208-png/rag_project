@@ -9,7 +9,7 @@ from importlib import import_module
 from pathlib import Path
 
 from src.common import config
-from src.data import structure_g03
+from src.data import structure_g03, structure_records
 from src.data.verify_sources import sha256
 from src.generation.sdk_options import generation_options
 from src.retrieval import indexing, runtime
@@ -80,6 +80,10 @@ def snapshot() -> dict:
     except OSError:
         prompt_hash = disk_prompt_hash = None
         issues.append("prompt_unavailable")
+    try:
+        footnote_records_sha = sha256(structure_records.OUT_PATH)
+    except OSError:
+        footnote_records_sha = None
     data = {}
     structure = {"state": "unmeasured", "production_enabled": False}
     if backend != "chroma":
@@ -141,7 +145,7 @@ def snapshot() -> dict:
         "version": 1, "git_sha": git, "tracked_dirty": bool(dirty) if dirty is not None else None,
         "untracked_entries": len(untracked.splitlines()) if untracked is not None else None,
         "pdf_sha256": sources, **data,
-        "structure": structure,
+        "structure": structure, "footnote_records_sha256": footnote_records_sha,
         "retrieval_config": method, "settings": settings,
         "prompt_file_sha256": disk_prompt_hash,
         "active": {"composed_reasoning": integration.enabled() and config.GENERATION.get("day4_composed_reasoning", False),

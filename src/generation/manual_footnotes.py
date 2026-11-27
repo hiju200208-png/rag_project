@@ -45,7 +45,10 @@ def _pairs(store, path):
                     or not owners <= set(row.applicable_models) & set(note.applicable_models)
                     or line not in row.text.splitlines() or f"{marker} {body}" not in note.text):
                 continue
-            label = root["item_path"][-1]
+            path_parts = root.get("item_path")
+            if not isinstance(path_parts, list) or not path_parts or not isinstance(path_parts[-1], str):
+                continue
+            label = path_parts[-1]
             terms = frozenset(t for t in tokenize(label) if _valid(t))
             if len(terms) >= 2:
                 pairs.append((row, note, owners, terms))
