@@ -157,7 +157,7 @@ def replay(row, store, *, check_dispatch=False):
     ranked = store.get_many(ids)
     baseline = _select_context(ranked, limit)
     if config.GENERATION.get("rev6_coverage_context"):
-        baseline = coverage_context.extend(question, models, baseline, store=store, fetch=store.get_many)
+        baseline = coverage_context.extend(question, models, baseline, ranked=ranked, store=store, fetch=store.get_many)
         baseline = brochure_context.include_rows(question, models, ranked, baseline)
     packing_limit = max(limit, len(baseline))
     required = row.get("required_chunk_ids", [])

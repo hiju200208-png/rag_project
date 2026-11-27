@@ -18,12 +18,8 @@ def record_digest(record: dict) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def _reviewable_verified_footnote(root: dict, rows: dict) -> bool:
-    """Only explicitly reviewed, same-page, complete producer-verified notes.
-
-    An automatic producer verdict is not an approval. This narrow rule is used
-    only for an independently pinned review entry with exact record digests.
-    """
+def verified_same_page_footnote(root: dict, rows: dict) -> bool:
+    """Check producer-verified row and note structure, including every printed marker."""
     audit = root.get("audit", {})
     markers = audit.get("markers", [])
     links = root.get("linked_record_ids", [])
@@ -66,7 +62,7 @@ def reviewed_records(data: dict, review: dict | None, source_hashes: dict) -> tu
             eligible = bool(root and (
                 (kind == "manual_continuation" and root["audit"]["problems"] == _UNCERTAIN_CONTINUATION)
                 or (kind == "verified_same_page_footnote" and isinstance(entry.get("review"), str)
-                    and entry["review"].strip() and _reviewable_verified_footnote(root, rows))))
+                    and entry["review"].strip() and verified_same_page_footnote(root, rows))))
             if (not eligible or document not in source_hashes
                     or entry["pdf_sha256"] != source_hashes[document]
                     or not root["linked_record_ids"]

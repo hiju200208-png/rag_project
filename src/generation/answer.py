@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache, partial
 
 from src.common import usage_audit
-from src.generation import adf_inputs, limit_calculation, usb_cable_inputs
+from src.generation import adf_inputs, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -589,6 +589,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
                      if GENERATION.get("rev6_coverage_context") else None)
     ratio = limit_calculation.certify_ratio(question, requested_models, chunks) if ratio_request else None
     verified_lines = calculation.lines if calculation else ()
+    weight_lines = {proof.line: proof.owner for proof in paper_weight_inputs.certify(question, requested_models, chunks)}
     mentioned = set()
     all_cited = []
     for claim in claims:
@@ -606,22 +607,27 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
             return False
         all_cited.extend(cited)
         plain_claim = INLINE_CITATION_RE.sub("", claim)
-        if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
+        # The exact line, including citation, must match the independent row
+        # calculation. All remaining claims still use the original checks.
+        numeric_text = weight_lines.get(claim.strip(), plain_claim)
+        if not _numeric_pairs_are_supported(
+            numeric_text, cited, requested_models=requested_models, question=question
+        ):
             return False
         # A shared chunk can contain separate rows for several models. A number
         # found anywhere in that chunk does not establish which model owns it.
-        numeric_segments = _numeric_source_segments(plain_claim)
+        numeric_segments = _numeric_source_segments(numeric_text)
         for model in requested_models:
             if model in plain_claim:
                 # A value can precede its model label ("34 ppm (HL-...)").
                 # The support-claim segment starts at the model name and would
                 # otherwise drop that value before model-specific checking.
                 owned = [segment for segment in numeric_segments if model in segment]
-                numeric_claim = "\n".join(owned) if owned else plain_claim
+                numeric_claim = "\n".join(owned) if owned else numeric_text
             elif len(requested_models) == 1 or any(
                 marker in plain_claim for marker in BOTH_MODELS_MARKERS
             ):
-                numeric_claim = plain_claim
+                numeric_claim = numeric_text
             else:
                 continue
             if NUMBER_RE.search(numeric_claim) and not _numeric_pairs_are_supported(
@@ -1722,7 +1728,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             # structurally dependent same-section sources, appended up to 10 chunks.
             from src.generation import brochure_context, coverage_context
             chunks = telemetry.observe("coverage_context", coverage_context.extend,
-                                       question, requested_models, chunks)
+                                       question, requested_models, chunks, ranked=ranked)
             chunks = brochure_context.include_rows(question, requested_models, ranked, chunks)
             context_limit = max(context_limit, len(chunks))
         selection = integration.ContextSelection(tuple(chunks))
@@ -1869,6 +1875,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
                             if GENERATION.get("rev6_coverage_context") else None)
+        paper_comparisons = paper_weight_inputs.certify(question, requested_models, chunks)
         context_text = render(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -1945,6 +1952,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if repaired != text:
                     telemetry.record_claim_recovery({"phase": phase, "reason": "cited_ratio_calculation",
                                                      "source_ids": list(calculated_ratio.sources)})
+                    return repaired
+            if paper_comparisons:
+                repaired = paper_weight_inputs.repair(paper_comparisons, text)
+                if repaired != text and _claims_are_grounded(repaired, requested_models, chunks, question=question):
+                    telemetry.record_claim_recovery({"phase": phase, "reason": "cited_paper_weight",
+                                                     "source_ids": [item.source for item in paper_comparisons]})
                     return repaired
             if recovery_plan is None:
                 return text

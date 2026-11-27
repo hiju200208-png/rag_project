@@ -21,6 +21,20 @@ def test_closed_list_and_literal_category(category):
     assert not s.verify_exact(replace(p,text=p.text.replace('지원하지','지원')),Q,m,rows)
     assert not s.verify_exact(p,Q,m,rows[:2])
 
+
+def test_ranked_wired_interface_list_displaces_only_conditional_menu():
+    _, lan, usb = facts()
+    models = [N, 'DCP-L2605DW']
+    menu = usb.model_copy(update={'chunk_id': 'MAN-Y#p9#01', 'section': '설정 메뉴',
+                                  'text': '[유선 LAN] (유선 네트워크 모델의 경우): 네트워크 메뉴'})
+    selected = [usb, menu]
+    ranked = [usb, menu, lan]
+    assert s.include_ranked_lan_spec('유선 이더넷 연결이 가능한가요?', models, ranked, selected, 2) == [usb, lan]
+    for question in ('무선 LAN 연결 방법은?', '브로슈어의 유선 LAN 비교'):
+        assert s.include_ranked_lan_spec(question, models, ranked, selected, 2) == selected
+    other = menu.model_copy(update={'text':'사용 절차에서 필요한 다른 근거'})
+    assert s.include_ranked_lan_spec('유선 LAN 지원?', models, ranked, [usb,other], 2) == [usb,other]
+
 @pytest.mark.parametrize('mutation',[lambda r:r[:2],lambda r:[r[0],r[1].model_copy(update={'text':r[1].text.replace('MFC-L2805DW',N),'applicable_models':['DCP-L2605DW',N]}),r[2]],lambda r:[r[0],r[1].model_copy(update={'applicable_models':['DCP-L2605DW']}),r[2]],lambda r:[r[0],r[1],r[2].model_copy(update={'section':'다른 절'})],lambda r:[r[0].model_copy(update={'text':r[0].text.replace(P,'DCP-T730DW')}),r[1],r[2]]])
 def test_no_negative_inference_from_incomplete_or_wrong_scope(mutation):
     assert not s.certify(Q,extract(Q),mutation(facts()))

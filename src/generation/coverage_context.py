@@ -146,9 +146,12 @@ def _resolve_anaphora(request: str, previous_top, store) -> str:
     return match.group(0).strip(" •") if match else ""
 
 
-def extend(question: str, models, chunks, *, store=None, bm25=None, fetch=None,
+def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, fetch=None,
            per_request: int = 2, cap: int = 10) -> list:
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""
+    from src.generation.source_scope_reasoning import include_ranked_lan_spec
+
+    chunks = include_ranked_lan_spec(question, models, ranked, chunks, cap)
     if len(chunks) >= cap:
         return list(chunks)
     if store is None:
@@ -204,4 +207,5 @@ def extend(question: str, models, chunks, *, store=None, bm25=None, fetch=None,
     if add(request_chunks):
         added = [c for c in out if c.chunk_id not in have]
         add(fetch(structural_siblings(out, models, store, request_anchors=added)))
-    return out
+    from src.generation import manual_footnotes
+    return manual_footnotes.extend(question, models, out, store=store, cap=cap)
