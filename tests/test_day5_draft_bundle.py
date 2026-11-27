@@ -153,3 +153,26 @@ def test_reviewed_loader_preserves_footnote_application_scope(generated):
     assert checked.state=="validated" and checked.edges[0].applies_to==root["value_text"]
     edge["applies_to"]="not-in-value"
     assert checked_reviewed(chunks,d,catalog).state=="invalid"
+
+
+@pytest.mark.parametrize("target", [["sample name"], ["different"], [], ["sample", "name"]])
+def test_draft_item_path_whitespace_only(target):
+    from src.data.day5_draft_corrections import apply_draft_corrections
+    side = {"atom_bindings":[{"atom_id":"r","atom":{"qualifier":"","value":"42"}}]}
+    root = {"record_id":"r","content_type":"table_cell","item_path":["sam ple name"],
+            "value_text":"42","verified":False}
+    note = {"record_id":"n","content_type":"footnote","item_path":["sam ple name"]}
+    edge = {"from_record_id":"r","to_record_id":"n","relation_type":"has_footnote"}
+    patch = {"schema":"day5-draft-corrections-v1","semantic_approval":False,"production_enabled":False,
+             "original_bindings_sha256":sha(json.dumps(side,ensure_ascii=False,sort_keys=True).encode()),
+             "review_reference":"synthetic","record_edits":[{"record_id":"r",
+             "before":{"item_path":["sam ple name"]},"after":{"item_path":target}}],
+             "note_scopes":[]}
+    side["draft_corrections"]=patch
+    if target==["sample name"]:
+        apply_draft_corrections(side,[root,note],[edge])
+        assert root["item_path"]==note["item_path"]==target
+        assert root["value_text"]=="42" and root["verified"] is False
+    else:
+        with pytest.raises(ValueError,match="preserve item path"):
+            apply_draft_corrections(side,[root,note],[edge])

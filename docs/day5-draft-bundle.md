@@ -28,3 +28,5 @@ the new draft, and the normal independent approval verifier reproduces that draf
 generation packet; absent/null remains whole-value scope. Legacy unscoped evidence
 digests remain unchanged. Never upload private corrections or promote the draft
 without human approval. This is not live generation wiring or production activation.
+
+Whitespace-only item_path corrections are permitted with identical non-whitespace text and unchanged path shape; linked footnote records inherit the same corrected item path. Raw source atoms and evidence remain untouched. Meaning changes and malformed paths are rejected.

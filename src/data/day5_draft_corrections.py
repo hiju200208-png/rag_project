@@ -30,7 +30,7 @@ def apply_draft_corrections(sidecar, records, edges):
     atoms = {b["atom_id"]: b["atom"] for b in original["atom_bindings"]}
     notes = {r["record_id"]: r for r in records if r["content_type"] == "footnote"}
     links = {(e["from_record_id"], e["to_record_id"]): e for e in edges}
-    fields = {"value_text", "unit", "condition_text"}
+    fields = {"value_text", "unit", "condition_text", "item_path"}
     seen = set()
     for edit in patch["record_edits"]:
         rid = edit["record_id"]
@@ -56,6 +56,18 @@ def apply_draft_corrections(sidecar, records, edges):
             if (not isinstance(a, str) or not isinstance(b, str) or not b.strip()
                     or "".join(a.split()) != "".join(b.split())):
                 raise ValueError("draft correction must preserve condition")
+        if "item_path" in after:
+            a, b = before["item_path"], after["item_path"]
+            if (not isinstance(a, list) or not isinstance(b, list) or not a
+                    or len(a) != len(b) or any(not isinstance(x, str) or not isinstance(y, str)
+                    or not y.strip() or "".join(x.split()) != "".join(y.split())
+                    for x, y in zip(a, b, strict=True))):
+                raise ValueError("draft correction must preserve item path")
+            for (src, dst), link in links.items():
+                if src == rid and link["relation_type"] == "has_footnote":
+                    if dst not in notes or notes[dst]["item_path"] != a:
+                        raise ValueError("draft correction note item path mismatch")
+                    notes[dst]["item_path"] = list(b)
         root.update(after)
     seen = set()
     for scope in patch["note_scopes"]:
