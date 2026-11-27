@@ -291,3 +291,74 @@ def test_positive_measurement_comparison_still_resolved():
     assert len(result.requirements) == 2
     assert [set(r.requirement.conditions) for r in result.requirements] == [
         {"A4", "양면"}, {"Letter", "양면"}]
+
+
+# Previously independent questions are now disclosed regression inputs. No
+# gold values, model support verdicts or PDF pages are encoded in this parser.
+@pytest.mark.parametrize("q,models", [
+    ("자동 양면으로 팩스를 받는 기능은 제외하고, ADF 원고 양면을 자동으로 읽어 송신하는 기능만 보겠습니다. 레이저 사용 설명서상 MFC-L2805DW와 MFC-L2885DW의 지원 여부는 각각 어떻습니까?", ["MFC-L2805DW", "MFC-L2885DW"]),
+    ("레이저 설명서 기준 팩스 수신은 빼고 ADF 원고를 자동 양면으로 읽어 송신하는 기능을 확인하려 합니다. MFC-L2885DW 및 MFC-L2805DW 각각 지원 여부를 알려 주세요.", ["MFC-L2885DW", "MFC-L2805DW"]),
+])
+def test_focused_fax_support_discourse(q, models):
+    a = assert_explicit(q, "manual", "MAN-LASER-CVL2508")
+    assert [r.requirement.model for r in a.requirements] == models
+    for r in a.requirements:
+        req = r.requirement
+        assert req.item == "function:fax" and req.answer_type == "yes_no"
+        assert set(req.conditions) == {"ADF", "양면", "자동", "송신"}
+        assert "support" in req.intents and "spec" not in req.intents
+        assert "수신" not in req.clause and "받는" not in req.clause
+    assert a.legacy == analyze(q)
+
+
+@pytest.mark.parametrize("q,models,docs", [
+    ("잉크젯 브로슈어의 Scan To 대상 중 컴퓨터의 파일 저장과 별개로 USB 메모리를 직접 대상으로 지정하려 합니다. DCP-T830DW와 MFC-T930DW 각각 지원 여부를 구분해 주세요.", ["DCP-T830DW", "MFC-T930DW"], [["BRO-INKJET-T830"]]*2),
+    ("Scan To에서 USB 플래시 드라이브로 직접 저장하는 스캔 기능을 확인하겠습니다. 잉크젯 브로슈어 기준 MFC-T930DW 및 DCP-T730DW의 지원 여부는 각각 어떤가요?", ["MFC-T930DW", "DCP-T730DW"], [["BRO-INKJET-T830"]]*2),
+    ("USB 메모리로 직접 스캔하는 기능을 확인하고 싶습니다. 브로슈어 기준 DCP-T530DW와 DCP-T830DW의 지원 여부를 알려 주세요.", ["DCP-T530DW", "DCP-T830DW"], [[], ["BRO-INKJET-T830"]]),
+])
+def test_focused_usb_storage_support_discourse(q, models, docs):
+    a = run(q)
+    assert not a.reasons, a.reasons
+    assert [r.requirement.model for r in a.requirements] == models
+    assert [r.source.allowed_document_ids for r in a.requirements] == docs
+    for r in a.requirements:
+        req = r.requirement
+        assert req.item == "function:scan" and req.answer_type == "yes_no"
+        assert set(req.conditions) == {"USB 메모리", "직접 대상"}
+        assert set(req.features) == {"function:scan", "device:usb_storage"}
+        assert "support" in req.intents and "spec" not in req.intents
+        assert "컴퓨터" not in req.clause
+    assert a.legacy == analyze(q)
+
+
+def test_focused_receive_is_not_transmit():
+    a = assert_explicit("팩스 송신은 제외하고 자동 양면 수신 기능만 보겠습니다. 레이저 설명서 기준 MFC-L2885DW의 지원 여부를 알려 주세요.", "manual", "MAN-LASER-CVL2508")
+    assert len(a.requirements) == 1
+    assert set(a.requirements[0].requirement.conditions) == {"자동", "양면", "수신"}
+    assert "송신" not in a.requirements[0].requirement.clause
+
+
+@pytest.mark.parametrize("topic", [
+    "팩스 송신과 수신 기능을 확인하겠습니다",
+    "팩스 송신을 지원하지 않는 기능을 확인하겠습니다",
+    "팩스 송신과 인쇄 기능을 확인하겠습니다",
+    "스캔 USB 메모리와 SD 카드에 직접 저장하는 기능을 확인하겠습니다",
+    "스캔 USB 메모리의 저장 용량을 확인하겠습니다",
+    "Scan To 컴퓨터와 별개로 USB 메모리 또는 SD 카드에 직접 저장하려 합니다",
+    "팩스 송신은 제외하고 수신은 빼고 양면 송신 기능을 확인하겠습니다",
+])
+def test_focused_ambiguous_support_stays_unresolved(topic):
+    a = run(f"{topic}. 설명서 기준 MFC-L2805DW와 MFC-L2885DW의 지원 여부를 알려 주세요.")
+    assert a.reasons and not a.legacy_passthrough
+    assert all(r.source.source_policy == "unresolved" for r in a.requirements)
+
+
+@pytest.mark.parametrize("q", [
+    "ADF 팩스 송신을 확인하겠습니다. 설명서와 브로슈어 기준 MFC-L2805DW와 MFC-L2885DW의 지원 여부를 알려 주세요.",
+    "ADF 팩스 송신을 확인하겠습니다. 설명서를 제외하고 MFC-L2805DW와 MFC-L2885DW의 지원 여부를 알려 주세요.",
+    "ADF 팩스 송신을 확인하겠습니다. 설명서 기준 MFC-L2805DW와 HL-L2400D의 지원 여부를 알려 주세요.",
+    "ADF 팩스 송신을 확인하겠습니다. 설명서 기준 MFC-L2805DW와 MFC-L2885DW의 무게와 지원 여부를 알려 주세요.",
+])
+def test_focused_no_implicit_source_or_model_widening(q):
+    a = run(q)
+    assert a.reasons and all(r.source.source_policy == "unresolved" for r in a.requirements)
