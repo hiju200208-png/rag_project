@@ -52,6 +52,46 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
             raise ValueError("anchor provenance mismatch")
         return c
 
+    # Enriched search text may contain cross-page or other-atom footnotes.
+    # The source record must retain only its original source text. The private
+    # rebind adapter validates the exact transformation before emitting this map.
+    remap = sidecar.get("enrichment_rebind")
+    provenance = {}
+    if remap is not None:
+        if (remap.get("schema") != "day5-enrichment-rebind-v1"
+                or remap.get("semantic_approval") is not False
+                or remap.get("enriched_sha256") != sha(chunk_bytes)):
+            raise ValueError("invalid enrichment provenance")
+        provenance = remap["source_provenance"]
+        if set(provenance) != {c.chunk_id for c in chunks if c.document_id.startswith("BRO-")}:
+            raise ValueError("incomplete enrichment provenance")
+
+    def evidence(c):
+        if remap is None:
+            return c.text
+        p = provenance[c.chunk_id]
+        raw = p["source_text"]
+        if not isinstance(raw,str) or not raw.strip() or p["source_pdf_page"] != c.pdf_page:
+            raise ValueError("invalid original source text")
+        if c.chunk_type == "footnote":
+            label = p["footnote_label"]
+            if p["inline_notes"] or c.text != (f"[각주 {label}] {raw}" if label else raw):
+                raise ValueError("footnote source text mismatch")
+        else:
+            extras = []
+            for n in p["inline_notes"]:
+                note = by_id.get(n["chunk_id"])
+                np = provenance.get(n["chunk_id"])
+                if (note is None or np is None or note.chunk_type != "footnote"
+                        or note.document_id != c.document_id or note.applicable_models != c.applicable_models
+                        or n["pdf_page"] != note.pdf_page or n["label"] != np["footnote_label"]):
+                    raise ValueError("inline note provenance mismatch")
+                extras.append(f"[각주 {n['label']}] " + np["source_text"].replace("\\n"," "))
+            expected = raw.rstrip()+"\\n"+"\\n".join(extras) if extras else raw
+            if c.text != expected:
+                raise ValueError("inline source text mismatch")
+        return raw
+
     records, edges, seen = [], [], set()
     for binding in sidecar["atom_bindings"]:
         rid = binding["atom_id"]
@@ -72,7 +112,7 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
                        "applicable_models": [model], "content_type": "table_cell",
                        "item_path": path, "anchor_chunk_ids": [root.chunk_id],
                        "source_pages": [page], "source_spans": root_spans,
-                       "evidence_text": root.text, "evidence_origin": "existing_text",
+                       "evidence_text": evidence(root), "evidence_origin": "existing_text",
                        "verified": False, "review_status": "pending",
                        "value_text": " ".join(filter(None, [atom["qualifier"].strip(), value])),
                        "unit": atom["unit"].strip() or None,
@@ -97,7 +137,7 @@ def build_draft_bundle(chunk_bytes, binding_bytes, catalog):
                             "applicable_models": [model], "content_type": "footnote",
                             "item_path": path, "anchor_chunk_ids": [nc.chunk_id],
                             "source_pages": [np], "source_spans": nspans,
-                            "evidence_text": nc.text, "evidence_origin": "existing_text",
+                            "evidence_text": evidence(nc), "evidence_origin": "existing_text",
                             "verified": False, "review_status": "pending", "footnote_label": label})
             edges.append({"from_record_id": rid, "to_record_id": nrid,
                           "relation_type": "has_footnote", "applicable_models": [model],
