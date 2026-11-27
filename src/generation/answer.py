@@ -182,8 +182,39 @@ def _is_insufficient(text: str) -> bool:
     return text.strip() == INSUFFICIENT_MARKER
 
 
+_MENU_OPTION = re.compile(
+    r"^\s*[-•*]\s+(?:(?P<model>(?:MFC|DCP|HL)-[A-Z0-9]+)\s+)?"
+    r"(?:대체\s+)?(?:방식|방법|선택지)\s+(?P<ordinal>[1-9])\s*[:：]\s*"
+    r"(?:\[(?P<menu>[^\[\]#\n]+)\]|\*\*(?P<bold>[^*#\n]+)\*\*)"
+)
+
+
+def _remove_menu_list_numbers(text: str, chunks, models) -> str:
+    """인용한 메뉴를 열거하는 연속 글머리표에서 서식 번호만 제거한다."""
+    if len(models) != 1:
+        return text
+    lines = text.splitlines()
+    items = [(i, m) for i, line in enumerate(lines) if (m := _MENU_OPTION.match(line))]
+    if len(items) < 2:
+        return text
+    cited_texts = {c.chunk_id: c.text for c in chunks if models[0] in c.applicable_models}
+    names = set()
+    for ordinal, (i, match) in enumerate(items, 1):
+        name = (match["menu"] or match["bold"]).strip()
+        if (int(match["ordinal"]) != ordinal or i != items[0][0] + ordinal - 1
+                or match["model"] not in (None, models[0]) or not name or name in names
+                or not any(name in cited_texts.get(cid, "") for cid in INLINE_CITATION_RE.findall(lines[i]))):
+            return text
+        names.add(name)
+    for i, match in items:
+        lines[i] = lines[i][:match.start("ordinal")].rstrip() + lines[i][match.end("ordinal"):]
+    return "\n".join(lines)
+
+
 def _normalize_citation_layout(text: str, chunks, models) -> str:
     """Selected #86 format-only repair: validate all claims again afterward."""
+    if GENERATION.get("rev6_coverage_context"):
+        text = _remove_menu_list_numbers(text, chunks, models)
     if not integration.enabled():
         return text
     known = {c.chunk_id for c in chunks}
