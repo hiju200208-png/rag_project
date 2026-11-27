@@ -139,3 +139,70 @@ def test_conditions_with_korean_particle():
 def test_condition_must_not_leak_across_items():
     a = run("DCP-T830DW 브로슈어 기준 흑백 인쇄 속도와 해상도")
     assert a.reasons == ("ambiguous_measurement_item",)
+
+
+@pytest.mark.parametrize("q", [
+    "DCP-T830DW 브로슈어 말고 인쇄 속도 알려줘",
+    "DCP-T830DW 브로슈어는 제외하고 무게",
+    "DCP-T830DW 브로슈어 기준이 아닌 설명서 기준 무게",
+    "DCP-T830DW 브로슈어를 참고하지 말고 인쇄 속도",
+    "DCP-T830DW 설명서가 아닌 브로슈어 기준 무게",
+    "DCP-T830DW 브로슈어 없이 무게",
+    "DCP-T830DW 브로슈어 기준으로 하지 말고 무게",
+])
+def test_excluded_source_is_not_positive(q):
+    a = run(q)
+    assert a.reasons == ("source_exclusion_unresolved",)
+    assert a.requirements
+    assert all(r.source.source_policy == "unresolved" and r.source.allowed_document_ids is None
+               for r in a.requirements)
+
+
+@pytest.mark.parametrize("q", [
+    "DCP-T830DW 브로슈어 기준 무게 그리고 인쇄 속도",
+    "DCP-T830DW 브로슈어 기준 무게; 인쇄 속도",
+    "DCP-T830DW 브로슈어 기준 무게. 인쇄 속도",
+])
+def test_inherit_unique_source_across_clauses(q):
+    a = assert_explicit(q, "brochure", "BRO-INKJET-T830")
+    assert [r.requirement.item for r in a.requirements] == ["무게", "인쇄 속도"]
+
+
+@pytest.mark.parametrize("q", [
+    "DCP-T830DW 무게 그리고 브로슈어 기준 인쇄 속도",
+    "DCP-T830DW 설명서와 브로슈어 기준 무게 비교 그리고 인쇄 속도",
+    "DCP-T830DW 설명서 또는 브로슈어 기준 무게 비교",
+    "DCP-T830DW 설명서와 빠른 설정 가이드 또는 브로슈어 기준 무게",
+    "DCP-T830DW 설명서/브로슈어 기준 무게",
+])
+def test_ambiguous_source_scope_never_widens(q):
+    a = run(q)
+    assert a.reasons and a.requirements
+    assert all(r.source.source_policy == "unresolved" and r.source.allowed_document_ids is None
+               for r in a.requirements)
+
+
+@pytest.mark.parametrize("conjunction", ["또는", "혹은", "아니면"])
+def test_source_or_is_one_restricted_requirement(conjunction):
+    a = run(f"DCP-T830DW 설명서 {conjunction} 브로슈어 기준 무게")
+    assert not a.reasons and len(a.requirements) == 1
+    r = a.requirements[0].source
+    assert r.source_policy == "any" and r.source_kind is None
+    assert r.allowed_document_ids == ["MAN-INKJET-CVT830", "BRO-INKJET-T830"]
+
+
+def test_or_respects_model_applicability():
+    a = run("DCP-T530DW 설명서 또는 브로슈어 기준 무게")
+    assert not a.reasons and len(a.requirements) == 1
+    assert a.requirements[0].source.allowed_document_ids == ["MAN-INKJET-CVT830"]
+
+
+@pytest.mark.parametrize("term", ["공식브로슈어", "브라더브로슈어", "브라더 공식브로슈어",
+                                  "공식 브라더 브로슈어"])
+def test_qualified_source_terms(term):
+    assert_explicit(f"DCP-T830DW {term} 기준 무게", "brochure", "BRO-INKJET-T830")
+
+
+def test_install_guide_alias():
+    assert_explicit("DCP-T830DW 빠른 설치 가이드 기준 설정 방법",
+                    "qsg", "QSG-INKJET-CVT830")

@@ -11,15 +11,22 @@ from src.common.schemas import RequirementSource
 from src.retrieval.query_understanding import MAX_REQUIREMENTS, QueryAnalysis, Requirement, analyze
 
 _SOURCE = re.compile(
-    r"(?<![A-Za-z0-9가-힣_-])(?:(?P<doc>(?:MAN|BRO|QSG)-[A-Z0-9-]+)"
+    r"(?<![A-Za-z0-9가-힣_-])(?:(?:공식|브라더)\s*){0,2}(?:(?P<doc>(?:MAN|BRO|QSG)-[A-Z0-9-]+)"
     r"|(?P<manual>(?:온라인\s*)?(?:사용자\s*|제품\s*)?설명서|매뉴얼|manual|MAN)"
     r"|(?P<brochure>브로슈어|브로셔|카탈로그|brochure|BRO)"
-    r"|(?P<qsg>빠른\s*설정\s*가이드|퀵\s*가이드|QSG))(?![A-Za-z0-9_-])",
+    r"|(?P<qsg>빠른\s*(?:설정|설치)\s*가이드|퀵\s*가이드|QSG))(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 _CUE = re.compile(r"^\s*(?:(?:사양표\s*)?기준(?:으로|에서는)?|에\s*따르면|에\s*나온|에서|의|상)\s*")
 _BREAK = re.compile(r"[?？!！;\n]+|(?<=\.)\s+|\s+(?:그리고|또한)\s+")
-_SHARED = re.compile(r"^\s*(?:와|과|및|,|·|/|랑|또는)\s*$")
+_SHARED = re.compile(r"^\s*(?:와|과|및|,|·|/|랑|또는|혹은|아니면)\s*$")
+_OR = re.compile(r"^\s*(?:또는|혹은|아니면)\s*$")
+_SOURCE_NEGATION = re.compile(
+    r"^\s*(?:(?:은|는|이|가|을|를|만)\s*)?"
+    r"(?:(?:기준|참고)(?:이|은|으로|을|는)?\s*)?"
+    r"(?:말고|제외|아닌|아니라|아니고|빼고|없이|하지\s*말|보지\s*말|참고하지|사용하지)"
+)
+_NEGATION_BEFORE = re.compile(r"(?:제외(?:할|한|하는)|빼야\s*할)\s*$")
 _JOIN = re.compile(
     r"(?:와|과|및|,|·|랑)\s*(?P<model>(?:(?:DCP|MFC|HL)[ -]*)?[TL]\d{3,4}[A-Z0-9]*(?:의|는|은)?\s*)?$",
     re.IGNORECASE,
@@ -58,27 +65,46 @@ def _without_cue(text: str) -> str:
     return _CUE.sub("", text, count=1)
 
 
+def _negated_source(question: str) -> bool:
+    """Exclusions are not positive source authorizations; defer ambiguous polarity."""
+    return any(_SOURCE_NEGATION.search(question[m.end():])
+               or _NEGATION_BEFORE.search(question[:m.start()])
+               for m in _SOURCE.finditer(question))
+
+
 def _pieces(clause: str):
-    """Return (marker, text) pairs or None for ambiguous source binding."""
+    """Return (source marker group, text) pairs; None means unresolved binding.
+
+    One group with several markers denotes OR (one requirement, restricted union).
+    Separate groups denote independently required sources.
+    """
     marks = list(_SOURCE.finditer(clause))
     if not marks:
-        return [(None, clause)]
+        return [((), clause)]
     prefix = clause[:marks[0].start()]
     if len(marks) == 1:
-        return [(marks[0], prefix + " " + _without_cue(clause[marks[0].end():]))]
+        return [((marks[0],), prefix + " " + _without_cue(clause[marks[0].end():]))]
     gaps = [clause[a.end():b.start()] for a, b in zip(marks, marks[1:], strict=False)]
     if all(_SHARED.fullmatch(g) for g in gaps):
         shared = prefix + " " + _without_cue(clause[marks[-1].end():])
-        return [(m, shared) for m in marks]
+        choices = [_OR.fullmatch(g) is not None for g in gaps]
+        if any(choices):
+            if not all(choices) or re.search(r"비교|차이|각각|둘\s*다", shared):
+                return None
+            return [(tuple(marks), shared)]
+        # A slash alone does not clearly specify AND versus OR.
+        if any(g.strip() == "/" for g in gaps):
+            return None
+        return [((m,), shared) for m in marks]
     out = []
     for mark, gap in zip(marks, gaps, strict=False):
         body = _without_cue(gap)
         boundary = _JOIN.search(body)
         if not boundary or not body[:boundary.start()].strip():
             return None
-        out.append((mark, prefix + " " + body[:boundary.start()]))
+        out.append(((mark,), prefix + " " + body[:boundary.start()]))
         prefix = boundary["model"] or ""
-    out.append((marks[-1], prefix + " " + _without_cue(clause[marks[-1].end():])))
+    out.append(((marks[-1],), prefix + " " + _without_cue(clause[marks[-1].end():])))
     return out
 
 
@@ -124,18 +150,29 @@ def analyze_sources(question: str, *, documents: list[dict],
         return blocked("model_scope_unresolved_or_outside")
     if len(registry) != len(documents) or any(document_kind(d) is None for d in documents):
         return blocked("invalid_official_catalog")
+    if marks and _negated_source(question):
+        return blocked("source_exclusion_unresolved")
     parts = []
+    inherited = ()
     for clause in filter(str.strip, _BREAK.split(question)):
         pieces = _pieces(clause)
         if pieces is None:
             return blocked("ambiguous_source_binding")
+        if not pieces[0][0] and marks:
+            # Never widen an explicitly scoped compound question to all sources.
+            # Only a unique preceding source group can be carried forward.
+            if not inherited:
+                return blocked("ambiguous_source_inheritance")
+            pieces = [(inherited, body) for _, body in pieces]
+        else:
+            inherited = pieces[0][0] if len(pieces) == 1 else ()
         parts.extend(pieces)
     out = []
-    for marker, body in parts:
+    for markers, body in parts:
         body = body.strip()
         if not body:
             return blocked("empty_source_requirement")
-        if marker and re.search(r"다운로드|파일\s*링크|자료\s*원본", body):
+        if markers and re.search(r"다운로드|파일\s*링크|자료\s*원본", body):
             return blocked("source_is_requested_object")
         scope = recognize_scope(body)
         if scope.outside or scope.unresolved:
@@ -144,16 +181,16 @@ def analyze_sources(question: str, *, documents: list[dict],
             return blocked("ambiguous_model_binding")
         if not scope.targets and len(global_scope.targets) == 1:
             body = global_scope.targets[0] + " " + body
-        kind = None
-        explicit_id = None
-        if marker:
+        selections = []
+        for marker in markers:
             if marker["doc"]:
                 explicit_id = marker["doc"].upper()
                 if explicit_id not in registry:
                     return blocked("unknown_document")
-                kind = document_kind(registry[explicit_id])
+                selections.append((document_kind(registry[explicit_id]), explicit_id))
             else:
-                kind = marker.lastgroup
+                selections.append((marker.lastgroup, None))
+        kind = selections[0][0] if len(selections) == 1 else None
         conditions = _conditions(body)
         alternatives = [axis for axis, values in conditions.items() if len(values) > 1]
         units = list(dict.fromkeys(m.group() for m in _UNIT.finditer(body)))
@@ -182,11 +219,15 @@ def analyze_sources(question: str, *, documents: list[dict],
                 rid = f"R{len(out) + 1}"
                 enriched = replace(req, requirement_id=rid,
                                    conditions=tuple(dict.fromkeys((*req.conditions, *values))))
-                allowed = documents_for_model(req.model, kind, documents=documents)
-                if explicit_id:
-                    allowed = [d for d in allowed if d == explicit_id]
+                if selections:
+                    allowed = list(dict.fromkeys(
+                        d for selected_kind, selected_id in selections
+                        for d in documents_for_model(req.model, selected_kind, documents=documents)
+                        if selected_id is None or d == selected_id))
+                else:
+                    allowed = documents_for_model(req.model, documents=documents)
                 source = RequirementSource(requirement_id=rid, source_kind=kind,
-                                           source_policy="explicit" if marker else "any",
+                                           source_policy="explicit" if len(selections) == 1 else "any",
                                            allowed_document_ids=allowed,
                                            requested_unit=units[0] if units and spec else None)
                 out.append(ScopedRequirement(enriched, source))
