@@ -1,6 +1,7 @@
 """같은 숫자의 다른 표기와 부분 답변 회수 (Day-4 자체 100문항 062·086·097 재생 진단). 합성 근거, 외부 API 없음."""
 from src.common.schemas import Candidate, Chunk, RetrievalResult, Status
 from src.generation import answer as module
+from tests.chunk_index import patch_chunk_index
 
 MODEL = "MFC-L2805DW"
 
@@ -59,6 +60,7 @@ def test_unit_letter_after_a_number_is_not_a_version_prefix():
 
 # --- 기본 설정(Day-4 통합 스위치 OFF)에서도 복합 질문의 근거 있는 부분은 남긴다 -------------------
 def patch_search(monkeypatch, c: Chunk) -> None:
+    patch_chunk_index(monkeypatch, [c])
     from src.retrieval import base
 
     monkeypatch.setattr(base, "retrieve", lambda *a, **k: RetrievalResult(

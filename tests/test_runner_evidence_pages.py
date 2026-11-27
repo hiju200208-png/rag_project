@@ -18,6 +18,7 @@ from src.common.schemas import (
     runner_citations,
 )
 from src.generation import answer as module
+from tests.chunk_index import patch_chunk_index
 from src.ops import request_log
 
 DOC = "MAN-LASER-CVL2508"
@@ -80,6 +81,7 @@ def test_answer_keeps_every_cited_chunk_on_the_first_five_pages(monkeypatch):
 
     chunks = [page_chunk(page, i) for i, page in enumerate(PAGES, 1)]
     ids = [c.chunk_id for c in chunks]
+    patch_chunk_index(monkeypatch, chunks)
     monkeypatch.setitem(config.GENERATION, "max_context_chunks", len(chunks))
     monkeypatch.setattr(base, "retrieve", lambda *a, **k: RetrievalResult(
         method="B_hybrid", query="q", filter_models=[MODEL],

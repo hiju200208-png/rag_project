@@ -138,3 +138,16 @@ def rollback_candidate(previous_path, *, previous_manifest_sha256):
     m=verify_isolated_index(previous_path,expected_manifest_sha256=previous_manifest_sha256)
     return {"state":"verified_previous_candidate","git_sha":m["git_sha"],
             "corpus_fingerprint":m["corpus_fingerprint"],"production_enabled":False}
+
+
+def day5_candidate_preflight(path: Path, *, expected_manifest_sha256: str, allowed_docs: list[str]) -> dict:
+    """Read-only candidate diagnostic; never authorizes actual API evaluation."""
+    try:
+        m=verify_isolated_index(path,expected_manifest_sha256=expected_manifest_sha256)
+        if not allowed_docs or set(m["source_hashes"])!=set(allowed_docs):
+            return {"state":"blocked","reason":"allowed_document_set_mismatch","may_invoke":False}
+        return {"state":"candidate_verified","reason":"actual_runtime_and_team_approval_required",
+                "git_sha":m["git_sha"],"corpus_fingerprint":m["corpus_fingerprint"],
+                "may_invoke":False}
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError) as exc:
+        return {"state":"blocked","reason":type(exc).__name__,"may_invoke":False}

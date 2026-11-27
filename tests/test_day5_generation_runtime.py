@@ -1,4 +1,4 @@
-"""Offline generation packet, isolated indexes and S7 read-only verification."""
+"""Offline generation packet, isolated indexes and read-only verification."""
 from dataclasses import replace
 import json
 
@@ -10,7 +10,7 @@ from src.ops.day5_candidate_runtime import build_isolated_index,verify_isolated_
 from src.retrieval.corpus import chunks_fingerprint,evidence_fingerprint
 from src.retrieval.remote_index import DIM
 from src.retrieval.source_generation_packet import prepare_generation_packet,verify_generation_packet,validated_citation_pages
-from src.ui.s7ops import day5_candidate_preflight
+from src.ops.day5_candidate_runtime import day5_candidate_preflight
 from test_day5_source_connection import prepared,MAN,BRO
 from test_day5_source_consumer import run,render_chunks,render_full
 

@@ -3,6 +3,7 @@ import pytest
 
 from src.common.schemas import Chunk
 from src.generation import answer as module
+from tests.chunk_index import patch_chunk_index
 
 MODEL = "DCP-T830DW"
 
@@ -57,6 +58,7 @@ REPORT = f"브로슈어 사양표에서 {MODEL}의 팩스 메모리 전송 칸�
 
 
 def run_answer(monkeypatch, *drafts, context=(DASH,)):
+    patch_chunk_index(monkeypatch, list(context))
     from src.common.schemas import Candidate, RetrievalResult
     from src.retrieval import base
 
