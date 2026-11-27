@@ -35,6 +35,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
@@ -93,3 +94,31 @@ jobs:
             tests/test_day5_brochure_marketing.py \
             tests/test_generation_dash_cells.py \
             tests/test_day5_live_scoped.py
+
+      - name: Package isolated offline runtime (code and dependencies only)
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/version-a-portable"
+          mkdir -p "$bundle/wheels"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git archive --format=tar.gz --output="$bundle/source.tar.gz" HEAD src tests pyproject.toml uv.lock data/metadata.json data/metadata.day5.baseline.json data/metadata.day5.draft.json data/model_scope.csv data/notices data/questions.json
+          uv pip freeze > "$bundle/requirements.txt"
+          python -m pip wheel --wheel-dir "$bundle/wheels" -r "$bundle/requirements.txt"
+          python -m venv "$RUNNER_TEMP/day5-offline-verify"
+          "$RUNNER_TEMP/day5-offline-verify/bin/python" -m pip install --no-index --find-links "$bundle/wheels" -r "$bundle/requirements.txt"
+          "$RUNNER_TEMP/day5-offline-verify/bin/python" -c 'import kiwipiepy,rank_bm25,chromadb,psycopg,pydantic; print("Offline dependency install/import PASS")'
+          git rev-parse HEAD > "$bundle/HEAD.txt"
+          python -c 'import sys,platform; print(sys.version); print(platform.platform()); print(platform.machine())' > "$bundle/platform.txt"
+          (cd "$bundle" && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          du -sh "$bundle"
+      - name: Upload private-data-free offline runtime
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: version-a-offline-linux-py313
+          path: ${{ runner.temp }}/version-a-portable/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
