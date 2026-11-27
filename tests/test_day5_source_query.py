@@ -206,3 +206,68 @@ def test_qualified_source_terms(term):
 def test_install_guide_alias():
     assert_explicit("DCP-T830DW 빠른 설치 가이드 기준 설정 방법",
                     "qsg", "QSG-INKJET-CVT830")
+
+
+@pytest.mark.parametrize("phrase", [
+    "브로슈어에서 찾지 말고", "브로슈어 기준으로는 답하지 말고",
+    "브로슈어에서는 검색하지 않고", "브로슈어 사양표 기준으로 답변하지 말고",
+    "설명서를 인용하지 말고", "QSG로 확인하지 말고",
+    "브로슈어를 근거로 삼지 말고", "브로슈어에서 가져오지 말고",
+])
+def test_source_role_negation(phrase):
+    a = run(f"DCP-T830DW {phrase} 무게")
+    assert a.reasons == ("source_exclusion_unresolved",)
+    assert not a.legacy_passthrough and a.requirements
+    assert all(r.source.source_policy == "unresolved" and r.source.allowed_document_ids is None
+               for r in a.requirements)
+
+
+@pytest.mark.parametrize("question", [
+    "DCP-T830DW 설명서에서 지원하지 않는 기능",
+    "DCP-T830DW 설명서에서 인쇄되지 않을 때 해결 방법",
+    "DCP-T830DW 설명서에서 용지를 사용하지 않을 때 보관 방법",
+])
+def test_feature_negation_is_not_source_exclusion(question):
+    assert_explicit(question, "manual", "MAN-INKJET-CVT830")
+
+
+@pytest.mark.parametrize("join", ["와 ", " 및 ", ", ", "랑 "])
+def test_distinct_model_item_pairs(join):
+    a = run(f"DCP-T830DW 브로슈어 기준 무게{join}MFC-L2805DW 인쇄 속도")
+    assert not a.reasons and len(a.requirements) == 2
+    assert [(r.requirement.model, r.requirement.item, r.source.allowed_document_ids)
+            for r in a.requirements] == [
+        ("DCP-T830DW", "무게", ["BRO-INKJET-T830"]),
+        ("MFC-L2805DW", "인쇄 속도", ["BRO-LASER-L2805"])]
+    assert len({r.source.requirement_id for r in a.requirements}) == 2
+
+
+def test_paired_short_model_codes_keep_units_and_conditions():
+    a = run("T830DW 브로슈어 기준 ESAT 인쇄 속도 ipm 및 L2805DW A4 인쇄 속도 ppm")
+    assert not a.reasons and len(a.requirements) == 2
+    assert [(r.requirement.model, r.source.requested_unit) for r in a.requirements] == [
+        ("DCP-T830DW", "ipm"), ("MFC-L2805DW", "ppm")]
+    assert "ESAT" in a.requirements[0].requirement.conditions
+    assert "A4" not in a.requirements[0].requirement.conditions
+    assert "A4" in a.requirements[1].requirement.conditions
+    assert "ESAT" not in a.requirements[1].requirement.conditions
+
+
+def test_shared_single_item_keeps_both_models():
+    a = run("DCP-T830DW와 MFC-L2805DW 브로슈어 기준 무게 비교")
+    assert not a.reasons
+    assert [(r.requirement.model, r.requirement.item) for r in a.requirements] == [
+        ("DCP-T830DW", "무게"), ("MFC-L2805DW", "무게")]
+
+
+@pytest.mark.parametrize("q", [
+    "DCP-T830DW 브로슈어 기준 무게 MFC-L2805DW 인쇄 속도",
+    "DCP-T830DW와 MFC-L2805DW 브로슈어 기준 무게와 인쇄 속도",
+    "DCP-T830DW 브로슈어 기준 무게와 MFC-L2805DW",
+])
+def test_ambiguous_model_item_pairs_never_authorize_search(q):
+    a = run(q)
+    assert a.reasons == ("ambiguous_model_item_binding",)
+    assert a.requirements and not a.legacy_passthrough
+    assert all(r.source.source_policy == "unresolved" and r.source.allowed_document_ids is None
+               for r in a.requirements)

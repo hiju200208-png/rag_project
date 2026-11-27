@@ -98,9 +98,15 @@ class SupabaseVectorIndex:
                document_ids: Sequence[str] | None = None) -> list[tuple[str, float]]:
         if k <= 0 or (document_ids is not None and not document_ids):
             return []
+        try:
+            count = self.count()
+        except (TypeError, ValueError, OverflowError) as e:
+            raise RetrievalError("Supabase 색인 청크 수 형식 오류") from e
+        if count <= 0:
+            raise RetrievalError("Supabase 벡터 색인이 비어 있음")
         if document_ids is None:
             rows = db.fetch(f"select chunk_id, similarity from {db.schema()}.match_chunks(%s::extensions.vector, %s, %s)",
-                            (vector_literal(q), min(k, self.count()), list(models) if models else None))
+                            (vector_literal(q), min(k, count), list(models) if models else None))
         else:
             # Existing JSONB + text[] columns; no migration or change to old RPC.
             # Filter in SQL before ORDER BY/LIMIT, with all values bound.
@@ -109,7 +115,7 @@ class SupabaseVectorIndex:
             if models:
                 model_clause = " and c.applicable_models && %s::text[]"
                 params.append(list(models))
-            params.append(min(k, self.count()))
+            params.append(min(k, count))
             rows = db.fetch(
                 f"select c.chunk_id, 1 - (c.embedding operator(extensions.<=>) q.v) as similarity "
                 f"from {db.schema()}.chunks c cross join (select %s::extensions.vector as v) q "

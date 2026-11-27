@@ -21,15 +21,21 @@ _CUE = re.compile(r"^\s*(?:(?:사양표\s*)?기준(?:으로|에서는)?|에\s*�
 _BREAK = re.compile(r"[?？!！;\n]+|(?<=\.)\s+|\s+(?:그리고|또한)\s+")
 _SHARED = re.compile(r"^\s*(?:와|과|및|,|·|/|랑|또는|혹은|아니면)\s*$")
 _OR = re.compile(r"^\s*(?:또는|혹은|아니면)\s*$")
+# Bind negation only to the source role, not to a later product feature.
 _SOURCE_NEGATION = re.compile(
-    r"^\s*(?:(?:은|는|이|가|을|를|만)\s*)?"
-    r"(?:(?:기준|참고)(?:이|은|으로|을|는)?\s*)?"
-    r"(?:말고|제외|아닌|아니라|아니고|빼고|없이|하지\s*말|보지\s*말|참고하지|사용하지)"
+    r"^\s*(?:(?:에서|으로|로|은|는|이|가|을|를|만|도)\s*){0,2}"
+    r"(?:(?:사양표\s*)?(?:기준|참고|근거|출처)(?:으로|로|이|은|을|는)?\s*(?:은|는|만|도)?\s*)?"
+    r"(?:말고|제외|아닌|아니라|아니고|빼고|없이|참고하지|사용하지|"
+    r"(?:찾|검색하|답하|답변하|인용하|참고하|사용하|읽|보|확인하|가져오|하|삼)\s*지\s*(?:말|않))"
 )
 _NEGATION_BEFORE = re.compile(r"(?:제외(?:할|한|하는)|빼야\s*할)\s*$")
 _JOIN = re.compile(
     r"(?:와|과|및|,|·|랑)\s*(?P<model>(?:(?:DCP|MFC|HL)[ -]*)?[TL]\d{3,4}[A-Z0-9]*(?:의|는|은)?\s*)?$",
     re.IGNORECASE,
+)
+# Apply only to catalog-normalized model codes, never guess a suffix.
+_MODEL_JOIN = re.compile(
+    r"(?:와|과|및|,|·|랑)\s*(?=(?:DCP|MFC|HL)-[TL]\d{3,4}[A-Z0-9]+(?![A-Za-z0-9_-]))"
 )
 _MEASURE = (
     ("mode", "ESAT", r"(?<![A-Za-z0-9])ESAT(?![A-Za-z0-9])"),
@@ -118,6 +124,29 @@ def _conditions(text: str) -> dict[str, list[str]]:
     return result
 
 
+def _bound_model_parts(body, recognize_scope, analyzer):
+    """Split explicitly paired model/items; never infer a Cartesian product."""
+    scope = recognize_scope(body)
+    if scope.outside or scope.unresolved or len(scope.targets) < 2:
+        return [body]
+    fragments = [p.strip() for p in _MODEL_JOIN.split(scope.normalized_query)]
+    if len(fragments) == 1:
+        return [body]
+    scopes = [recognize_scope(part) for part in fragments]
+    analyses = [analyzer(part) for part in fragments]
+    has_item = [any(r.item is not None for r in a.requirements) for a in analyses]
+    if (all(len(s.targets) == 1 and not s.outside and not s.unresolved
+            for s in scopes)
+            and set(m for s in scopes for m in s.targets) == set(scope.targets)
+            and all(a.requirements and all(r.model == s.targets[0] and r.item is not None
+                                           for r in a.requirements)
+                    for s, a in zip(scopes, analyses, strict=True))):
+        return fragments
+    # A model-only prefix can share a following single item. A substantive
+    # earlier fragment without a complete pairing is not a shared list.
+    return None if any(has_item[:-1]) else [body]
+
+
 def analyze_sources(question: str, *, documents: list[dict],
                     analyzer: Callable[[str], QueryAnalysis] = analyze) -> SourceQuery:
     """Explicit official document catalog required; never infer indexing state.
@@ -167,8 +196,14 @@ def analyze_sources(question: str, *, documents: list[dict],
         else:
             inherited = pieces[0][0] if len(pieces) == 1 else ()
         parts.extend(pieces)
-    out = []
+    bound_parts = []
     for markers, body in parts:
+        fragments = _bound_model_parts(body, recognize_scope, analyzer)
+        if fragments is None:
+            return blocked("ambiguous_model_item_binding")
+        bound_parts.extend((markers, fragment) for fragment in fragments)
+    out = []
+    for markers, body in bound_parts:
         body = body.strip()
         if not body:
             return blocked("empty_source_requirement")
@@ -205,6 +240,8 @@ def analyze_sources(question: str, *, documents: list[dict],
         if not analysis.requirements:
             return blocked("empty_source_requirement")
         items = {r.item for r in analysis.requirements}
+        if len(scope.targets) > 1 and (len(items) != 1 or None in items):
+            return blocked("ambiguous_model_item_binding")
         if conditions and any("spec" in r.intents or "numeric_range" in r.intents for r in analysis.requirements) and (len(items) != 1 or None in items):
             return blocked("ambiguous_measurement_item")
         if alternatives and not all("spec" in r.intents or "numeric_range" in r.intents for r in analysis.requirements):

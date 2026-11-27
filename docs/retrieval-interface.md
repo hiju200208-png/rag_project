@@ -116,3 +116,8 @@ uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽
 - explicit은 해당 요구사항의 허용 문서가 모두 준비된 경우만 검색한다. any(출처 미지정 또는 STEP 2의 제한된 OR)는 허용 목록과 검증 완료 자료의 교집합만 검색한다. 준비된 문서가 없으면 not_ready. 일부 미준비 상태에서 후보를 확보해도 ranked_not_verified_partial_source_availability로 표시하고 검색한 문서와 미준비 문서를 ScopedSearch.searched_document_ids/unready_document_ids에 별도로 보존한다. 일부 미준비 상태에서 후보가 없으면 missing으로 단정하지 않는다. OR 목록 바깥은 검색 금지.
 - Chroma 색인 count/빈 색인/질의/응답 파싱 장애는 RetrievalError를 유지한다. 명시 빈 범위는 count·검색·임베딩 전에 종료한다. 실제 pgvector/Chroma 실행은 후속 검증 대상이다.
 - 조건별 질의 및 원문 사양/각주 근거 차별화는 STEP 4 (108-F03). 실제 전달 경계 검증은 STEP 5~6 (F04). 공통 계약 및 공식 API 미변경.
+
+### STEP 3 최종 범위 보완 (F04)
+
+- Supabase의 색인 메타데이터 청크 수가 0 이하 또는 변환 불가이면 기존 RPC 및 명시 문서 SQL을 호출하기 전에 RetrievalError. BM25 후보만 남겨 정상 검색으로 반환하지 않는다. 명시 빈 문서 범위/0 검색 예산은 정상 무호출 종료를 유지한다. 실제 DB의 양수 메타데이터와 실데이터 불일치는 기존 런타임 검증 및 STEP 7에서 확인한다.
+- STEP 2의 신규 출처 부정 및 모델별 항목 연결 반례를 기존 B03 → 요구사항 → 검색 모의 백엔드 통합 테스트에 포함한다.

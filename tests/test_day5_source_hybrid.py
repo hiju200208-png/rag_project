@@ -386,3 +386,64 @@ def test_unresolved_source_query_never_searches(execute_source_query, question):
     a, r, bm, col = execute_source_query(question, [MAN, BRO, "QSG-INKJET-CVT830"], no_embed=True)
     assert a.reasons and r and all(x.state == "unresolved" and not x.hits for x in r)
     assert not bm.calls and not col.calls
+
+
+@pytest.mark.parametrize("docs", [None, [BRO]])
+@pytest.mark.parametrize("meta", [{}, {"chunks": 0}, {"chunks": -1}, {"chunks": "invalid"}])
+def test_invalid_remote_count_is_retrieval_error_before_sql(monkeypatch, docs, meta):
+    def forbidden(*a, **kw):
+        pytest.fail("unexpected database call")
+    monkeypatch.setattr(db, "schema", forbidden)
+    monkeypatch.setattr(db, "fetch", forbidden)
+    with pytest.raises(RetrievalError, match="Supabase"):
+        SupabaseVectorIndex(meta).search_vector(embed(""), document_ids=docs)
+
+
+def test_empty_remote_scope_short_circuits_before_count(monkeypatch):
+    def forbidden(*a, **kw):
+        pytest.fail("unexpected count, database or embedding call")
+    remote = SupabaseVectorIndex({}, embed_fn=forbidden)
+    monkeypatch.setattr(remote, "count", forbidden)
+    monkeypatch.setattr(db, "schema", forbidden)
+    monkeypatch.setattr(db, "fetch", forbidden)
+    assert remote.search_vector(embed(""), document_ids=[]) == []
+    assert remote.search("never embed", document_ids=[]) == []
+    assert remote.search_vector(embed(""), k=0) == []
+
+
+def test_empty_remote_index_cannot_return_lexical_candidates(monkeypatch, mock_config):
+    def forbidden(*a, **kw):
+        pytest.fail("unexpected database call")
+    monkeypatch.setattr(db, "fetch", forbidden)
+    monkeypatch.setattr(db, "schema", forbidden)
+    bm = Lexical()
+    with pytest.raises(RetrievalError, match="Supabase 벡터 색인이 비어 있음"):
+        search_requirement_with(scoped([BRO]), ready_document_ids=READY,
+                                store=store(), bm25=bm, vector=SupabaseVectorIndex({"chunks": 0}),
+                                embed=embed, k=1)
+    assert bm.calls == [{"valid-a", "valid-b"}]
+
+
+def test_bound_model_items_reach_only_their_documents(execute_source_query, monkeypatch):
+    laser = "BRO-LASER-L2805"
+    monkeypatch.setattr(__import__(__name__, fromlist=["ROWS"]), "ROWS",
+                        [*ROWS, ("laser-value", laser, ["MFC-L2805DW"], .5)])
+    a, results, _, _ = execute_source_query(
+        f"{MODEL} 브로슈어 기준 무게와 MFC-L2805DW 인쇄 속도", [BRO, laser, MAN])
+    assert not a.reasons
+    assert [(r.requirement.model, r.requirement.item) for r in a.requirements] == [
+        (MODEL, "무게"), ("MFC-L2805DW", "인쇄 속도")]
+    assert [r.searched_document_ids for r in results] == [(BRO,), (laser,)]
+    assert [r.hits[0][0] for r in results] == ["valid-a", "laser-value"]
+    assert all(r.state == "candidates" for r in results)
+
+
+@pytest.mark.parametrize("question", [
+    f"{MODEL} 브로슈어에서 찾지 말고 무게",
+    f"{MODEL} 브로슈어 기준으로는 답하지 말고 무게",
+    f"{MODEL} 브로슈어 기준 무게 MFC-L2805DW 인쇄 속도",
+])
+def test_new_unresolved_cases_never_search(execute_source_query, question):
+    a, results, bm, col = execute_source_query(question, [BRO, MAN], no_embed=True)
+    assert a.reasons and results and all(r.state == "unresolved" and not r.hits for r in results)
+    assert not bm.calls and not col.calls
