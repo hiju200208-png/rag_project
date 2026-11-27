@@ -157,69 +157,106 @@ def repair(calculation, draft):
                       *(line for i, line in enumerate(lines) if i >= numeric[0] and i not in redundant)])
 
 
-def consume_ratio(claim, question, models, cited):
-    """명시된 모델 간 단일 속성 비율만 검증하고 나머지 주장은 기존 검증기에 넘긴다."""
-    if len(models or ()) != 2 or not question or "배" not in claim:
-        return claim
-    claim = claim.replace("**", "")
-    factors = list(_FACTOR.finditer(claim))
-    req = _RATIO_REQUEST.search(question)
-    if not factors or not req:
-        return claim
-    numerator, label, denominator = req.groups()
-    owners = [numerator.upper(), denominator.upper()]
-    if len(factors) != 1 or set(owners) != set(models):
+@dataclass(frozen=True)
+class Ratio:
+    sources: tuple[str, str]
+    line: str
+
+
+def ratio_request(question, models):
+    if len(models or ()) != 2 or not question:
         return None
-    values = []
-    for idx, owner in enumerate(owners):
-        rows = set()
-        for c in cited:
-            if (c.chunk_type != "table_row" or owner not in c.applicable_models
-                    or owners[1-idx] in c.applicable_models):
+    matches = list(_RATIO_REQUEST.finditer(question))
+    if len(matches) == 1 and {matches[0][1].upper(), matches[0][3].upper()} == set(models):
+        return matches[0]
+    return None
+
+
+def ratio_claim(line):
+    return _FACTOR.search(line.replace("**", "")) is not None
+
+
+def certify_ratio(question, models, chunks):
+    request = ratio_request(question, models)
+    if not request:
+        return None
+    numerator, label, denominator = request.groups()
+    owners = (numerator.upper(), denominator.upper())
+    rec = recognition(question)
+    if not rec.safe_to_apply or set(rec.targets) != set(owners):
+        return None
+    kinds = [prefix for marker, prefix in (("브로슈어", "BRO-"), ("설명서", "MAN-"),
+                                           ("빠른 설정 가이드", "QSG-")) if marker in question]
+    if len(kinds) > 1:
+        return None
+    sources, values, units = [], [], []
+    for owner in owners:
+        found = []
+        for chunk in chunks:
+            if chunk.chunk_type != "table_row" or (kinds and not chunk.document_id.startswith(kinds[0])):
                 continue
-            row = _SCALAR.fullmatch(c.text.partition("\n")[0].strip())
-            if row and row[1].replace(" ", "") == label.replace(" ", ""):
-                rows.add((Decimal(row[2]), row[3].lower()))
-        if len(rows) != 1:
+            text = chunk.text.strip()
+            if text.partition(":")[0].replace(" ", "") != label.replace(" ", ""):
+                continue
+            applicable = set(chunk.applicable_models).intersection(owners)
+            if owner not in applicable:
+                continue
+            row = _SCALAR.fullmatch(text)
+            if not row or row[3] not in {"MB","GB","kg","mm","cm","ppm","ipm","bps","kbps","Mbps","Gbps"}:
+                return None
+            if applicable == {owner}:
+                found.append((chunk.chunk_id, Decimal(row[2]), row[3]))
+            elif owner in applicable:
+                return None
+        if len(found) != 1:
             return None
-        values.append(rows.pop())
-    (a, ua), (b, ub) = values
-    factor = factors[0]
-    if ua != ub or not b or Decimal(factor[1]) * b != a:
+        source, value, unit = found[0]
+        sources.append(source)
+        values.append(value)
+        units.append(unit)
+    a, b = values
+    if units[0] != units[1] or not b:
         return None
-    # A mentioned before B does not establish A/B ("A 대비 B가 ...").
-    # Recognize a directed possessive or division, checking every written operand.
-    def operand(owner, name):
-        metric = r"\s*".join(map(re.escape, label.strip().split()))
-        return (rf"{re.escape(owner)}(?:의)?\s*{metric}"
-                rf"(?:\s*(?P<{name}>{_N})\s*{re.escape(ua)})?")
+    factor = a / b
+    if not re.fullmatch(_N, _fmt(factor)) or factor * b != a:
+        return None
+    line = (f"- {owners[0]} {label} {_fmt(a)} {units[0]} ÷ {owners[1]} {label} {_fmt(b)} {units[1]}"
+            f" = {_fmt(factor)}배입니다. [{sources[0]}] [{sources[1]}]")
+    return Ratio(tuple(sources), line)
 
-    left, right = operand(owners[0], "x"), operand(owners[1], "y")
-    prefix = claim[:factor.start()].replace("**", "").strip().lstrip("-• ").strip()
-    suffix = claim[factor.end():].replace("**", "").strip()
-    if not re.fullmatch(r"(?:입니다|이다|예요)?[.]?", suffix):
-        return None
-    directed = re.fullmatch(rf"{left}(?:은|는|이|가)\s*{right}의", prefix, re.I)
-    if directed is None:
-        directed = re.fullmatch(rf"{left}\s*[÷/]\s*{right}\s*=", prefix, re.I)
-    if directed:
-        if any(raw is not None and Decimal(raw) != expected
-               for raw, expected in ((directed["x"], a), (directed["y"], b))):
-            return None
-        return claim[:factor.start()] + "비율" + claim[factor.end():]
 
-    # An explicit arithmetic expression may refer back to two source-bound
-    # values. Require the question's property as its heading, the same ordered
-    # operands, and (when written) both model assignments and their exact units.
-    metric = r"\s*".join(map(re.escape, label.strip().split()))
-    value_unit = rf"({_N})\s*(?:{re.escape(ua)})?"
-    head = rf"{metric}(?:\s*(?:비율|배율))?\s*[:：]\s*"
-    bindings = (rf"{owners[0]}(?:은|는)\s*({_N})\s*{re.escape(ua)}\s*,\s*"
-                rf"{owners[1]}(?:은|는)\s*({_N})\s*{re.escape(ub)}(?:이며|이고)?\s*,\s*")
-    algebra = re.fullmatch(rf"{head}(?:{bindings})?{value_unit}\s*[÷/]\s*{value_unit}\s*=", prefix, re.I)
-    if not algebra or any(raw is not None and Decimal(raw) != expected
-                          for raw, expected in zip(algebra.groups(), (a, b, a, b))):
-        return None
-    # The explicit bindings allow model coverage to survive a calculation-only
-    # line. The verified expression itself has no remaining numerical assertion.
-    return f"{owners[0]} {label}와 {owners[1]} {label}의 비율"
+def repair_ratio(proof, draft):
+    """두 원행을 인용한 부분만 질문 방향으로 다시 계산하며 다른 인용은 보존한다."""
+    if not proof:
+        return draft
+    needed = set(proof.sources)
+    result = []
+    applied = False
+    for line in draft.splitlines():
+        ids = set(_CITE.findall(line))
+        if ids == needed:
+            applied = True
+            if proof.line not in result:
+                result.append(proof.line)
+        elif needed < ids:
+            # Multiple separately cited assertions can share one physical line.
+            # Only replace a segment whose citation group is exactly this pair.
+            segments, start, changed = [], 0, False
+            for group in re.finditer(rf"(?:{_CITE.pattern}[ \t]*)+", line):
+                excerpt = line[start:group.end()].strip()
+                if set(_CITE.findall(group[0])) == needed:
+                    segments.append(proof.line)
+                    changed = True
+                else:
+                    segments.append(excerpt)
+                start = group.end()
+            if changed:
+                applied = True
+                if line[start:].strip(" .,;"):
+                    segments.append(line[start:].strip())
+                result.extend(t for t in segments if t != proof.line or proof.line not in result)
+            else:
+                result.append(line)
+        else:
+            result.append(line)
+    return "\n".join(result) if applied else draft

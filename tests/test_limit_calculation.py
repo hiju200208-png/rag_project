@@ -81,15 +81,27 @@ def test_ratio_binds_both_model_rows_property_units_and_direction(monkeypatch):
     citations = " ".join(f"[{c.chunk_id}]" for c in cs)
     claim = f"{A} 용량 24 MB는 {B} 용량 48 MB의 0.5배입니다."
     ok = lambda text, evidence=cs: _claims_are_grounded(f"{text} {citations}", [A, B], evidence, question=q)
-    assert ok(claim) and ok(claim.replace("0.5배", "0.5 배"))
-    assert ok(f"{A} 용량 24 MB ÷ {B} 용량 48 MB = 0.5배입니다.")
+    proof = calc.certify_ratio(q, [A,B], cs)
+    assert "0.5배" in proof.line and _claims_are_grounded(proof.line, [A,B], cs, question=q)
+    assert calc.repair_ratio(proof, claim + " " + citations) == proof.line
     for wrong in (claim.replace("0.5배", "2배"), claim.replace("0.5배", "2 배"),
                   claim.replace("24 MB", "48 MB"), claim.replace("용량", "속도"),
                   claim.replace("24 MB는", "24 MB 대비"), claim.replace("48 MB의", "48 MB가"),
                   claim.replace("입니다", "가 아닙니다"), claim.replace("24 MB는", "24 GB는"),
                   f"{B} 용량은 {A} 용량의 0.5배입니다."):
         assert not ok(wrong)
+        assert calc.repair_ratio(proof, wrong + " " + citations) == proof.line
     assert not ok(claim, cs[:1])
+    assert calc.certify_ratio(q, [A,B], cs[:1]) is None
+    assert calc.certify_ratio(q, [A,B], cs + [chunk("용량: 26 MB", cid="BRO-SYN#p2#06")]) is None
+    assert calc.certify_ratio(q, [A,B], [cs[0], chunk("용량: 48 GB", B)]) is None
+    shared = chunk("용량: 24 MB", cid="BRO-SYN#p2#05")
+    shared.applicable_models = [A,B]
+    assert calc.certify_ratio(q, [A,B], cs + [shared]) is None
+    manual = chunk("용량: 22 MB", cid="MAN-SYN#p2#05")
+    assert calc.certify_ratio("브로슈어에서 "+q, [A,B], cs + [manual]) == proof
+    assert calc.certify_ratio("설명서에서 "+q, [A,B], cs + [manual]) is None
+    assert calc.certify_ratio(q, [A,B], cs + [chunk("용량: 22 MB (옵션)",cid="BRO-SYN#p2#08")]) is None
 
 
 def test_labeled_division_requires_matching_expression_and_original_owner_rows(monkeypatch):
@@ -101,13 +113,23 @@ def test_labeled_division_requires_matching_expression_and_original_owner_rows(m
     assigned = f"용량: {A}는 30 MB, {B}는 12 MB이며, 30 ÷ 12 = **2.5배**입니다."
     def ok(text):
         return _claims_are_grounded(f"{text} {citations}", [A, B], cs, question=q)
-    assert ok(plain) and ok(assigned)
+    proof = calc.certify_ratio(q, [A,B], cs)
+    assert "2.5배" in proof.line
+    assert all(calc.repair_ratio(proof, draft+" "+citations) == proof.line for draft in (plain, assigned))
     for wrong in (plain.replace("2.5배", "3배"), plain.replace("30 MB ÷ 12 MB", "12 MB ÷ 30 MB"),
                   plain.replace("÷", "+"), plain.replace("MB", "GB"), plain.replace("용량", "속도"),
                   plain.replace("입니다", "가 아닙니다"), assigned.replace("는 12", "는 30"),
                   assigned.replace(A, B)):
         assert not ok(wrong)
     assert not _claims_are_grounded(f"{plain} [{cs[0].chunk_id}]", [A, B], cs, question=q)
+    assert calc.repair_ratio(proof, f"{plain} [{cs[0].chunk_id}]") == f"{plain} [{cs[0].chunk_id}]"
+    speed = chunk("통신 속도: 19.2kbps", B, "BRO-SYN#p3#01")
+    independent = f"{B} 통신 속도는 19.2 kbps입니다. [{speed.chunk_id}]"
+    combined = f"{assigned} {citations} {independent}"
+    assert calc.repair_ratio(proof, combined) == proof.line + "\n" + independent
+    assert _claims_are_grounded(calc.repair_ratio(proof, combined), [A,B], cs+[speed], question=q)
+    assert not _claims_are_grounded(calc.repair_ratio(proof, combined.replace("19.2 kbps", "32 kbps")),
+                                    [A,B], cs+[speed], question=q)
     monkeypatch.setitem(GENERATION, "rev6_coverage_context", False)
     assert not ok(plain)
 

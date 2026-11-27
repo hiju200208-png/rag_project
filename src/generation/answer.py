@@ -407,10 +407,18 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
               if claim.strip() and not _is_heading_line(claim, requested_models)]
     calculation = (limit_calculation.certify(question, requested_models, chunks)
                    if GENERATION.get("rev6_coverage_context") else None)
+    ratio_request = (limit_calculation.ratio_request(question, requested_models)
+                     if GENERATION.get("rev6_coverage_context") else None)
+    ratio = limit_calculation.certify_ratio(question, requested_models, chunks) if ratio_request else None
     verified_lines = calculation.lines if calculation else ()
     mentioned = set()
     for claim in claims:
         if claim.strip() in verified_lines:
+            mentioned.update(requested_models)
+            continue
+        if ratio_request and limit_calculation.ratio_claim(claim):
+            if not ratio or claim.strip() != ratio.line:
+                return False
             mentioned.update(requested_models)
             continue
         cited_ids = INLINE_CITATION_RE.findall(claim)
@@ -418,10 +426,6 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         if not cited:
             return False
         plain_claim = INLINE_CITATION_RE.sub("", claim)
-        if GENERATION.get("rev6_coverage_context"):
-            plain_claim = limit_calculation.consume_ratio(plain_claim, question, requested_models, cited)
-            if plain_claim is None:
-                return False
         if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
             return False
         # A shared chunk can contain separate rows for several models. A number
@@ -794,7 +798,10 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
         calculation = (limit_calculation.certify(question, requested_models, chunks)
                        if keep_ratio <= PARTIAL_KEEP_MIN and GENERATION.get("rev6_coverage_context") else None)
         if not calculation or not set(calculation.lines).issubset(kept):
-            return None
+            ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
+                     if keep_ratio <= PARTIAL_KEEP_MIN and GENERATION.get("rev6_coverage_context") else None)
+            if not ratio or ratio.line not in kept:
+                return None
     subset = "\n".join(kept)
     if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks, question=question):
         return None
@@ -1627,6 +1634,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
+        calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
+                            if GENERATION.get("rev6_coverage_context") else None)
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -1697,6 +1706,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if repaired != text:
                     telemetry.record_claim_recovery({"phase": phase, "reason": "cited_limit_calculation",
                                                      "source_ids": [calculated_limits.source]})
+                    return repaired
+            if calculated_ratio:
+                repaired = limit_calculation.repair_ratio(calculated_ratio, text)
+                if repaired != text:
+                    telemetry.record_claim_recovery({"phase": phase, "reason": "cited_ratio_calculation",
+                                                     "source_ids": list(calculated_ratio.sources)})
                     return repaired
             if recovery_plan is None:
                 return text
