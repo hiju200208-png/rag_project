@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache, partial
 
 from src.common import usage_audit
-from src.generation import adf_inputs, limit_calculation, usb_cable_inputs
+from src.generation import adf_inputs, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -427,22 +427,25 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         if not cited:
             return False
         plain_claim = INLINE_CITATION_RE.sub("", claim)
-        if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
+        numeric_text = paper_weight_inputs.numeric_claim(plain_claim, question, requested_models, cited)
+        if numeric_text is None or not _numeric_pairs_are_supported(
+            numeric_text, cited, requested_models=requested_models, question=question
+        ):
             return False
         # A shared chunk can contain separate rows for several models. A number
         # found anywhere in that chunk does not establish which model owns it.
-        numeric_segments = _numeric_source_segments(plain_claim)
+        numeric_segments = _numeric_source_segments(numeric_text)
         for model in requested_models:
             if model in plain_claim:
                 # A value can precede its model label ("34 ppm (HL-...)").
                 # The support-claim segment starts at the model name and would
                 # otherwise drop that value before model-specific checking.
                 owned = [segment for segment in numeric_segments if model in segment]
-                numeric_claim = "\n".join(owned) if owned else plain_claim
+                numeric_claim = "\n".join(owned) if owned else numeric_text
             elif len(requested_models) == 1 or any(
                 marker in plain_claim for marker in BOTH_MODELS_MARKERS
             ):
-                numeric_claim = plain_claim
+                numeric_claim = numeric_text
             else:
                 continue
             if NUMBER_RE.search(numeric_claim) and not _numeric_pairs_are_supported(
