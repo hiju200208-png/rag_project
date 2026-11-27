@@ -12,6 +12,7 @@ from src.retrieval.base import _search_one, ensure_first_step
 from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.source_query import ScopedRequirement
+from src.retrieval.source_spec_query import query_for_requirement
 from src.retrieval.vector import VectorIndex
 
 SearchState = Literal["candidates", "missing", "not_applicable", "not_ready", "unresolved"]
@@ -73,7 +74,7 @@ def search_requirement_with(
         return result("unresolved", "empty_query_or_budget")
 
     # Reuse existing ranker and its spec-section list; do not add a new engine.
-    hits = _search_one(req.clause, "B_hybrid", models, store, bm25, vector, embed,
+    hits = _search_one(query_for_requirement(scoped), "B_hybrid", models, store, bm25, vector, embed,
                        document_ids=ready)[:min(k, 20)]
     # Keep the existing procedure first-step guard inside the same scope.
     from src.common.config import RETRIEVAL
