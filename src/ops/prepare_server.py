@@ -27,6 +27,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 from src.common.config import METADATA_PATH, PROCESSED_DIR, ROOT
@@ -39,7 +40,8 @@ REQUIRED_PACKAGES = ["pydantic", "dotenv", "pymupdf", "kiwipiepy", "rank_bm25", 
 #   1,829 → 1,820 (#57: 잉크젯 763 → 754, p53 · 55 · 155 · 156 조각 합침) → 1,823 (#72 쪽을 넘는 표 행 분리: 잉크젯 754 → 757, 레이저 그대로)
 #   → 1,824 (#79 공통 각주 4 · 5 · 6을 각주 3의 모델 범위에서 분리: 잉크젯 757 → 758)
 #   → 1,836 ("적용 가능한 모델" 표의 모델 목록 줄을 행마다 새 칸으로: 레이저 172·176·212·223·230·241·542쪽, 1,020 → 1,032)
-EXPECTED_CHUNKS = 1836
+LEGACY_COUNTS = {"MAN-INKJET-CVT830": 758, "MAN-LASER-CVL2508": 1032,
+                 "QSG-INKJET-CVT830": 32, "QSG-LASER-CVL2480": 14}
 INDEX_LOCK = ROOT / "index" / ".build.lock"  # 검색 담당 src/retrieval/indexing.py의 LOCK_PATH와 같은 위치
 
 results: list[tuple[str, str, str]] = []  # (상태, 단계, 설명)
@@ -191,12 +193,17 @@ def check_chunks() -> None:
         return
     chunks = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
     bad_id = [c["chunk_id"] for c in chunks if "#p" not in c["chunk_id"]]
+    counts = Counter(c["document_id"] for c in chunks)
+    docs = json.loads(METADATA_PATH.read_text(encoding="utf-8"))["documents"]
+    expected_docs = {d["document_id"] for d in docs}
     if bad_id:
         report("[실패]", "청크", f"옛 chunk_id 형식 {len(bad_id)}개 (예: {bad_id[0]}) → 최신 main으로 다시 만드세요")
-    elif len(chunks) != EXPECTED_CHUNKS:
-        report("[경고]", "청크", f"{len(chunks)}개 (기준 {EXPECTED_CHUNKS}개) - 청킹 규칙이 바뀌었으면 EXPECTED_CHUNKS도 고치세요")
+    elif set(counts) != expected_docs:
+        report("[실패]", "청크", f"등록 문서와 불일치: 누락 {sorted(expected_docs - counts.keys())}, 추가 {sorted(counts.keys() - expected_docs)}")
+    elif any(counts[doc] != count for doc, count in LEGACY_COUNTS.items()):
+        report("[경고]", "청크", f"기존 문서 청크 수 변경: {dict(counts)} (기준 {LEGACY_COUNTS})")
     else:
-        report("[OK]", "청크", f"{len(chunks)}개")
+        report("[OK]", "청크", f"{len(chunks)}개 · 문서별 {dict(counts)}")
 
 
 def has_index_entry() -> bool:

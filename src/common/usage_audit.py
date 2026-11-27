@@ -125,6 +125,10 @@ class Audit:
         llm_complete = len(known) == len(llm)
         embedding_complete = len(embed_known) == len(embedding)
         sums = (sum(u["prompt_tokens"] for u in known), sum(u["completion_tokens"] for u in known))
+        reasoning = [details["reasoning_tokens"] for u in known
+                     if isinstance(details := u.get("completion_tokens_details"), dict)
+                     and _count(details.get("reasoning_tokens"))
+                     and details["reasoning_tokens"] <= u["completion_tokens"]]
         match = sums == self.reported if llm_complete and self.reported is not None else None
         complete = (llm_complete and embedding_complete and match is True and not self.write_errors
                     and self.outcome == "pipeline_returned")
@@ -134,6 +138,8 @@ class Audit:
             "llm_calls": len(llm), "embedding_calls": len(embedding),
             "llm_missing": len(llm) - len(known), "embedding_missing": len(embedding) - len(embed_known),
             "known_llm_input_tokens": sums[0], "known_llm_output_tokens": sums[1],
+            # This is a subset of completion_tokens. Missing provider detail stays unknown.
+            "llm_reasoning_tokens": sum(reasoning) if len(reasoning) == len(llm) else None,
             "llm_total_tokens": sum(sums) if llm_complete else None,
             "embedding_total_tokens": sum(u["total_tokens"] for u in embed_known) if embedding_complete else None,
             "reported_input_tokens": self.reported[0] if self.reported is not None else None,
@@ -160,6 +166,10 @@ def capture(request_id: str | None, *, path: Path,
         finally:
             _PHASE.reset(phase_token)
             _ACTIVE.reset(token)
+
+
+def current_phase() -> str | None:
+    return _PHASE.get()
 
 
 @contextmanager
@@ -215,6 +225,10 @@ def _call(stage, fn, args, kwargs, *, context=None):
     common = {"call_id": call_id, "stage": stage, "phase": _PHASE.get(),
               "sdk_ordinal": next(audit.ordinals),
               "requested_model": _string(kwargs.get("model")), "started_at": _now()}
+    if stage == "generation":
+        common["generation_options"] = {key: kwargs[key] for key in
+                                        ("max_completion_tokens", "reasoning_effort", "temperature")
+                                        if key in kwargs}
     if context is not None:
         from src.retrieval.telemetry import record_context_attempt
 

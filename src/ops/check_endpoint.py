@@ -25,12 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-OFFICIAL_DOCS = {
-    "MAN-INKJET-CVT830",
-    "MAN-LASER-CVL2508",
-    "QSG-INKJET-CVT830",
-    "QSG-LASER-CVL2480",
-}
+from src.evaluation.contract import DOCUMENT_PROFILES, citation_issues
+
 GENERATION_MODEL = "gpt-6-luna"
 EMBEDDING_MODEL = "text-embedding-3-small"
 HEALTH_TIMEOUT = 10
@@ -228,7 +224,7 @@ def check_usage(usage: object, now: dt.datetime | None = None) -> None:
             warn("토큰 0 - 캐시로 LLM을 전혀 부르지 않은 경우에만 허용됩니다")
 
 
-def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> None:
+def check_invoke(base: str, question: str, now: dt.datetime | None = None, *, document_profile: str = "v2") -> None:
     print("[POST /agent/invoke]")
     print(f"  질문: {question}")
     try:
@@ -285,11 +281,8 @@ def check_invoke(base: str, question: str, now: dt.datetime | None = None) -> No
     if not isinstance(evidence, list):
         fail("evidence는 배열이어야 합니다 (근거가 없으면 [])")
     else:
-        for i, e in enumerate(evidence):
-            if not isinstance(e, dict) or e.get("document_id") not in OFFICIAL_DOCS:
-                fail(f"evidence[{i}].document_id가 공식 문서 ID가 아닙니다: {e}")
-            elif e.get("pdf_page") is not None and (not isinstance(e["pdf_page"], int) or e["pdf_page"] < 1):
-                fail(f"evidence[{i}].pdf_page는 1 이상의 정수 또는 null이어야 합니다: {e['pdf_page']}")
+        for level, msg in citation_issues(evidence, document_profile):
+            (fail if level == "fail" else warn)(msg)
         pages = [f"{e.get('document_id')} p{e.get('pdf_page')}" for e in evidence[:5] if isinstance(e, dict)]
         ok(f"evidence {len(evidence)}개 (채점은 앞 5개): {', '.join(pages) or '없음'}")
         if abstained is True and evidence:
@@ -311,6 +304,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("base_url", help="경로 없는 기본 주소 (예: https://xxxx.ngrok-free.app)")
     p.add_argument("--question", default=SAMPLE_QUESTION)
     p.add_argument("--local", action="store_true", help="localhost 주소 허용 (응답 형식만 확인)")
+    p.add_argument("--document-profile", choices=DOCUMENT_PROFILES, default="v2", help="인용 문서 범위 (Day-5: v3)")
     p.add_argument("--as-of", help="이 KST 시각 기준으로 usage 판정 (예: 2026-11-24T09:00, 미리 리허설용)")
     args = p.parse_args(argv)
 
@@ -321,7 +315,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[usage 판정] {'필수 (누락도 FAIL)' if usage_required(now) else '11/23 기준 (누락은 경고)'}")
     base = check_address(args.base_url, args.local)
     if check_health(base):
-        check_invoke(base, args.question, now)
+        check_invoke(base, args.question, now, document_profile=args.document_profile)
 
     print()
     if problems:

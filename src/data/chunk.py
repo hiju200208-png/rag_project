@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 import re
 from collections import Counter
 
-from src.common.config import PROCESSED_DIR, metadata
+from src.common.config import PROCESSED_DIR, RAW_DIR, metadata
 from src.common.schemas import Chunk
-from src.data import chunk_qsg, table_rows
+from src.data import brochure_tables, chunk_qsg, table_rows
 from src.data.model_tagger import applicable_models, document_targets, models_in
 from src.data.spacing import needs_space
 
@@ -428,15 +430,46 @@ def show_page(doc_id: str, pdf_page: int) -> None:
                 print("    " + c["text"][:200].replace("\n", "\n    "))
 
 
+def write_chunks(prefix: bytes, chunks: list[Chunk]) -> None:
+    with NamedTemporaryFile(dir=CHUNKS_PATH.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(prefix)
+            for chunk in chunks:
+                f.write((chunk.model_dump_json() + "\n").encode())
+        except BaseException:
+            f.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        tmp.replace(CHUNKS_PATH)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--page", nargs=2, metavar=("DOC_ID", "PDF_PAGE"))
+    p.add_argument("--append-brochures", type=Path, metavar="BASELINE",
+                   help="기존 네 문서 JSONL을 바이트 그대로 보존하고 브로슈어만 추가")
     args = p.parse_args()
     if args.page:
         show_page(args.page[0], int(args.page[1]))
         return
+    if args.append_brochures:
+        baseline = args.append_brochures.read_bytes()
+        docs = {json.loads(line)["document_id"] for line in baseline.splitlines()}
+        expected = {d["document_id"] for d in metadata()["documents"] if d.get("kind") != "brochure"}
+        if docs != expected or not baseline.endswith(b"\n"):
+            raise ValueError("기존 4종 문서의 줄바꿈으로 끝나는 JSONL이 필요합니다")
+        brochures, _ = brochure_tables.read_tables(RAW_DIR)
+        write_chunks(baseline, brochures)
+        print(f"브로슈어 {len(brochures)}개 추가: {CHUNKS_PATH}")
+        return
     all_chunks: list[Chunk] = []
     for doc_meta in metadata()["documents"]:
+        if doc_meta.get("kind") == "brochure":
+            continue
         chunks = chunk_qsg.build(doc_meta) if doc_meta.get("kind") == "qsg" else build(doc_meta)
         lengths = sorted(len(c.text) for c in chunks)
         types = Counter(c.chunk_type for c in chunks)
@@ -444,9 +477,9 @@ def main() -> None:
         print(f"{doc_meta['document_id']}: 청크 {len(chunks)}개 · 길이 중앙값 {lengths[len(lengths) // 2]}자"
               f" · 최대 {lengths[-1]}자 · {dict(types)} · 일부 모델 전용 {scoped}개")
         all_chunks += chunks
-    with open(CHUNKS_PATH, "w", encoding="utf-8") as f:
-        for c in all_chunks:
-            f.write(c.model_dump_json() + "\n")
+    brochures, _ = brochure_tables.read_tables(RAW_DIR)
+    all_chunks.extend(brochures)
+    write_chunks(b"", all_chunks)
     print(f"→ {CHUNKS_PATH.relative_to(PROCESSED_DIR.parent.parent)} ({len(all_chunks)}개)")
 
 

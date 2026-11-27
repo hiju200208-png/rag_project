@@ -138,6 +138,7 @@ GENERATION = {
     # 모자라도 전체를 보류했고, v2는 첫 답에서 그 문항들을 답하면서 근거 없는 수치 문항은 보류를 유지했다.
     # 되돌릴 때 RAG_PROMPT_VERSION=v1
     "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
+    "rev51_reasoning_effort": os.environ.get("RAG_REV51_REASONING_EFFORT", ""),
     # Local experiment only. Defaults preserve the validated baseline.
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
     "day4_scoped_context": os.environ.get("RAG_DAY4_SCOPED_CONTEXT") == "1",
@@ -153,6 +154,11 @@ GENERATION = {
     "day4_condition_reasoning": os.environ.get("RAG_DAY4_CONDITION_REASONING") == "1",
     "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",
     "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",
+    "rev7_requirement_coverage": os.environ.get("RAG_REV7_REQUIREMENT_COVERAGE") == "1",
+    # Rev8의 Day-5 및 Day-3·4 A/B에서 검증한 정확도 프로필. 각 기능은 0으로 끌 수 있다.
+    "rev6_coverage_context": os.environ.get("RAG_REV6_COVERAGE_CONTEXT", "1") == "1",
+    "rev6_compact_header": os.environ.get("RAG_REV6_COMPACT_HEADER", "1") == "1",
+    "rev7_shared_model_scope": os.environ.get("RAG_REV7_SHARED_MODEL_SCOPE") == "1",
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
     "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),
     "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),

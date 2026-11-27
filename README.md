@@ -53,6 +53,8 @@ uv run python -m src.evaluation.run --endpoint http://127.0.0.1:8000 --config B_
 uv run pytest
 ```
 
+일반 `/agent/invoke`는 Rev8 실측과 같은 정확도 프로필을 기본으로 쓴다. `RAG_REV6_COVERAGE_CONTEXT=1`은 복합 질문의 근거와 브로슈어 표 행을 보존하고 인용한 수치를 검증한다. `RAG_REV6_COMPACT_HEADER=1`은 생성 모델에 전달하는 근거의 중복 모델 범위를 줄인다. 각 기능은 서버 시작 전에 해당 환경 변수를 `0`으로 지정하면 끌 수 있다. 로컬에서 `.env`의 설정을 적용하려면 `uv run uvicorn src.api:app --env-file .env --port 8000`로 실행한다. 실측에 사용한 6종 문서와 2,015청크 색인 정보는 [Rev8 결과 보고서](docs/REV8_DAY5_MAX_OPTIMIZATION_REPORT.md)에 있다.
+
 ## 내 PC에서 검증 환경 띄우기 (팀원 4명 공통)
 
 공식 운영 서버(ngrok)를 복제하지 않고, 각자 PC의 localhost에서 같은 커밋을 돌려 결과를 비교합니다. 다른 PC끼리는 같은 포트(8000·8501)를 써도 충돌하지 않습니다.

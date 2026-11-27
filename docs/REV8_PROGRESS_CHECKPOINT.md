@@ -1,0 +1,38 @@
+# Rev8 진행 기록
+
+## ROUND 5 · 최종 검증 완료
+
+2026-11-27 KST, 브랜치 `integration/rev8-day5-max-optimization`, 실행 SHA `f4d84432495e16502dffaa7a0c89c626a0e282dc`. 보고서·체크포인트만 포함한 마지막 커밋은 `git rev-parse HEAD`로 확인한다. PR #120의 기준 브랜치는 `integration/rev72-performance-recovery`다.
+
+- **ROUND 0–1.** #119 원격 HEAD `0e3600b8727bb5daa685d7a3568f8bea8b509a4f` 확인. 팀이 보고한 #119의 120개 응답과 당시 비공개 v2 판정표는 확보하지 못했다. 공식 PDF 6종, 기존 1,836 + 신규 179 = 2,015청크로 검증했다. 공통 지문은 `3f82a78c4d76f2cc8accbd0fb838660b299895a560cc49776e2f09637847a537`이다.
+- **ROUND 2.** Rev7 고정 30문항의 A/B 기준선 60건을 재사용했다. 기준선 서비스 `9220da0`, 팀 v3 81.63/81.58, 원문 대조 54/70씩, 부당 보류 3건씩. 기준선 API는 추가 호출하지 않았다.
+- **ROUND 3.** 실측 28건을 순서대로 보존했다. 표 행 `1bffbbb` 5건, 수치·단위 `566adf8` 6건, 부분 검증 `862fb39` 7건, 한도·메뉴 `fc2fb91` 7건, 두 표 행 배율 `f4d8443` 3건. 중간 후보의 실패도 [기여도 표](REV8_DAY5_MAX_OPTIMIZATION_REPORT.md)에 포함했다.
+- **ROUND 4.** 동결한 동일 SHA에서 Day-5 개발, Day-3·4 공식 1차를 각각 새 프로세스로 A/B 실행했다. 순차 180요청, SDK 368회·390,786토큰. Day-5 91.51/98.06, 합산 135/140사실. Day-3 100.00/100.00, Day-4 95.92/96.51. 원문 대조를 모두 완료했다. 보존 실측 누계는 268건(기준선 60 + 집중 28 + 최종 180)이다.
+- **ROUND 5.** 전체·Strict 각각 2,294 통과, 외부 테스트 DB 미설정으로 1건 건너뜀. 6회차의 SHA, 질문·PDF·색인 지문, SDK 영수증, 실제 응답 계약을 대조했다. 로컬 Chroma, B_hybrid, 프롬프트 v2, Rev6 coverage·compact header ON, 최초 reasoning effort 미지정이다.
+
+## 증빙과 재현
+
+원래 작업공간의 Git 제외 경로 `C:/dev/rag_project/results/eval_runs/rev8-day5/`에 다음 결과를 두었다. 각 실측의 `responses.jsonl`, `agent.jsonl`, `usage_audit.jsonl`, `conditions.json`, `status.json`은 회차별 원본이다.
+
+| 내용 | 상대 경로 |
+|---|---|
+| 기준선·집중 실측 | `baseline-A,B/`, `probe-rows/`, `probe-math/`, `probe-repair/`, `probe-verified/`, `probe-ratio/` |
+| 최종 실측 | `final-A,B/`, `day3-A,B/`, `day4-A,B/` |
+| Day-5 네 회차 문항·실제 답·근거·사실별 판정 | `score/PRIVATE_DAY5_ITEM_REPORT.ko.md` |
+| Day-5 30문항별 기술 적용·회복·하락·잔여 원인 | `score/PRIVATE_DAY5_CHANGE_APPENDIX.ko.md` |
+| Day-3·4 기존 판정 기준과 새 회귀 결과 | `regression/판정기준.md`, `regression/day3/score_summary.json`, `regression/day4/score_summary.json`, 각 폴더의 `score_details.json` |
+| Day-3·4 판정 차이와 잔여 문제 요약 | `regression/회귀_실측보고서.md` |
+| 회차 조건·토큰 감사, 근거 재생, 최종 테스트 | `final-audit.json`, `trace-impact.json`, `tests/suite-161608269599/`, `tests/suite-161638872194/` |
+
+평가 장비의 작업트리에서 아래 명령으로 결과를 다시 확인한다. 나머지 채점·재현 명령 및 롤백은 [최종 실측 보고서](REV8_DAY5_MAX_OPTIMIZATION_REPORT.md)에 있다.
+
+```powershell
+Set-Location C:/dev/rag_project/results/scratch/rev8-day5
+git status --short --branch
+$py = 'C:/dev/rag_project/.venv/Scripts/python.exe'
+$runs = 'C:/dev/rag_project/results/eval_runs/rev8-day5'
+& $py -X utf8 "$runs/final_audit.py"
+& $py -X utf8 "$runs/score_day5.py" --round baseline-A baseline-B final-A final-B
+```
+
+추가 확인이 필요한 범위는 당시 #119 원본 점수와의 직접 비교, 별도 Postgres 통합 환경 및 공식 Hidden 성적이다. 내부 점수·속도·토큰 목표의 미달 범위는 최종 보고서에 기록했다. 공식 제출·운영 배포·main 병합은 팀 검토 후의 별도 작업이다.

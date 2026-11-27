@@ -520,12 +520,17 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
     # Keep the configured limit, including any unused slots after the
     # production baseline deduplicator. The byte budget is still unchanged.
     outside = [c for c in group if c.chunk_id not in rank]
-    if not kind or not ids or len(ids) != len(group) or len(group) > limit or len(outside) > 3:
+    if not kind or not ids or len(ids) != len(group) or len(group) > limit:
         return ()
-    if ids <= {c.chunk_id for c in baseline} or any(c.chunk_id not in rank for c in baseline):
+    if ids <= {c.chunk_id for c in baseline}:
         return ()
-    offset = len(rank)
-    rank.update((c.chunk_id, offset + i) for i, c in enumerate(outside))
+    # Integration already verified all baseline sources against the pinned bundle.
+    # Keep any direct evidence added by an earlier selector, with the ranked rows first.
+    protected = {c.chunk_id for c in baseline if c.chunk_id not in rank}
+    if len(protected | {c.chunk_id for c in outside}) > 3:
+        return ()
+    for c in (*baseline, *outside):
+        rank.setdefault(c.chunk_id, len(rank))
     order = lambda cs: tuple(sorted(cs, key=lambda c: rank[c.chunk_id]))
     size = lambda cs: len(render(cs).encode("utf-8"))
     budget = size(baseline)
@@ -641,7 +646,8 @@ def pack(group, ranked, baseline, *, limit, render, question="", requirements=()
             for fill in combinations(optional, n):
                 kept = order((*group, *fill))
                 selected = {c.chunk_id for c in kept}
-                if any(not can_remove(c, kept) for c in optional if c.chunk_id not in selected):
+                if not protected <= selected or any(not can_remove(c, kept) for c in optional
+                                                    if c.chunk_id not in selected):
                     continue
                 if any(not old <= set().union(*(by_id[c.chunk_id] & ts for c in kept
                                                 if c.chunk_id not in conflicts))

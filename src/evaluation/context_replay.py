@@ -106,8 +106,9 @@ def resolve_requirements(analysis, requirements, ranked, records) -> LinkResult:
 
 def replay_item(question, ranked, lookup, records, label, token_budget, *, reviewed_root_ids=()):
     analysis = analyze(question)
-    plan = multi_query.plan(analysis, list(analysis.requested_models))
-    limit = _context_limit(list(analysis.requested_models))
+    models = list(analysis.requested_models)
+    plan = multi_query.plan(analysis, models)
+    limit = _context_limit(models)
     if max(CONTEXT_POOL, limit) > 20:
         raise ValueError("saved Top20 cannot reconstruct this Context pool")
     picks = _select_context([lookup[cid] for cid in ranked], limit)
@@ -124,9 +125,12 @@ def replay_item(question, ranked, lookup, records, label, token_budget, *, revie
     else:
         linked = resolve_requirements(analysis, requirements, ranked, records)
 
+    def rendered_bytes(ids):
+        return _context([lookup[cid] for cid in ids], requested_models=models).encode()
+
     def estimate(ids):
         # Every byte is conservatively allowed one token. No tokenizer downloads.
-        return len(_context([lookup[cid] for cid in ids]).encode())
+        return len(rendered_bytes(ids))
 
     pack = pack_context(
         ranked, baseline, lookup, link=linked, limit=decision.context_k,
@@ -141,18 +145,14 @@ def replay_item(question, ranked, lookup, records, label, token_budget, *, revie
         "relation_types": analysis.relation_types,
         "decomposition_subqueries": len(plan.subqueries) if plan else 0,
         "adaptive": asdict(decision), "link_state": linked.state, "link_reason": linked.reason,
-        "baseline": {"context_chunk_ids": baseline, "context_sha256": _context_hash(picks),
+        "baseline": {"context_chunk_ids": baseline, "context_sha256": hashlib.sha256(rendered_bytes(baseline)).hexdigest(),
                      "context": audit_context(label, ranked, baseline)},
         "candidate": {"context_chunk_ids": pack.chunk_ids, "context": audit_context(label, ranked, pack.chunk_ids),
-                      "context_sha256": _context_hash([lookup[cid] for cid in pack.chunk_ids]),
+                      "context_sha256": hashlib.sha256(rendered_bytes(pack.chunk_ids)).hexdigest(),
                       "state": pack.state, "fallback_reason": pack.reason if pack.state == "fallback" else None,
                       "protected_ids": pack.protected_ids, "unmet": pack.unmet,
                       "context_token_upper_bound": estimate(pack.chunk_ids), "budget": token_budget},
     }
-
-
-def _context_hash(chunks) -> str:
-    return hashlib.sha256(_context(chunks).encode()).hexdigest()
 
 
 def lexical_ablation(question: str, label, bm25: BM25Index, store: ChunkStore) -> dict:

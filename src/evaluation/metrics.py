@@ -1,7 +1,7 @@
 """원본 로그 → 지표. 분모 규칙은 발제문 STEP 6 기준.
 
 - Answer Accuracy = 답변 점수 합 / 전체 채점 문항 (오류·타임아웃·누락 0, 정답형 거부 = 오답)
-- Evidence Accuracy = 근거 점수 합 / 거부 제외 정답형 (실패 문항은 0점으로 포함)
+- Evidence Accuracy = v2는 거부 제외 정답형, v3는 답변 가능 전체 (부당 보류·실패 0점)
 - Hit@5 = 상위 5개 안에 정답 근거 / 정답형 문항 수
 - Abstention Acc. = (정답형 응답 + 근거없음 올바른 거부) / 전체
 - Latency = 완료 응답의 평균·P50·P95 ms (+ 완료 n, 오류·타임아웃 건수)
@@ -293,8 +293,10 @@ def score_item(question: dict, row: dict) -> dict:
         row.get("retrieved_chunk_ids"), question.get("gold_chunk_ids"),
         require_all=question.get("gold_chunk_match") == "all",
     )
-    if abstained:  # 정답형 거부 = 오답, Evidence 분모에서 제외
+    if abstained:
         s["unjust_refusal"] = True
+        if row.get("document_profile") == "v3":
+            s["evidence"] = 0.0
         return s
     s["abstain_ok"] = True
     if question.get("model_claims"):
@@ -334,7 +336,15 @@ def summarize(rows: list[dict]) -> dict:
 
     ans_scored = [s["answer"] for s in sc if s["answer"] is not None]
     unscored = sum(1 for s in sc if s["answer"] is None)
-    ev = [s["evidence"] for s in sc if s["evidence"] is not None]
+    profiles = {r.get("document_profile", "v2") for r in rows}
+    if len(profiles) > 1:
+        raise ValueError("Cannot aggregate different document profiles; rescore to one profile first")
+    # Older logs may have no per-item Evidence for an unjust abstention.
+    answerable_ev = [r["scores"]["evidence"] or 0.0 for r in answerable]
+    if profiles == {"v3"}:
+        ev = answerable_ev
+    else:
+        ev = [s["evidence"] for s in sc if s["evidence"] is not None]
     hits = [r["scores"]["hit5"] for r in answerable if r["scores"]["hit5"] is not None]
     chunk_hits = [r["scores"].get("hit5_chunk") for r in answerable
                   if r["scores"].get("hit5_chunk") is not None]
@@ -365,10 +375,7 @@ def summarize(rows: list[dict]) -> dict:
         "correct_abstention_rate": _avg([float(s["abstain_ok"]) for s in unanswerable]),
         "correct_abstention_n": len(unanswerable),
         "false_answers": sum(s["completed"] and not s["abstained"] for s in unanswerable),
-        "internal_evidence_accuracy": _avg([
-            r["scores"]["evidence"] if r["scores"]["evidence"] is not None else 0.0
-            for r in answerable
-        ]),
+        "internal_evidence_accuracy": _avg(answerable_ev),
         "unjust_refusals": sum(s["unjust_refusal"] for s in sc),
         "success_rate": _avg([float(s["completed"]) for s in sc]),
         "timeout_rate": _avg([float(r["kind"] == "timeout") for r in rows]),
