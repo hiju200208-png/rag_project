@@ -51,6 +51,73 @@ def test_explicit_manual_statement_still_supports_unsupported():
     assert grounded(f"{MODEL}는 팩스 기능을 지원하지 않습니다. [{MANUAL_NO.chunk_id}]")
 
 
+# --- 초안에 미지원 결론이 섞여도 '-' 표시 부분은 남기고 보류하지 않는다 (강님 회귀: 나경 043·047·048) ---
+ASK = f"{MODEL} 브로슈어 사양표에서 팩스 메모리 전송 칸은 어떻게 표시돼 있어?"
+REPORT = f"브로슈어 사양표에서 {MODEL}의 팩스 메모리 전송 칸은 '-'로 표시되어 있습니다."
+
+
+def run_answer(monkeypatch, *drafts, context=(DASH,)):
+    from src.common.schemas import Candidate, RetrievalResult
+    from src.retrieval import base
+
+    monkeypatch.setattr(base, "retrieve", lambda *a, **k: RetrievalResult(
+        method="B_hybrid", query="q", filter_models=[MODEL],
+        candidates=[Candidate(chunk_id=c.chunk_id, rank=i, score=1 / i) for i, c in enumerate(context, 1)]))
+    monkeypatch.setattr(base, "get_chunks", lambda got: list(context))
+    queue, prompts = list(drafts), []
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: prompts.append(prompt) or module.LlmReply(queue.pop(0), 20, 7))
+    return module.answer(ASK), prompts
+
+
+@pytest.mark.parametrize("draft", [
+    # 한 줄에 표시 상태 + 미지원 결론 (쉼표로 이어진 절)
+    f"브로슈어 사양표에서 {MODEL}의 팩스 메모리 전송 칸은 '-'로 표시되어 있어, 팩스 기능을 지원하지 않습니다. [{DASH.chunk_id}]",
+    # 한 줄에 두 문장
+    f"{REPORT} 따라서 {MODEL}는 팩스 메모리 전송을 지원하지 않습니다. [{DASH.chunk_id}]",
+    # 표시 상태 줄 + 미지원 결론 줄
+    f"- {REPORT} [{DASH.chunk_id}]\n- 즉 {MODEL}는 이 기능을 지원하지 않습니다. [{DASH.chunk_id}]",
+])
+def test_dash_marking_survives_when_draft_adds_unsupported_conclusion(monkeypatch, draft):
+    result, prompts = run_answer(monkeypatch, draft)
+
+    assert result.status == module.Status.ANSWERED
+    assert "'-'로 표시되어 있" in result.answer
+    assert not module.SUPPORT_NEGATION_RE.search(result.answer)
+    assert [c.chunk_id for c in result.citations] == [DASH.chunk_id]
+    assert len(prompts) == 1  # 교정 호출 없이 바로
+
+
+def test_value_not_listed_clause_is_kept_and_closed_as_a_sentence():
+    line = (f"- {MODEL}의 팩스 메모리 전송 칸은 '-'로 표시되어 있으며, 수치나 지원 값은 기재되어 있지 않아 "
+            f"미지원으로 보입니다. [{DASH.chunk_id}]")
+    assert module._without_dash_only_negation(line, CTX) == (
+        f"- {MODEL}의 팩스 메모리 전송 칸은 '-'로 표시되어 있습니다. 수치나 지원 값은 기재되어 있지 않습니다. "
+        f"[{DASH.chunk_id}]")
+
+
+def test_unsupported_conclusion_first_keeps_the_dash_clause():
+    line = f"{MODEL}는 팩스 메모리 전송을 지원하지 않으며, 사양표에는 '-'로 표시되어 있습니다. [{DASH.chunk_id}]"
+    assert module._without_dash_only_negation(line, CTX) == f"사양표에는 '-'로 표시되어 있습니다. [{DASH.chunk_id}]"
+
+
+def test_only_unsupported_conclusion_from_dash_cell_still_abstains(monkeypatch):
+    only = f"{MODEL}는 팩스 메모리 전송을 지원하지 않습니다. [{DASH.chunk_id}]"
+    result, prompts = run_answer(monkeypatch, only, only)
+
+    assert result.status != module.Status.ANSWERED
+    assert len(prompts) == 2
+
+
+def test_manual_backed_negation_is_left_to_the_normal_check(monkeypatch):
+    draft = (f"- {REPORT} [{DASH.chunk_id}]\n"
+             f"- 설명서: {MODEL}는 팩스 기능을 지원하지 않습니다. [{MANUAL_NO.chunk_id}]")
+    result, _ = run_answer(monkeypatch, draft, context=(DASH, MANUAL_NO))
+
+    assert result.status == module.Status.ANSWERED
+    assert result.answer == draft
+    assert module._without_dash_only_negation(draft.splitlines()[1], CTX) is None
+
+
 def test_answer_can_keep_dash_marking_and_manual_statement_apart():
     text = (f"- 브로슈어 사양표: {MODEL}의 팩스 메모리 칸은 '-'로 표시되어 값이 없습니다. [{DASH.chunk_id}]\n"
             f"- 설명서: {MODEL}는 팩스 기능을 지원하지 않습니다. [{MANUAL_NO.chunk_id}]")
