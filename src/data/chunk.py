@@ -437,6 +437,9 @@ def main() -> None:
         return
     all_chunks: list[Chunk] = []
     for doc_meta in metadata()["documents"]:
+        if doc_meta.get("kind") == "brochure":
+            # 브로슈어는 사람 검토 장부를 거친 src.data.day5_candidate_chunks가 append-only로 만든다 (설명서 파서로 자르지 않음)
+            continue
         chunks = chunk_qsg.build(doc_meta) if doc_meta.get("kind") == "qsg" else build(doc_meta)
         lengths = sorted(len(c.text) for c in chunks)
         types = Counter(c.chunk_type for c in chunks)

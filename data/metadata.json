@@ -69,6 +69,42 @@
       "target_models": ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW", "MFC-L2885DW"],
       "out_of_scope_models": ["HL-L2480DW", "DCP-L2680DW", "MFC-L2800DW", "MFC-L2820DW", "MFC-L2880DW", "MFC-L2880DWXL", "MFC-L2920DW", "DCP-L2600D", "DCP-L2625DW", "MFC-L2806DW", "MFC-L2861DW", "MFC-L2886DW"],
       "model_groups": {"LCD": ["HL-L2464DW", "DCP-L2605DW", "DCP-L2640DW", "MFC-L2805DW"], "터치스크린": ["MFC-L2885DW"]}
+    },
+    {
+      "document_id": "BRO-INKJET-T830",
+      "title": "브라더 무한잉크 제품 브로슈어",
+      "kind": "brochure",
+      "product_line": "inkjet",
+      "source_url": "https://www.brother-korea.com/-/media/ap2/korea/products/dcp-t830dw/dcp-t830dw_brochure.pdf",
+      "local_file": "data/raw/BRO-INKJET-T830.pdf",
+      "version": "브라더 무한잉크 제품 브로슈어",
+      "pdf_created": "2024-12-10",
+      "sha256": "9e91abc9a92ca6fa0e7ff5178b2228d5fa931732b4cde043a616051524f7adad",
+      "pages": 8,
+      "bytes": 1783078,
+      "collected_at": "2026-11-27T00:39:00Z",
+      "collected_by": "zciop-nk",
+      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. Day-5 활성화(2026-11-27): 청크는 src.data.day5_candidate_chunks(검토 장부 기반, append-only)로 만들고 src.data.chunk는 건너뜀. 버전 문자열은 운영 문서의 식별용 명칭.",
+      "target_models": ["DCP-T730DW", "DCP-T830DW", "MFC-T930DW"],
+      "out_of_scope_models": ["DCP-T236", "DCP-T436W", "DCP-T536DW", "MFC-T935DW"]
+    },
+    {
+      "document_id": "BRO-LASER-L2805",
+      "title": "MFC-L2805DW 제품 브로슈어",
+      "kind": "brochure",
+      "product_line": "laser_mono",
+      "source_url": "https://www.brother-korea.com/-/media/ap2/korea/products/mfc-l2805dw/20240404062046_mfc-l2805dw_fn.pdf",
+      "local_file": "data/raw/BRO-LASER-L2805.pdf",
+      "version": "MFC-L2805DW 제품 브로슈어",
+      "pdf_created": "2023-12-11",
+      "sha256": "74f6a2f8f628ae346593f52b6d330a0cba95e2f8f9f4edc53d5f2c27e9988949",
+      "pages": 6,
+      "bytes": 783912,
+      "collected_at": "2026-11-27T00:39:00Z",
+      "collected_by": "zciop-nk",
+      "note": "사용자 첨부 원본의 SHA-256·크기·실제 페이지 수를 2026-11-27 독립 대조 완료. Day-5 활성화(2026-11-27): 청크는 src.data.day5_candidate_chunks(검토 장부 기반, append-only)로 만들고 src.data.chunk는 건너뜀. 버전 문자열은 운영 문서의 식별용 명칭.",
+      "target_models": ["MFC-L2805DW"],
+      "out_of_scope_models": ["HL-L2400D"]
     }
   ]
 }

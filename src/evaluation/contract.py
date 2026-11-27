@@ -14,6 +14,8 @@ OFFICIAL_DOCS = {
     DOC_LASER,
     "QSG-INKJET-CVT830",
     "QSG-LASER-CVL2480",
+    "BRO-INKJET-T830",  # Day-5 BROTHER10-PUBLIC-v3 (공지 #735)
+    "BRO-LASER-L2805",
 }
 GENERATION_MODEL = "gpt-6-luna"  # 공식 평가 모델 (PR #3 기준, 공지로 재확인)
 EMBEDDING_MODEL = "text-embedding-3-small"
