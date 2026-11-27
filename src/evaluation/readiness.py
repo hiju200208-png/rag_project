@@ -284,6 +284,46 @@ def context_attempts(raw) -> list[dict] | None:
     return clean
 
 
+def scored_citation_ids(row: dict) -> list[str] | None:
+    """Join actual cited rows to the first five public (document, page) entries.
+
+    Legacy Runner responses can contain duplicate pages in those five slots.
+    A page alone never identifies its underlying rows.
+    """
+    public = row.get("evidence")
+    if not isinstance(public, list):
+        return None
+    if not public:
+        return []
+    pages = set()
+    for entry in public[:EVIDENCE_SCORED]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("document_id"), str):
+            return None
+        page = entry.get("pdf_page")
+        if page is None:
+            continue  # Document-only credit does not establish any particular row.
+        if type(page) is not int or page < 1:
+            return None
+        pages.add((entry["document_id"], page))
+    if not pages:
+        return []
+
+    citations = rank_ids(row.get("evidence_chunk_ids"))
+    if citations is None:
+        return None
+    matched = []
+    observed_pages = set()
+    for cid in citations:
+        match = metrics.CHUNK_ID_PAGE.match(cid)
+        if match is None or not cid[match.end():]:
+            return None
+        page_key = (match["doc"], int(match["page"]))
+        if page_key in pages:
+            matched.append(cid)
+            observed_pages.add(page_key)
+    return matched if observed_pages == pages else None
+
+
 def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list[str]) -> dict:
     fatal = set(errors) - {"structured_answer_unmeasured", "required_groups_unmeasured",
                            "gold chunk absent from corpus"}
@@ -302,10 +342,9 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
                  for c in q["model_claims"]]
     ranked = rank_ids(row.get("retrieved_chunk_ids"))
     context = rank_ids(row.get("context_chunk_ids"))
-    citations = rank_ids(row.get("evidence_chunk_ids"))
-    if answerable and (not answered or row.get("evidence") == []):
-        citations = []
-    groups = evidence_eval.score(label, citations, EVIDENCE_SCORED)["groups"] if label and citations is not None else None
+    citations = scored_citation_ids(row) if answered else []
+    groups = (evidence_eval.score(label, citations, max(len(citations), 1))["groups"]
+              if label and citations is not None else None)
     retrieved_groups = evidence_eval.score(label, ranked, 20)["groups"] if label and ranked is not None else None
     context_groups = evidence_eval.score(label, context, max(len(context), 1)) if label and context is not None else None
     if context_groups is not None:
@@ -356,7 +395,7 @@ def snapshot(q: dict, row: dict, label: evidence_eval.Label | None, errors: list
         if answered and isinstance(row.get("answer"), str) else None,
         "evidence": (score["evidence"] or 0.0) if score and answerable else None,
         "groups": groups, "retrieved_groups": retrieved_groups, "context_groups": context_groups,
-        "cited_chunks": sorted(set(citations[:EVIDENCE_SCORED])) if citations is not None else None,
+        "cited_chunks": sorted(set(citations)) if citations is not None else None,
         "correct_abstention": not answerable and abstained is True,
         "false_answer": not answerable and answered,
         "false_abstention": answerable and abstained is True,

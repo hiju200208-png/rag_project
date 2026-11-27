@@ -357,22 +357,52 @@ def _b_final_order(lists: list[Hits]) -> Hits:
 
 
 def _search_one(query: str, method: str, models: list[str], store: ChunkStore, bm25: BM25Index,
-                vector: VectorIndex, embed: Callable[[str], np.ndarray]) -> Hits:
+                vector: VectorIndex, embed: Callable[[str], np.ndarray], *,
+                document_ids: list[str] | None = None,
+                excluded_chunk_ids: set[str] | None = None) -> Hits:
     cfg = RETRIEVAL[method]  # 구성마다 자기 설정만 읽는다 (A/B/C 독립 비교)
     vq = strip_model_codes(query) if models and cfg["vector_strip_model_codes"] else query
-    if method == "A_vector":
+    scoped = document_ids is not None
+    if excluded_chunk_ids and not scoped:
+        raise ValueError("exclusions require explicit document scope")
+    if method == "A_vector" and not scoped:
         return telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["top_k"], models=models or None)
-    allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
+    allowed = (store.ids_for_scope(models=models, document_ids=document_ids) if scoped else
+               set().union(*(store.ids_for_model(m) for m in models)) if models else None)
+    if scoped and not allowed:
+        return []
+    vector_scope = {"document_ids": document_ids} if scoped else {}
+    excluded = set(excluded_chunk_ids or ())
+    if excluded and not scoped:
+        raise ValueError("exclusions require explicit document scope")
+    eligible = allowed - excluded if scoped else allowed
+    if scoped and not eligible:
+        return []
+    # Keep backend document/model enforcement unchanged. Overfetch only the
+    # number of quarantined rows within scope, then remove them before RRF.
+    # BM25 gets the exact pre-filtered allow-list.
+    extra_vector = len(allowed & excluded) if scoped else 0
+
+    def checked(hits: Hits) -> Hits:
+        if scoped and any(cid not in allowed for cid, _ in hits):
+            raise RetrievalError("source/model filter mismatch: index returned out-of-scope chunk")
+        return [(cid, score) for cid, score in hits if cid not in excluded] if excluded else hits
+
+    if method == "A_vector":
+        return checked(telemetry.observe("vector", vector.search_vector, embed(vq),
+                                         k=cfg["top_k"]+extra_vector, models=models or None, **vector_scope))[:cfg["top_k"]]
     extra = family_tokens(models) if cfg["bm25_family_token"] else []
     # 질의 재작성: 사용자 말투("화면"·"무거워요")에 설명서 용어("LCD"·"무게 중량") 토큰을 덧붙인다 (BM25만)
     synonyms = expansion_tokens(query) if cfg.get("query_synonyms", False) else []
-    if cfg.get("error_message_expansion", False):
+    if not scoped and cfg.get("error_message_expansion", False):
         from src.retrieval.message_expansion import message_expansion_tokens
 
         synonyms = synonyms + message_expansion_tokens(query, store, models)
     extra = extra + synonyms
-    lexical = telemetry.observe("bm25", bm25.search, query, k=cfg["bm25_k"], allowed=allowed, extra_tokens=extra)
-    semantic = telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["vector_k"], models=models or None)
+    lexical = checked(telemetry.observe("bm25", bm25.search, query, k=cfg["bm25_k"],
+                                        allowed=eligible, extra_tokens=extra))
+    semantic = checked(telemetry.observe("vector", vector.search_vector, embed(vq), k=cfg["vector_k"]+extra_vector,
+                                         models=models or None, **vector_scope))[:cfg["vector_k"]]
     lists = [lexical, semantic]
     spec = cfg.get("spec_section")
     if spec and int(spec.get("k", 0)) > 0:
@@ -380,12 +410,14 @@ def _search_one(query: str, method: str, models: list[str], store: ChunkStore, b
         # (11/23 공식 DEV 진단: 정답 사양 행 BM25 29·33위). 같은 BM25 질의를 사양 절 안에서만 한 번 더 돌려
         # 상위 k개를 세 번째 목록으로 RRF에 넣는다. 추가 API 호출 없음. 근거: docs/search-comparison.md "DEV-2"절
         spec_ids = store.ids_in_section(spec["prefix"])
-        spec_allowed = spec_ids & allowed if allowed is not None else spec_ids
+        if scoped and any(d.startswith("BRO-") for d in document_ids):
+            spec_ids |= store.ids_in_section("제품 브로슈어 사양표")
+        spec_allowed = spec_ids & eligible if eligible is not None else spec_ids
         # 사양 목록에는 모델군 토큰('mfc')을 붙이지 않는다: 모델 필터로 이미 범위가 정해졌고, 붙이면 "이 기능은 MFC 모델에서
         # 사용할 수 있습니다" 같은 짧은 각주가 사양 행보다 앞선다 (DEV-02 사양 목록 2위 → 1위)
         spec_extra = extra if spec.get("family_token", False) else synonyms
-        lists.append(telemetry.observe("bm25_spec", bm25.search, query, k=int(spec["k"]),
-                                       allowed=spec_allowed, extra_tokens=spec_extra))
+        lists.append(checked(telemetry.observe("bm25_spec", bm25.search, query, k=int(spec["k"]),
+                                               allowed=spec_allowed, extra_tokens=spec_extra)))
     return telemetry.observe("rrf", rrf, lists, rrf_k=cfg["rrf_k"])
 
 

@@ -48,7 +48,7 @@ def bundle(i, q=QUESTION, **overrides):
         "kind": "ok",
         "abstained": False,
         "answer": ANSWER,
-        "evidence": q.get("gold_evidence", []),
+        "evidence": [{"document_id": "MAN", "pdf_page": p} for p in (1, 2)],
         "evidence_chunk_ids": [A, B],
         "retrieved_chunk_ids": [A, B],
         "context_chunk_ids": [A, B],
@@ -104,7 +104,7 @@ def test_scoped_claim_rejects_confusion(wrong):
 
 
 def test_group_loss_with_unchanged_page_score_and_one_failed_repeat():
-    report = evaluate(bundle(1), bundle(2), bundle(3), bundle(4, evidence_chunk_ids=[A]))
+    report = evaluate(bundle(1), bundle(2), bundle(3), bundle(4, evidence_chunk_ids=[A, "MAN#p2#02"]))
     assert report["status"] == "NO-GO"
     result = report["items"]["Q1"]
     assert "groups" in result["losses"]
@@ -114,6 +114,45 @@ def test_group_loss_with_unchanged_page_score_and_one_failed_repeat():
     report = evaluate(bundle(1), bundle(2), bundle(3), bundle(4, abstained=True))
     assert report["items"]["Q1"]["repeats"]["candidate"]["minimum"]["answer"] == 0
     assert report["diagnostic_losses"]["false_abstention"] == 1
+
+
+def test_scored_citation_rows_follow_runner_pages_after_deduplication():
+    from src.api import to_runner
+    from src.common.schemas import AgentResult, Citation, Metrics, Status
+    from src.retrieval import evidence_eval
+
+    rows = [(1, "01"), (1, "02"), (2, "01"), (3, "01"), (4, "01"), (5, "01"), (6, "01"), (1, "03")]
+    ids = [f"MAN#p{page}#{suffix}" for page, suffix in rows]
+    result = AgentResult(status=Status.ANSWERED, answer="fixture", metrics=Metrics(),
+                         citations=[Citation(id=f"c{i}", document_id="MAN", pdf_page=page, chunk_id=cid)
+                                    for i, ((page, _), cid) in enumerate(zip(rows, ids, strict=True))])
+    public = to_runner(result).model_dump()["evidence"]
+    assert [entry["pdf_page"] for entry in public] == [1, 2, 3, 4, 5]
+    q = {**QUESTION, "evidence_groups": [{"id": cid, "alternatives": [[cid]]} for cid in ids]}
+    label = evidence_eval.parse_label(q, set(ids))
+    row = bundle(1, evidence=public, evidence_chunk_ids=ids)[1][0]
+    snapshot = readiness.snapshot(q, row, label, [])
+    assert snapshot["groups"] == {cid: (cid != "MAN#p6#01") for cid in ids}
+    assert snapshot["cited_chunks"] == sorted(set(ids) - {"MAN#p6#01"})
+
+    # Older Runners exposed five rows, sometimes consuming a page slot twice.
+    legacy_pages = [{"document_id": "MAN", "pdf_page": p} for p in (1, 1, 2, 3, 4, 5)]
+    legacy = readiness.snapshot(q, {**row, "evidence": legacy_pages, "evidence_chunk_ids": ids[:5]}, label, [])
+    assert legacy["cited_chunks"] == sorted(ids[:5])
+    assert legacy["groups"]["MAN#p5#01"] is False
+
+
+def test_citation_rows_bind_document_and_page_and_require_matching_trace():
+    ids = ["MAN#p1#01", "QSG#p1#01", "BRO#p1#01", "QSG#p1#02"]
+    public = [{"document_id": doc, "pdf_page": 1} for doc in ("MAN", "QSG")]
+    row = {"evidence": public, "evidence_chunk_ids": ids}
+    assert readiness.scored_citation_ids(row) == [ids[0], ids[1], ids[3]]
+    assert readiness.scored_citation_ids({**row, "evidence_chunk_ids": [ids[0]]}) is None
+    assert readiness.scored_citation_ids({**row, "evidence_chunk_ids": ["not-a-chunk"]}) is None
+    assert readiness.scored_citation_ids({"evidence": public}) is None
+    assert readiness.scored_citation_ids({"evidence_chunk_ids": ids}) is None
+    assert readiness.scored_citation_ids({"evidence": []}) == []
+    assert readiness.scored_citation_ids({**row, "evidence": [{"document_id": "MAN", "pdf_page": None}]}) == []
 
 
 def test_two_wrong_values_still_have_different_fact_signatures():

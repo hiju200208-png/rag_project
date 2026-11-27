@@ -104,6 +104,44 @@ def test_invoke_good_body_passes(monkeypatch):
     assert ce.problems == []
 
 
+@pytest.mark.parametrize("document,page,allowed", [
+    ("MAN-INKJET-CVT830", 466, {"v2", "v3"}),
+    ("MAN-LASER-CVL2508", 633, {"v2", "v3"}),
+    ("QSG-INKJET-CVT830", 7, {"v2", "v3"}),
+    ("QSG-LASER-CVL2480", 2, {"v2", "v3"}),
+    ("BRO-INKJET-T830", 7, {"v3"}),
+    ("BRO-INKJET-T830", 8, {"v3"}),
+    ("BRO-LASER-L2805", 5, {"v3"}),
+    ("BRO-LASER-L2805", 6, {"v3"}),
+    ("BRO-INKJET-T830", 9, set()),
+    ("BRO-LASER-L2805", 7, set()),
+    ("BRO-INKJET-T830", 0, set()),
+    ("BRO-UNKNOWN", 1, set()),
+])
+@pytest.mark.parametrize("profile", ["v2", "v3"])
+def test_runner_and_both_checks_agree_on_citation(monkeypatch, document, page, allowed, profile):
+    from src.api import to_runner
+    from src.common.schemas import AgentResult, Citation, Metrics, Status
+    from src.evaluation import contract, run
+    from src.evaluation.runner_client import InvokeOutcome
+
+    result = AgentResult(status=Status.ANSWERED, answer="테스트",
+                         citations=[Citation(id="c1", chunk_id="fixture", document_id=document, pdf_page=page)],
+                         metrics=Metrics(input_tokens=19, output_tokens=4))
+    body = to_runner(result).model_dump()
+    assert (body["evidence"][0]["document_id"], body["evidence"][0]["pdf_page"]) == (document, page)
+    assert body["usage"]["total_tokens"] == 23
+    fake_call(monkeypatch, invoke=json.dumps(body).encode())
+    ce.check_invoke("http://x", "질문", AT, document_profile=profile)
+    issues = contract.validate(body, document_profile=profile, strict_usage=True)
+    monkeypatch.setattr(run, "invoke", lambda *args, **kwargs: InvokeOutcome(
+        kind="ok", body=body, headers={"Content-Type": "application/json"}))
+    row = run.run_one("unused", {"question": "fixture", "query_id": "fixture"}, "local", "B_hybrid",
+                      document_profile=profile)
+    assert row["document_profile"] == profile and row["evidence"] == body["evidence"]
+    assert (not ce.problems) == (not contract.has_fail(issues)) == (not row["contract_fail"]) == (profile in allowed)
+
+
 @pytest.mark.parametrize("document_id", ["QSG-INKJET-CVT830", "QSG-LASER-CVL2480"])
 def test_invoke_accepts_day2_qsg_evidence(monkeypatch, document_id):
     body = {**GOOD_BODY, "evidence": [{"document_id": document_id, "pdf_page": 1}]}

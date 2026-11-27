@@ -19,6 +19,7 @@ from src.retrieval import telemetry
 from src.retrieval.corpus import chunks_fingerprint, evidence_fingerprint
 from src.retrieval.reviewed_structure import record_digest
 from src.retrieval.verified_context import prepare_bundle
+from tests.chunk_index import patch_chunk_index
 
 MODEL = "MFC-L2885DW"
 Q = f"{MODEL} 중량은 얼마인가요?"
@@ -60,6 +61,7 @@ class MockSDK:
 
 def fake_retrieval(monkeypatch, chunks):
     import src.retrieval as package
+    patch_chunk_index(monkeypatch, chunks)
     fake = ModuleType("src.retrieval.base")
     fake.retrieve = lambda question, **kwargs: RetrievalResult(
         query=question, method="B_hybrid", candidates=[Candidate(chunk_id=c.chunk_id, rank=i, score=1 / i)

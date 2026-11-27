@@ -1,0 +1,9 @@
+# Reproduce the latest private Day 5 handoff using the actual repository adapter
+
+Extract the data-owner ZIP outside the repo. Use the #116 branch with the original four-document metadata and draft six-document catalog. The original baseline prefix is recovered from chunks.candidate.jsonl ONLY if it matches the separately pinned original SHA and original corpus/evidence digests. No need to recreate the PDFs, nor to invent the absent historical manifest. Supply the baseline report/final export/index manifest/runtime manifest SHA-256 from the data owner's independent record. Hashing the same files establishes file identity for a rehearsal, not independent approval.
+
+```powershell
+python -m src.data.day5_reproduce_private --input-dir PRIVATE/day5_share_naky --active data/metadata.json --catalog data/metadata.day5.draft.json --notice data/notices/2026-11-27.json --index-manifest PRIVATE/day5_share_naky/index_manifest_2049.json --runtime-manifest PRIVATE/day5_share_naky/runtime_manifest_2049.json --expected-baseline-report-sha256 BASELINE_REPORT_SHA --expected-final-sha256 FINAL_EXPORT_SHA --expected-index-manifest-sha256 INDEX_MANIFEST_SHA --expected-runtime-manifest-sha256 RUNTIME_MANIFEST_SHA --allow-missing-manifest --allow-lf-normalization --output-dir PRIVATE/reproduced_2049
+```
+
+The exact old corpus, original candidate, source-chain bytes, enriched export, marketing and raw dash observation are validated in one execution. Output only in new directory outside repo. Reproduction yields disabled draft and private audit, not an approved bundle or runtime activation. Original PDF re-extraction, independent approval, physical index, legacy reviewed evidence and generation wiring remain separate. Do not commit output files or ask CI to consume them. No API calls. If the data owner issues another corpus, use its independently supplied pins and explicit counts; do not weaken checks on failure.

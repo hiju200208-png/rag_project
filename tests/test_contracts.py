@@ -6,7 +6,8 @@ from src.common.schemas import AgentResult, Citation, Status
 def test_metadata_ten_models_and_official_ids():
     assert len(target_model_codes()) == 10  # QSG가 같은 모델을 다시 적어도 중복 없이 10개
     assert [d["document_id"] for d in metadata()["documents"]] == [
-        "MAN-INKJET-CVT830", "MAN-LASER-CVL2508", "QSG-INKJET-CVT830", "QSG-LASER-CVL2480"]
+        "MAN-INKJET-CVT830", "MAN-LASER-CVL2508", "QSG-INKJET-CVT830", "QSG-LASER-CVL2480",
+        "BRO-INKJET-T830", "BRO-LASER-L2805"]  # Day-5 BROTHER10-PUBLIC-v3 (공지 #735)
 
 
 def test_qsg_shares_manual_models_and_document_for_model_picks_manual():

@@ -46,10 +46,27 @@ def out_of_scope_model_codes() -> list[str]:
     return list(dict.fromkeys(code for d in metadata()["documents"] for code in d["out_of_scope_models"]))
 
 
+def document_kind(document: dict) -> str | None:
+    """Classify official PDF families; MAN has no kind in legacy metadata."""
+    prefix = document["document_id"].partition("-")[0]
+    expected = {"MAN": "manual", "QSG": "qsg", "BRO": "brochure"}.get(prefix)
+    return expected if expected and document.get("kind", expected) == expected else None
+
+
+def documents_for_model(code: str | None, kind: str | None = None, *,
+                        documents: list[dict] | None = None) -> list[str]:
+    """Official applicability, NOT index readiness. Explicit empty stays empty."""
+    docs = metadata()["documents"] if documents is None else documents
+    return list(dict.fromkeys(d["document_id"] for d in docs
+                              if document_kind(d) is not None
+                              and (kind is None or document_kind(d) == kind)
+                              and (code is None or code in d["target_models"])))
+
+
 def document_for_model(code: str) -> str | None:
     """모델의 온라인 사용자 설명서(MAN) 문서 ID. QSG는 같은 모델을 다루는 보조 문서라 고르지 않는다."""
     for d in metadata()["documents"]:
-        if d.get("kind") != "qsg" and code in d["target_models"]:
+        if document_kind(d) == "manual" and code in d["target_models"]:
             return d["document_id"]
     return None
 
@@ -138,7 +155,12 @@ GENERATION = {
     # 모자라도 전체를 보류했고, v2는 첫 답에서 그 문항들을 답하면서 근거 없는 수치 문항은 보류를 유지했다.
     # 되돌릴 때 RAG_PROMPT_VERSION=v1
     "prompt_version": os.environ.get("RAG_PROMPT_VERSION", "v2"),
+    "rev51_reasoning_effort": os.environ.get("RAG_REV51_REASONING_EFFORT", ""),
     # Local experiment only. Defaults preserve the validated baseline.
+    "day5_scoped_candidate": os.environ.get("RAG_DAY5_SCOPED_CANDIDATE") == "1",
+    "day5_single_brochure_candidate": os.environ.get("RAG_DAY5_SINGLE_BROCHURE_CANDIDATE") == "1",
+    "day5_corpus_pin": os.environ.get("RAG_DAY5_CORPUS_PIN", ""),
+    "day5_evidence_pin": os.environ.get("RAG_DAY5_EVIDENCE_PIN", ""),
     "day4_compound_context": os.environ.get("RAG_DAY4_COMPOUND_CONTEXT") == "1",
     "day4_scoped_context": os.environ.get("RAG_DAY4_SCOPED_CONTEXT") == "1",
     "day4_composed_reasoning": os.environ.get("RAG_DAY4_COMPOSED_REASONING") == "1",
@@ -153,6 +175,11 @@ GENERATION = {
     "day4_condition_reasoning": os.environ.get("RAG_DAY4_CONDITION_REASONING") == "1",
     "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",
     "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",
+    "rev7_requirement_coverage": os.environ.get("RAG_REV7_REQUIREMENT_COVERAGE") == "1",
+    # Rev8의 Day-5 및 Day-3·4 A/B에서 검증한 정확도 프로필. 각 기능은 0으로 끌 수 있다.
+    "rev6_coverage_context": os.environ.get("RAG_REV6_COVERAGE_CONTEXT", "1") == "1",
+    "rev6_compact_header": os.environ.get("RAG_REV6_COMPACT_HEADER", "1") == "1",
+    "rev7_shared_model_scope": os.environ.get("RAG_REV7_SHARED_MODEL_SCOPE") == "1",
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
     "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),
     "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),

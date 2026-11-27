@@ -1,0 +1,3 @@
+# Derived observation quarantine (VERSION A candidate)
+
+The explicitly marked #118 raw '-' observation section is not an original PDF quotation or an approved unsupported statement. Exclude these rows from scoped BM25 before ranking, overfetch vector candidates by the count of excluded rows in scope, remove before RRF, and reject in reviewed groups and generation packet. Keep the corpus and manifests unchanged. Genuine original source rows, including literal '-' cells, are not blanket blocked. This is a narrowly scoped provenance rule, not general cross-model semantic detection. Legacy main/default answer path is unchanged; the data owner must still correct the export and the generation owner must integrate the gate before deployment. No API call or runtime activation.

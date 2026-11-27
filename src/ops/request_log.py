@@ -32,6 +32,7 @@ from collections import Counter
 from pathlib import Path
 
 from src.common.config import ROOT, VECTOR_STORE
+from src.common.schemas import ABSTAIN_STATUSES, runner_citations
 
 KST = dt.timezone(dt.timedelta(hours=9))
 LOG_PATH = Path(os.environ.get("AGENT_LOG_PATH") or ROOT / "logs" / "agent.jsonl")
@@ -46,8 +47,12 @@ def question_fingerprint(question: str) -> str:
 
 def build_record(*, question: str, request_id: str | None, commit: str, http_status: int, result,
                  grounding_failure: bool, latency_ms: float, retrieval_trace: dict | None = None,
-                 usage_audit_id: str | None = None) -> dict:
+                 usage_audit_id: str | None = None, evidence=None) -> dict:
     m = result.metrics
+    sent = (evidence if evidence is not None else
+            ([] if result.status in ABSTAIN_STATUSES else runner_citations(result.citations)))
+    sent_pages = {(c.document_id, c.pdf_page) for c in sent}
+    sent_chunks = [c for c in result.citations if (c.document_id, c.pdf_page) in sent_pages]
     return {
         "ts": dt.datetime.now(KST).isoformat(timespec="seconds"),
         "request_id": request_id,
@@ -64,8 +69,8 @@ def build_record(*, question: str, request_id: str | None, commit: str, http_sta
         "output_tokens": m.output_tokens,
         "retry_count": m.retry_count,
         "requested_models": list(result.requested_models),
-        "evidence": [[c.document_id, c.pdf_page] for c in result.citations[:5]],
-        "evidence_chunk_ids": [c.chunk_id for c in result.citations[:5]],
+        "evidence": [[c.document_id, c.pdf_page] for c in sent],
+        "evidence_chunk_ids": [c.chunk_id for c in sent_chunks],
         "retrieved_chunk_ids": list(result.retrieved_chunk_ids[:20]),
         **({"retrieval_trace": retrieval_trace} if retrieval_trace is not None else {}),
         **({"usage_audit_id": usage_audit_id} if usage_audit_id is not None else {}),

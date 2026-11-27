@@ -8,6 +8,7 @@ from src.generation import answer as gen
 from src.ops import request_log
 from src.ops.usage_audit_check import verify
 from src.retrieval import embedding, rerank
+from tests.chunk_index import patch_chunk_index
 
 
 def test_api_and_all_sdk_boundaries_use_same_journal(monkeypatch, tmp_path):
@@ -55,7 +56,7 @@ def test_generation_retry_phases_preserve_provider_usage(monkeypatch, tmp_path):
         candidates=[Candidate(chunk_id=cid, rank=1, score=1.0)],
     )
     monkeypatch.setattr(base, "retrieve", lambda *a, **kw: found)
-    monkeypatch.setattr(base, "get_chunks", lambda ids: [source])
+    patch_chunk_index(monkeypatch, [source])
 
     scenarios = [
         (["2.7인치입니다. [" + cid + "]"], ["initial"]),

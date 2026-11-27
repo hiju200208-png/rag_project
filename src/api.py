@@ -24,6 +24,7 @@ from src.common.schemas import (
     InvokeResponse,
     Status,
     Usage,
+    runner_citations,
 )
 
 
@@ -84,7 +85,7 @@ def to_runner(r: AgentResult) -> InvokeResponse:
     evidence = [] if abstained else [
         Evidence(document_id=c.document_id, pdf_page=c.pdf_page, title=c.document_title,
                  section=c.section, url=c.source_url)
-        for c in r.citations[:5]
+        for c in runner_citations(r.citations)
     ]
     usage = Usage(
         model=GENERATION["model"],
@@ -135,12 +136,14 @@ def invoke(req: InvokeRequest) -> InvokeResponse:
         except Exception:
             _log_request(req, result, 500, grounding_failure, started, trace.snapshot(), audit.invocation_id)
             raise
-        _log_request(req, result, 200, grounding_failure, started, trace.snapshot(), audit.invocation_id)
+        _log_request(req, result, 200, grounding_failure, started, trace.snapshot(), audit.invocation_id,
+                     evidence=response.evidence)
         return response
 
 
 def _log_request(req: InvokeRequest, result: AgentResult, http_status: int, grounding_failure: bool,
-                 started: float, retrieval_trace: dict | None = None, usage_audit_id: str | None = None) -> None:
+                 started: float, retrieval_trace: dict | None = None, usage_audit_id: str | None = None,
+                 evidence: list[Evidence] | None = None) -> None:
     """요청 한 줄 기록 (logs/agent.jsonl). 질문 원문은 남기지 않는다. 실패해도 응답에 영향 없음."""
     from src.ops import request_log
 
@@ -153,6 +156,6 @@ def _log_request(req: InvokeRequest, result: AgentResult, http_status: int, grou
             question=req.question, request_id=req.request_id, commit=commit, http_status=http_status,
             result=result, grounding_failure=grounding_failure,
             latency_ms=(time.perf_counter() - started) * 1000, retrieval_trace=retrieval_trace,
-            usage_audit_id=usage_audit_id))
+            usage_audit_id=usage_audit_id, evidence=evidence))
     except Exception as e:  # noqa: BLE001 - 기록 실패가 Runner 응답을 막으면 안 된다
         print(f"[request_log] 기록 실패: {type(e).__name__}: {e}", file=sys.stderr)
