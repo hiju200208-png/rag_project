@@ -17,6 +17,28 @@ def row(doc, n, text, models, kind):
                  applicable_models=models, chunk_type=kind, text=text)
 
 
+def test_dimension_comparison_preserves_guide_and_requires_unique_rows():
+    guide = row("QSG-TEST", 1, "설치 단계", [A, B], "text")
+    a = row("BRO-TEST", 2, "제품 크기: 215mm x 240mm x 125.5mm", [A], "table_row")
+    b = row("BRO-TEST", 3, "크기 (W X D X H): 216 × 243 × 123 mm", [B], "table_row")
+    paper = row("BRO-TEST", 4, "용지 크기: 210 × 297 × 1 mm", [A, B], "table_row")
+    question = f"{A}와 {B}의 브로슈어에서 본체의 가로, 세로, 높이를 비교해 주세요."
+    def resolve(query, corpus, cap=4):
+        return include_rows(query, [A, B], [guide], [guide], cap=cap, store=ChunkStore(corpus))
+    assert resolve(question, [a, b, paper]) == [guide, a, b]
+    assert resolve(question, [a, b, paper], cap=2) == [guide]
+    extra = row("BRO-TEST", 6, "용지함: 2개", [A, B], "table_row")
+    bounded = include_rows(question, [A, B], [guide], [guide, paper, extra],
+                           cap=3, store=ChunkStore([a, b, paper, extra]))
+    assert bounded == [guide, a, b]
+    assert resolve(question, [a, paper]) == [guide]
+    shared = row("BRO-TEST", 5, "제품 크기: 30 x 42 x 12 cm", [A, B], "table_row")
+    assert resolve(question, [shared]) == [guide, shared]
+    assert resolve(question, [shared, b]) == [guide]
+    assert resolve("브로슈어의 용지 종류와 설명서의 제품 폭·깊이·높이는?", [a, b]) == [guide]
+    assert resolve("브로슈어를 제외하고 본체의 가로, 세로, 높이를 비교해 주세요.", [a, b]) == [guide]
+
+
 @pytest.fixture
 def data():
     manuals = [row("MAN-SYN", i, f"시험실 제작 안내문 {i}", [A, B], "text")

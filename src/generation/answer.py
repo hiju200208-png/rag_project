@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache, partial
 
 from src.common import usage_audit
-from src.generation import adf_inputs, limit_calculation, paper_weight_inputs, usb_cable_inputs
+from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -69,6 +69,10 @@ MISSING_VALUE_RE = re.compile(
 QUOTED_RE = re.compile(r"'[^'\n]*'|\"[^\"\n]*\"|‘[^’\n]*’|“[^”\n]*”|「[^」\n]*」")
 MULTI_VALUE_REQUEST_RE = re.compile(
     rf"(?:{VALUE_LABEL_PATTERN})\s*(?:와|과|및)\s*.{{0,40}}(?:{VALUE_LABEL_PATTERN})|각각"
+)
+_JOINED_QUANTITY = re.compile(
+    rf"(?P<field>{VALUE_LABEL_PATTERN})(?:은|는|이|가)?\s*"
+    r"(?:얼마|몇\s*(?:개|매|장|분|초|시간|페이지))(?:이(?:며|고)|이며|이고|인지)\s*[,，]?\s+"
 )
 GROUNDING_RETRY_START_DEADLINE_S = 25.0
 CONTEXT_POOL = 20  # 생성 근거를 고르는 검색 후보 범위 (중복 본문을 건너뛰고 채운다)
@@ -605,11 +609,12 @@ def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *,
                      if GENERATION.get("rev6_coverage_context") else None)
     ratio = limit_calculation.certify_ratio(question, requested_models, chunks) if ratio_request else None
     verified_lines = calculation.lines if calculation else ()
+    duplex = duplex_limits.certify(question, requested_models, chunks)
     weight_lines = {proof.line: proof.owner for proof in paper_weight_inputs.certify(question, requested_models, chunks)}
     mentioned = set()
     all_cited = []
     for claim in claims:
-        if claim.strip() in verified_lines:
+        if claim.strip() in verified_lines or (duplex and claim.strip() == duplex.line):
             mentioned.update(requested_models)
             continue
         if ratio_request and limit_calculation.ratio_claim(claim):
@@ -747,7 +752,18 @@ def _without_missing_value_lines(question: str, answer_text: str,
     # 다른 하위 질문의 답까지 버리지 않는다 (Day-4 1차 4번 진단). 단일 질문은 그대로 보류한다.
     if (len(requested_models) == 1 and not MULTI_VALUE_REQUEST_RE.search(question)
             and not _is_compound_question(question)):
-        return None, []
+        # Two explicit quantity requests can share a single question mark.
+        # Keep only a cited number for the field that was independently asked.
+        joined = _JOINED_QUANTITY.search(question)
+        if not joined or not VALUE_REQUEST_RE.search(question[joined.end():]):
+            return None, []
+        field = re.sub(r"\s+", "", joined["field"])
+        kept = [line for line in kept if INLINE_CITATION_RE.search(line)
+                and field in re.sub(r"\s+", "", INLINE_CITATION_RE.sub("", line))
+                and re.search(r"\d", MODEL_CODE_RE.sub("", INLINE_CITATION_RE.sub("", line)))]
+        if not kept:
+            return None, []
+        cleaned = "\n".join(kept)
     if kept_models:
         return cleaned, kept_models
     return cleaned, requested_models
@@ -1355,11 +1371,16 @@ def _numeric_pairs_are_supported(
     claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None, question=None,
 ) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
+    from src.generation import brochure_noise_values
+    owner = model or (requested_models[0] if requested_models and len(requested_models) == 1 else None)
+    acoustic = [brochure_noise_values.project(chunk, owner) for chunk in chunks]
+    if any(acoustic):
+        claim = brochure_noise_values.normalize_standard(claim)
     cited_texts = [
         _normalize_numeric_text(
-            _numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text)
+            projected or (_numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text))
         )
-        for chunk in chunks
+        for chunk, projected in zip(chunks, acoustic)
     ]
     # Differences and sums may legitimately combine values from different
     # models. Their arithmetic check still uses all cited source values.
@@ -2419,6 +2440,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         chunks, requested_models, question)
     if finalized != reply.text and grounded(finalized, grounding_models, chunks):
         reply = LlmReply(finalized, reply.input_tokens, reply.output_tokens)
+    duplex = duplex_limits.certify(question, requested_models, chunks)
+    completed = duplex_limits.complete(duplex, reply.text)
+    if completed != reply.text and grounded(completed, grounding_models, chunks):
+        reply = LlmReply(completed, reply.input_tokens, reply.output_tokens)
     if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
         return insufficient_result()
     evidence_chunks = _cited_chunks(reply.text, chunks)

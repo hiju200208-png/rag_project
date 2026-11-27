@@ -132,6 +132,66 @@ def structural_siblings(chunks, models, store, *, anchors: int = 5, per_anchor: 
 _ANAPHORA = re.compile(r"(?:그|이|해당)\s*(?:항목|설정|기능|조치|메뉴|값|모드|부품)")
 _CONDITION_SENTENCE = re.compile(r"[^.!?\n]*(?:하지\s*않으면|않으면|해야\s*합니다|먼저|필요합니다)[^.!?\n]*")
 
+# A joint source attribution lets us resolve an exclusive media specification across
+# both documents. The value is read from the question and confirmed in each source.
+_BRO = r"(?:제품\s*)?(?:브로슈어|브로셔|카탈로그)"
+_MAN = r"(?:(?:온라인|제품|사용자?)\s*)*(?:설명서|매뉴얼)"
+_JOIN = r"\s*(?:와|과|및|,\s*(?:그리고)?)\s*"
+_JOINT_SOURCES = re.compile(rf"(?:{_BRO}{_JOIN}{_MAN}|{_MAN}{_JOIN}{_BRO})")
+_EXCLUSIVE_VALUE = re.compile(r"(?<![\w/-])([\w-]+)\s*전용")
+_OMIT_SOURCE = re.compile(r"제외|빼고|말고|인용하지|참고하지")
+
+
+def _include_media_limit(question, models, ranked, chunks, store, cap):
+    """Pair a ranked brochure restriction with a unique matching leaf in the manual spec."""
+    if len(models) != 1 or len(chunks) >= cap or not ranked or _OMIT_SOURCE.search(question):
+        return chunks
+    statements = [s for s in re.split(r"[.!?。！？]", question)
+                  if _JOINT_SOURCES.search(s) and "용지" in s and _EXCLUSIVE_VALUE.search(s)]
+    if len(statements) != 1:
+        return chunks
+    statement = statements[0]
+    values = _EXCLUSIVE_VALUE.findall(statement)
+    if len(values) != 1:
+        return chunks
+    value = values[0].casefold()
+    anchors = [row for row in chunks if row.document_id.startswith("MAN-")
+               and row.chunk_type == "table_row" and models[0] in row.applicable_models
+               and "사양" in (row.section or "")]
+    restriction = re.compile(rf"\(\s*{re.escape(value)}\s*전용\s*\)", re.I)
+    brochure_docs = {c.document_id for c in chunks if models[0] in c.applicable_models}
+    pairs = []
+    for brochure in ranked[:20]:
+        if (not brochure.document_id.startswith("BRO-") or brochure.chunk_type != "table_row"
+                or models[0] not in brochure.applicable_models
+                or brochure.document_id not in brochure_docs):
+            continue
+        label, _, printed = brochure.text.partition("\n")[0].partition(":")
+        label = label.strip()
+        if not label or label not in statement or not restriction.search(printed):
+            continue
+        docs = {c.document_id for c in anchors if any(
+            label in line.partition(":")[0] for line in c.text.splitlines())}
+        if len(docs) != 1:
+            continue
+        for row in store.all():
+            if (row.document_id not in docs or row.chunk_type != "table_row"
+                    or models[0] not in row.applicable_models or "용지 사양" not in (row.section or "")):
+                continue
+            for line in row.text.splitlines():
+                path, _, scalar = line.partition(":")
+                parents, sep, field = path.rpartition(" › ")
+                operation = parents.rpartition(" › ")[-1].strip()
+                if (sep and (operation == label or (label in operation and operation in printed))
+                        and field.strip() and field.strip() in question
+                        and scalar.strip().casefold() == value):
+                    pairs.append((brochure, row))
+    if len(pairs) != 1:
+        return chunks
+    present = {c.chunk_id for c in chunks}
+    missing = [row for row in pairs[0] if row.chunk_id not in present]
+    return [*chunks, *missing] if len(chunks) + len(missing) <= cap else chunks
+
 
 def _resolve_anaphora(request: str, previous_top, store) -> str:
     """'그 항목을 설정하려면' -> the condition sentence of the previous request's best source
@@ -150,8 +210,10 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
            per_request: int = 2, cap: int = 10) -> list:
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""
     from src.generation.source_scope_reasoning import include_ranked_lan_spec
+    from src.generation import print_rate_context
 
     chunks = include_ranked_lan_spec(question, models, ranked, chunks, cap)
+    chunks = print_rate_context.include(question, models, chunks, store, cap)
     if len(chunks) >= cap:
         return list(chunks)
     if store is None:
@@ -208,4 +270,7 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
         added = [c for c in out if c.chunk_id not in have]
         add(fetch(structural_siblings(out, models, store, request_anchors=added)))
     from src.generation import manual_footnotes
-    return manual_footnotes.extend(question, models, out, store=store, cap=cap)
+    out = manual_footnotes.extend(question, models, out, store=store, cap=cap)
+    out = _include_media_limit(question, models, ranked, out, store, cap)
+    from src.generation import troubleshooting_links
+    return troubleshooting_links.extend(question, models, ranked, out, store, cap)
