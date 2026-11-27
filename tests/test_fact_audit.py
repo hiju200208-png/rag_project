@@ -80,6 +80,26 @@ def test_range_and_conditions_are_atomic():
     assert first(score("온도는 -3~5 °C입니다.", [claim]))["state"] == "REVIEW_REQUIRED"
 
 
+def test_compound_echo_removed_before_scoring_and_following_answer_kept():
+    question = f"{MODEL}의 대기 전력은 3 W입니다. 측정 조건을 알려 주세요."
+    assert first(score(question, question=question))["state"] == "INVALID_RESPONSE"
+    assert first(score(f"질문: {question}\n답변: 대기 전력: 3 W", question=question))["state"] == "CORRECT"
+    assert first(score(f"{question}\n대기 전력은 13 W입니다.", question=question))["state"] == "WRONG_VALUE"
+
+
+def test_menu_nouns_with_predicate_like_endings_are_not_assertions():
+    choice = {"id": "mode", "accept": ["알림음"]}
+    assert first(score("알림음 / 초록 / 고속", [choice]))["state"] == "INVALID_RESPONSE"
+    assert first(score("알림음 / 초록 모드를 사용합니다.", [choice]))["state"] == "CORRECT"
+
+
+def test_legacy_rubric_is_still_readable_and_reports_current_scoring_version():
+    rubric = {"version": "day5-facts-v1", "items": [{"query_id": "x", "question": "어떤가요?",
+              "answerable": False, "facts": []}]}
+    result = evaluate(rubric, [])
+    assert result["version"] == VERSION and result["rubric_version"] == "day5-facts-v1"
+
+
 def test_separately_reviewed_allowed_choices_are_distinct_facts():
     options = ["2", "4", "6"]
     facts = [

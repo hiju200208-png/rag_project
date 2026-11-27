@@ -17,7 +17,7 @@ from pathlib import Path
 from src.common.config import EVIDENCE_SCORED
 from src.evaluation import metrics
 
-VERSION = "day5-facts-v1"
+VERSION = "day5-facts-v2"
 PASS = {"CORRECT", "SEMANTIC_MATCH"}
 MODEL = re.compile(r"\b(?:MFC|DCP|HL)-[A-Z0-9]+\b", re.IGNORECASE | re.ASCII)
 CITE = re.compile(r"\[([A-Z][A-Z0-9-]*#p\d+#[\w-]+)\]", re.ASCII | re.IGNORECASE)
@@ -150,6 +150,18 @@ def _quantity(text, spec):
 
 def _sentences(answer, question):
     """Associate trailing citations with their own sentence, not with every claim on that line."""
+    # Strip a complete echoed prompt before splitting its declarative premise from its question.
+    # Keep a genuine answer after an echoed question, including short labeled measurements.
+    echoed = r"\s+".join(re.escape(word) for word in question.split())
+    answer = re.sub(r"^\s*(?:질문\s*[:：]\s*)?" + echoed, "", answer, count=1, flags=re.IGNORECASE)
+    plain = CITE.sub("", answer).strip()
+    parts = [p.strip() for p in re.split(r"\s+/\s+|\s*\|\s*|(?<!\d)[,，]\s*|\n+", plain) if p.strip()]
+    if len(parts) > 1 and not any(
+        re.search(r"[=:：]|니다|세요|시오|한다|된다|이다|없다|있다|않다|[은는을를]\s+\S|\b(?:is|are|supports?|uses?)\b", p, re.I)
+        for p in parts
+    ):
+        # Short noun endings such as -음/임 also occur in menu names. A list of them is not an assertion.
+        return []
     result = []
     for line in answer.splitlines():
         cid = r"\[[A-Z][A-Z0-9-]*#p\d+#[\w-]+\]"
@@ -285,7 +297,7 @@ def _band(states):
 
 def evaluate(rubric: dict, responses: list[dict]) -> dict:
     """Evaluate all scheduled IDs. Absent responses count as failures, duplicates/extra IDs are errors."""
-    if rubric.get("version") != VERSION or not rubric.get("items"):
+    if rubric.get("version") not in {"day5-facts-v1", VERSION} or not rubric.get("items"):
         raise ValueError("unsupported or empty fact rubric")
     questions = rubric["items"]
     ids = [q["query_id"] for q in questions]
@@ -352,6 +364,7 @@ def evaluate(rubric: dict, responses: list[dict]) -> dict:
     n_answerable = sum(q["answerable"] for q in questions)
     return {
         "version": VERSION,
+        "rubric_version": rubric["version"],
         "questions": len(ids),
         "responses": len(log),
         "answerable": n_answerable,
