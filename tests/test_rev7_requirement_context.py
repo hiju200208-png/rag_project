@@ -97,6 +97,8 @@ def test_compact_scope_round_trips_metadata_and_body(monkeypatch):
 
 
 def test_runner_changes_sdk_input_only_with_flag_and_preserves_hybrid_rank(monkeypatch):
+    # Compare the Rev7 selector on its own; Rev6 independently finds this same row.
+    monkeypatch.setitem(GENERATION, "rev6_coverage_context", False)
     sources = rows()
     ranked = [c.chunk_id for c in sources[:2]]
     store, idx = ChunkStore(sources), BM25Index.build(sources)

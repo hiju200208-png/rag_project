@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from src.common import usage_audit
 from src.generation import adf_inputs, limit_calculation, usb_cable_inputs
@@ -149,8 +149,6 @@ def _provider_error_context(exc: Exception) -> str:
 
 
 _DISPATCH: ContextVar[dict | None] = ContextVar("generation_dispatch", default=None)
-# Rev6 compact Context header: the models the current request asks about.
-_RENDER_MODELS: ContextVar[tuple] = ContextVar("rev6_render_models", default=())
 
 
 def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: str) -> LlmReply:
@@ -311,12 +309,19 @@ def _select_context(chunks, limit: int) -> list:
     return picked
 
 
-def _context(chunks) -> str:
+def _context(chunks, *, requested_models=()) -> str:
+    compact = GENERATION.get("rev6_compact_header")
+    scopes = []
+    for chunk in chunks:
+        owners = tuple(chunk.applicable_models)
+        if compact and requested_models:
+            owners = tuple(m for m in owners if m in requested_models) or owners
+        scopes.append(owners)
     # Team #100's reversible scope dictionary. Keep every section, body and
     # citation independent, and spend fewer bytes than the repeated labels.
     aliases = {}
     if GENERATION.get("rev7_shared_model_scope"):
-        counts = Counter(tuple(c.applicable_models) for c in chunks)
+        counts = Counter(scopes)
         for scope, count in counts.items():
             name = f"M{len(aliases) + 1}"
             expanded = ", ".join(scope)
@@ -326,7 +331,7 @@ def _context(chunks) -> str:
     blocks = []
     if aliases:
         blocks.append("모델 범위\n" + "\n".join(f"{name}: {', '.join(scope)}" for scope, name in aliases.items()))
-    for chunk in chunks:
+    for chunk, scope in zip(chunks, scopes):
         # The canonical chunk ID already contains the document and PDF page.
         # Keep the explicit line for legacy/mismatched IDs so provenance is
         # never lost when a nonstandard chunk reaches generation.
@@ -334,18 +339,14 @@ def _context(chunks) -> str:
             f"{chunk.document_id}#p{chunk.pdf_page}#"
         )
         source_line = "" if has_source_in_id else f"문서: {chunk.document_id} / PDF {chunk.pdf_page}쪽\n"
-        section, models = chunk.section or "-", list(chunk.applicable_models)
-        if GENERATION.get("rev6_compact_header"):
-            # Rev6: the " › model list" suffix repeats the applicability line; list only the asked models.
+        section = chunk.section or "-"
+        if compact:
             section = section.split(" › ", 1)[0]
-            asked = _RENDER_MODELS.get()
-            if asked:
-                models = [m for m in models if m in asked] or models
         blocks.append(
             f"[{chunk.chunk_id}]\n"
             f"{source_line}"
             f"절: {section}\n"
-            f"적용 모델: {aliases.get(tuple(chunk.applicable_models)) or ', '.join(models)}\n"
+            f"적용 모델: {aliases.get(scope) or ', '.join(scope)}\n"
             f"본문: {chunk.text}"
         )
     return "\n\n".join(blocks)
@@ -1421,7 +1422,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     # 비교 질문은 max_context_chunks_comparison, 검색(B05)이 더 넓게 정하면 그쪽을 따른다
     context_limit = _context_limit(requested_models)
-    _RENDER_MODELS.set(tuple(requested_models))
+    render = partial(_context, requested_models=tuple(requested_models))
     try:
         rerank_input_tokens = 0
         rerank_output_tokens = 0
@@ -1496,7 +1497,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if integration.enabled():
             try:
                 selection = telemetry.observe("verified_context", integration.select, question, ranked, chunks,
-                                              limit=context_limit, render=_context, models=requested_models)
+                                              limit=context_limit, render=render, models=requested_models)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise RetrievalError(f"verified Context configuration invalid: {type(exc).__name__}") from exc
             chunks = list(selection.chunks)
@@ -1511,7 +1512,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if candidate:
                 direct = store.get_many(candidate.ids)
                 if (len(direct) <= min(context_limit, 5)
-                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and len(render(direct).encode("utf-8")) <= len(render(chunks).encode("utf-8"))
                         and _claims_are_grounded(candidate.text, requested_models, direct, question=question)):
                     old_ids = tuple(ids)
                     chunks = direct
@@ -1528,7 +1529,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if candidate:
                 direct = store.get_many(candidate.ids)
                 if (len(direct) <= min(context_limit, 5)
-                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and len(render(direct).encode("utf-8")) <= len(render(chunks).encode("utf-8"))
                         and _claims_are_grounded(candidate.text, requested_models, direct, question=question)):
                     original_ids = tuple(ids)
                     chunks = direct
@@ -1547,7 +1548,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if candidate:
                 direct = store.get_many(candidate.ids)
                 if (len(direct) <= min(context_limit, 5)
-                        and len(_context(direct).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                        and len(render(direct).encode("utf-8")) <= len(render(chunks).encode("utf-8"))
                         and derived_reasoning.verify_exact(candidate, question, requested_models, direct, ranked_ids=ids)):
                     original_ids = tuple(ids)
                     chunks = direct
@@ -1561,7 +1562,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             from src.retrieval import runtime, lexical_coverage
             old_ids = tuple(ids)
             candidate = telemetry.observe("local_coverage", lexical_coverage.from_runtime(runtime.store(), runtime.bm25()).select,
-                question, requested_models, ids, chunks, render=_context, limit=context_limit)
+                question, requested_models, ids, chunks, render=render, limit=context_limit)
             if candidate.added and set(c.chunk_id for c in candidate.chunks) <= set(ids[:20]):
                 chunks = list(candidate.chunks)
                 selection = integration.ContextSelection(tuple(chunks), "local_lexical_coverage", "coverage_gain")
@@ -1574,7 +1575,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 and source_scope_reasoning.intent(question, requested_models)):
             from src.retrieval import runtime
             candidate = source_scope_reasoning.certify(question, requested_models, runtime.store().all(), ranked_ids=ids)
-            if candidate and len(candidate.chunks) <= min(5, context_limit) and len(_context(candidate.chunks).encode("utf-8")) <= len(_context(chunks).encode("utf-8")):
+            if candidate and len(candidate.chunks) <= min(5, context_limit) and len(render(candidate.chunks).encode("utf-8")) <= len(render(chunks).encode("utf-8")):
                 source_plan = candidate
                 chunks = list(candidate.chunks)
                 selection = integration.ContextSelection(tuple(chunks), "source_scope", candidate.kind)
@@ -1587,7 +1588,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             from src.retrieval import runtime
             candidate = composed_reasoning.certify(question, requested_models, runtime.store().all(), ranked_ids=ids)
             if (candidate and len(candidate.chunks) <= min(5, context_limit)
-                    and len(_context(candidate.chunks).encode("utf-8")) <= len(_context(chunks).encode("utf-8"))
+                    and len(render(candidate.chunks).encode("utf-8")) <= len(render(chunks).encode("utf-8"))
                     and composed_reasoning.verify_exact(candidate, question, requested_models, candidate.chunks, ranked_ids=ids)):
                 composed_plan = candidate
                 chunks = list(candidate.chunks)
@@ -1603,7 +1604,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             else:
                 recovery_plan = claim_recovery.certify(question, requested_models, ranked[:20], chunks)
                 chosen, packing_reason = claim_recovery.select(recovery_plan, ranked[:20], chunks,
-                                                              limit=context_limit, render=_context)
+                                                              limit=context_limit, render=render)
                 if packing_reason == "packed":
                     selection = integration.ContextSelection(chosen, "atomic_requirements", packing_reason)
                     chunks = list(chosen)
@@ -1628,7 +1629,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             requests = requirement_coverage.requests(question, requested_models)
             if requests:
                 candidate = telemetry.observe("requirement_bm25", requirement_coverage.select, requests, chunks,
-                                              store=runtime.store(), bm25=runtime.bm25(), render=_context)
+                                              store=runtime.store(), bm25=runtime.bm25(), render=render)
                 if candidate:
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
@@ -1636,7 +1637,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
                             if GENERATION.get("rev6_coverage_context") else None)
-        context_text = _context(chunks)
+        context_text = render(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question,
@@ -1843,11 +1844,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if c.chunk_id not in seen:
                 wider.append(c)
                 seen.add(c.chunk_id)
-        rendered = _context(wider)
+        rendered = render(wider)
         # Bound added input without discarding selected evidence.
         while len(wider) > len(chunks) and len(rendered.encode("utf-8")) > 2 * len(context_text.encode("utf-8")):
             wider.pop()
-            rendered = _context(wider)
+            rendered = render(wider)
         return wider, rendered
 
     def expanded_prompt(rendered):

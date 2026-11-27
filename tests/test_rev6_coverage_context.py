@@ -118,13 +118,12 @@ def test_compact_header_drops_model_suffix_and_lists_asked_models(monkeypatch):
     monkeypatch.setitem(A.GENERATION, "rev6_compact_header", False)
     assert "절: 팩스 > 수신 › M1/M2/M3\n적용 모델: M1, M2, M3" in A._context([c])
     monkeypatch.setitem(A.GENERATION, "rev6_compact_header", True)
-    token = A._RENDER_MODELS.set(("M2",))
-    try:
-        assert "절: 팩스 > 수신\n적용 모델: M2\n본문: 본문" in A._context([c])
-        A._RENDER_MODELS.set(("M9",))
-        assert "적용 모델: M1, M2, M3" in A._context([c])  # no overlap: keep the full list
-    finally:
-        A._RENDER_MODELS.reset(token)
+    assert "절: 팩스 > 수신\n적용 모델: M2\n본문: 본문" in A._context([c], requested_models=("M2",))
+    assert "적용 모델: M1, M2, M3" in A._context([c], requested_models=("M9",))
+    monkeypatch.setitem(A.GENERATION, "rev7_shared_model_scope", True)
+    compact = A._context([c] * 6, requested_models=("M2",))
+    assert "모델 범위" not in compact
+    assert compact.count("적용 모델: M2\n") == 6
 
 
 def test_procedure_brings_its_short_intro():

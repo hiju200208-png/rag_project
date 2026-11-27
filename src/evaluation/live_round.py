@@ -24,6 +24,8 @@ def main() -> int:
     parser.add_argument("--fingerprint", required=True)
     parser.add_argument("--questions-sha256", required=True)
     parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--server-defaults", action="store_true",
+                        help="평가 전용 프로필을 주입하지 않고 로컬 서버 기본 설정으로 실행합니다.")
     args = parser.parse_args()
     raw = args.questions.read_bytes()
     if hashlib.sha256(raw).hexdigest() != args.questions_sha256:
@@ -47,9 +49,10 @@ def main() -> int:
         if name.startswith(("RAG_", "SUPABASE_", "AGENT_LOG_")):
             del os.environ[name]
     out = args.output.resolve()
-    os.environ.update(RAG_REV6_COVERAGE_CONTEXT="1", RAG_REV6_COMPACT_HEADER="1",
-                      RAG_INDEX_BACKEND="chroma", RAG_PROMPT_VERSION="v2",
-                      AGENT_LOG_PATH=str(out / "agent.jsonl"), AGENT_LOG_SINK="file",
+    if not args.server_defaults:
+        os.environ.update(RAG_REV6_COVERAGE_CONTEXT="1", RAG_REV6_COMPACT_HEADER="1",
+                          RAG_INDEX_BACKEND="chroma", RAG_PROMPT_VERSION="v2")
+    os.environ.update(AGENT_LOG_PATH=str(out / "agent.jsonl"), AGENT_LOG_SINK="file",
                       OPENAI_BASE_URL="https://api.openai.com/v1", PYTHON_DOTENV_DISABLED="1",
                       ANONYMIZED_TELEMETRY="False", GIT_COMMIT_SHA=args.sha)
 
@@ -69,7 +72,8 @@ def main() -> int:
     if len(manifest["pdf_sha256"]) != 6 or manifest["retrieval_config"] != "B_hybrid":
         parser.error("Day-5 문서 또는 검색 구성이 다릅니다.")
     out.mkdir(parents=True, exist_ok=False)
-    save(out / "conditions.json", manifest | {"questions_sha256": args.questions_sha256,
+    save(out / "conditions.json", manifest | {"server_defaults": args.server_defaults,
+                                               "questions_sha256": args.questions_sha256,
                                                "concurrency": 1, "expected": len(questions)})
     completed = 0
     errors = 0

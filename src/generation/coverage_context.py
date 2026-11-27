@@ -151,14 +151,13 @@ def extend(question: str, models, chunks, *, store=None, bm25=None, fetch=None,
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""
     if len(chunks) >= cap:
         return list(chunks)
-    if store is None or bm25 is None:
+    if store is None:
         from src.retrieval import runtime
-        store, bm25 = store or runtime.store(), bm25 or runtime.bm25()
+        store = runtime.store()
     if fetch is None:
         from src.retrieval.base import get_chunks as fetch
     from src.retrieval.rewrite import expansion_tokens
 
-    allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
     have = {c.chunk_id for c in chunks}
     wanted: list[str] = []
     def want(chunk_id):
@@ -167,6 +166,10 @@ def extend(question: str, models, chunks, *, store=None, bm25=None, fetch=None,
     requests = split_requests(question)
     lead = premise(question)
     if len(requests) >= 2:
+        if bm25 is None:
+            from src.retrieval import runtime
+            bm25 = runtime.bm25()
+        allowed = set().union(*(store.ids_for_model(m) for m in models)) if models else None
         previous_top = None
         for request in requests:
             queries = [(request, 1)]

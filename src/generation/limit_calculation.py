@@ -113,7 +113,7 @@ def certify(question, models, chunks):
             row = _normalize(row).strip()
             if file_query:
                 result = _file_statements(q, row, amount, unit)
-            elif chunk.chunk_type == "table_row":
+            elif getattr(chunk, "chunk_type", None) == "table_row":
                 result = _range_statements(q, row, amount, unit)
             else:
                 continue
@@ -193,7 +193,7 @@ def certify_ratio(question, models, chunks):
     for owner in owners:
         found = []
         for chunk in chunks:
-            if chunk.chunk_type != "table_row" or (kinds and not chunk.document_id.startswith(kinds[0])):
+            if getattr(chunk, "chunk_type", None) != "table_row" or (kinds and not chunk.document_id.startswith(kinds[0])):
                 continue
             text = chunk.text.strip()
             if text.partition(":")[0].replace(" ", "") != label.replace(" ", ""):
