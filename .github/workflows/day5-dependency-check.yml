@@ -95,6 +95,36 @@ jobs:
             tests/test_generation_dash_cells.py \
             tests/test_day5_live_scoped.py
 
+      - name: Run full non-S7 runtime regression without external network
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
+        shell: bash
+        run: |
+          .venv/bin/python - <<'PY'
+          import ipaddress
+          import sys
+          def local(host):
+              if host is None or host in ("", "localhost", b"localhost"):
+                  return True
+              try:
+                  return ipaddress.ip_address(host).is_loopback
+              except (ValueError, TypeError):
+                  return False
+          def audit(event, args):
+              if event == "socket.getaddrinfo" and not local(args[0]):
+                  raise RuntimeError("external DNS blocked during offline tests")
+              if event in ("socket.connect", "socket.sendto"):
+                  address = args[1]
+                  if isinstance(address, tuple) and not local(address[0]):
+                      raise RuntimeError("external connection blocked during offline tests")
+          sys.addaudithook(audit)
+          import pytest
+          raise SystemExit(pytest.main(["-q", "-ra", "tests",
+              "--ignore=tests/test_s7_ops.py",
+              "--ignore=tests/test_ui_consult.py",
+              "--ignore=tests/test_ui_qgen.py",
+              "--ignore=tests/test_ui_workspace.py"]))
+          PY
+
       - name: Package isolated offline runtime (code and dependencies only)
         if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'retrieve/day5-version-a-ci-base' && github.event.pull_request.head.repo.full_name == github.repository }}
         shell: bash
