@@ -166,6 +166,144 @@ def _bound_model_parts(body, recognize_scope, analyzer):
     return None if any(has_item[:-1]) else [body]
 
 
+# A subject sentence followed by a model-only support question is one request,
+# not two independent evidence requirements. Keep this grammar narrow: no
+# backward inheritance for independently asked items or multiple source roles.
+_SUPPORT_MODEL = r"(?:DCP|MFC|HL)-[TL]\d{3,4}[A-Z0-9]+"
+_SUPPORT_TAIL = re.compile(
+    rf"(?P<models>{_SUPPORT_MODEL}(?:\s*(?:와|과|및|,|·|랑)\s*{_SUPPORT_MODEL})*)"
+    r"\s*(?:의|은|는|이|가)?\s*(?:각각\s*)?(?:의\s*)?"
+    r"(?:지원\s*여부|지원하나요|지원합니까|지원하는지|가능\s*여부|가능한지)"
+    r"\s*(?:는|를|가)?\s*(?:각각\s*)?"
+    r"(?:어떻습니까|어떤가요|구분해\s*주세요|알려\s*주세요|알려줘|확인해\s*주세요)?\s*[.。]?", re.I)
+_TOPIC_END = re.compile(
+    r"\s*(?:만\s*)?(?:보겠습니다|확인하겠습니다|알아보겠습니다|확인하려(?:고)?\s*합니다|"
+    r"지정하려(?:고)?\s*합니다|사용하려(?:고)?\s*합니다|확인하고\s*싶습니다|알고\s*싶습니다)\s*[.。]?$")
+_SOURCE_QUALIFIER = re.compile(r"\s*(?:(?P<family>레이저|잉크젯)\s*)?(?:온라인\s*)?(?:사용\s*)?$")
+_FOCUS_EXCLUDE = re.compile(r"(?:제외하고|빼고|말고)\s*,?\s*")
+_FOCUS_CONTRAST = re.compile(r"별개로\s*,?\s*")
+_FOCUS_NEGATIVE = re.compile(r"제외|아닌|아니라|아니고|말고|빼고|불가|미지원|않|못\s*하|없(?:이|는)|\b(?:not|without|except)\b", re.I)
+_FAX = re.compile(r"팩스|\bfax\b", re.I)
+_SEND = re.compile(r"송신|전송|보내", re.I)
+_RECEIVE = re.compile(r"수신|받(?:는|을|기|아)", re.I)
+_SCAN = re.compile(r"스캔|\bscan\s*to\b", re.I)
+_USB_STORAGE = re.compile(r"\bUSB\s*(?:메모리|플래시(?:\s*드라이브)?)", re.I)
+_DIRECT = re.compile(r"직접|대상(?:으로|을|를)|저장")
+
+
+def _focused_support(question, recognize_scope, analyzer, documents):
+    """Resolve a narrow explicit feature-topic / model-support discourse pair.
+
+    Retain the original query in legacy, and only the requested positive topic
+    in each scoped search clause. Labels describe requested features, never
+    product capabilities. Uncertain contrast, source or model binding stays
+    unresolved; no generic backward-source inheritance is enabled.
+    """
+    sentences = [s.strip() for s in re.split(r"(?<=[.。])\s+|[?？!！]", question) if s.strip()]
+    if len(sentences) != 2 or len(list(_SOURCE.finditer(question))) != 1:
+        return None
+    topic, tail = sentences
+    if recognize_scope(topic).targets or not _TOPIC_END.search(topic):
+        return None
+    marker = _SOURCE.search(question)
+    source_sentence = topic if _SOURCE.search(topic) else tail
+    local_marker = _SOURCE.search(source_sentence)
+    qualifier = _SOURCE_QUALIFIER.fullmatch(source_sentence[:local_marker.start()])
+    if qualifier is None:
+        return None
+    family = qualifier["family"]
+    stripped = _without_cue(source_sentence[local_marker.end():]).strip()
+    if source_sentence == topic:
+        topic = stripped
+    else:
+        tail = stripped
+    scope = recognize_scope(tail)
+    matched = _SUPPORT_TAIL.fullmatch(scope.normalized_query.strip())
+    if not matched or not scope.targets or scope.outside or scope.unresolved:
+        return None
+    if len(scope.targets) > MAX_REQUIREMENTS:
+        return "too_many_source_requirements"
+    if len(re.findall(_SUPPORT_MODEL, matched["models"], re.I)) != len(scope.targets):
+        return "ambiguous_model_binding"
+    focus = _TOPIC_END.sub("", topic).strip()
+    excluded = ""
+    exclusion = list(_FOCUS_EXCLUDE.finditer(focus))
+    contrast = list(_FOCUS_CONTRAST.finditer(focus))
+    if len(exclusion) + len(contrast) > 1:
+        return "ambiguous_support_focus"
+    if exclusion or contrast:
+        boundary = (exclusion or contrast)[0]
+        excluded, focus = focus[:boundary.start()].strip(), focus[boundary.end():].strip()
+        if not excluded or not focus:
+            return "ambiguous_support_focus"
+    if (_FOCUS_NEGATIVE.search(focus) or _UNIT.search(focus)
+            or re.search(r"용량|크기|속도|해상도|규격|최대|최소|몇|얼마", focus)):
+        return "ambiguous_support_focus"
+    if re.search(r"또는|혹은|아니면|동시에|함께", focus):
+        return "ambiguous_support_focus"
+    if _FAX.search(focus) or (_FAX.search(excluded) and (_SEND.search(focus) or _RECEIVE.search(focus))):
+        if contrast or _SCAN.search(focus) or bool(_SEND.search(focus)) == bool(_RECEIVE.search(focus)):
+            return "ambiguous_support_focus"
+        direction = "송신" if _SEND.search(focus) else "수신"
+        if not _FAX.search(focus):
+            focus = "팩스 " + focus
+        item = "function:fax"
+        conditions = tuple(label for label, pattern in (
+            ("ADF", r"\bADF\b|자동\s*문서\s*급지"), ("양면", r"양면"),
+            ("단면", r"단면"), ("자동", r"자동")) if re.search(pattern, focus, re.I)) + (direction,)
+        if "양면" in conditions and "단면" in conditions:
+            return "ambiguous_support_focus"
+    elif (_SCAN.search(focus) or _SCAN.search(excluded)) and _USB_STORAGE.search(focus):
+        if exclusion or not _DIRECT.search(focus) or _FAX.search(focus) or re.search(r"컴퓨터|\bPC\b|노트북", focus, re.I):
+            return "ambiguous_support_focus"
+        if contrast and not re.search(r"컴퓨터|\bPC\b|노트북|파일\s*저장", excluded, re.I):
+            return "ambiguous_support_focus"
+        if not _SCAN.search(focus):
+            focus = "Scan To 스캔 " + focus
+        elif not re.search(r"스캔", focus):
+            focus = "스캔 " + focus
+        item = "function:scan"
+        conditions = ("USB 메모리", "직접 대상")
+    else:
+        return None  # other discourse types remain on the established path
+    # B03 still determines recognized models and ordinary features. Only this
+    # explicit support-focus grammar overrides its generic item/intent labels.
+    if marker["doc"]:
+        explicit_id = marker["doc"].upper()
+        doc = next((d for d in documents if d["document_id"] == explicit_id), None)
+        if doc is None:
+            return "unknown_document"
+        kind = document_kind(doc)
+    else:
+        explicit_id, kind = None, marker.lastgroup
+    out = []
+    for model in scope.targets:
+        clause = f"{model} {focus} 지원하나요"
+        seed = analyzer(clause)
+        if seed.fallback_required or seed.requested_models != (model,) or not seed.requirements:
+            return "legacy_requirement_unresolved"
+        features = tuple(dict.fromkeys(f for r in seed.requirements for f in r.features))
+        # An unrelated named feature is not silently dropped or combined.
+        if {f for f in features if f.startswith("function:")} != {item}:
+            return "ambiguous_support_focus"
+        if item == "function:scan" and (
+                {f for f in features if f.startswith("device:")} != {"device:usb_storage"}
+                or any(f.startswith("connection:") for f in features)):
+            return "ambiguous_support_focus"
+        rid = f"R{len(out) + 1}"
+        req = replace(seed.requirements[0], requirement_id=rid, model=model,
+                      scope_kind="model_specific", item=item, features=features,
+                      intents=("support", "comparison") if len(scope.targets) > 1 else ("support",),
+                      expected_evidence_type=("support_statement", "spec_table"), answer_type="yes_no",
+                      attributes=("support",), conditions=conditions, clause=clause)
+        allowed = [d for d in documents_for_model(model, kind, documents=documents)
+                   if (explicit_id is None or d == explicit_id)
+                   and (family is None or d.partition("-")[2].partition("-")[0] == {"레이저": "LASER", "잉크젯": "INKJET"}[family])]
+        out.append(ScopedRequirement(req, RequirementSource(requirement_id=rid, source_kind=kind,
+                       source_policy="explicit", allowed_document_ids=allowed)))
+    return tuple(out)
+
+
 def analyze_sources(question: str, *, documents: list[dict],
                     analyzer: Callable[[str], QueryAnalysis] = analyze) -> SourceQuery:
     """Explicit official document catalog required; never infer indexing state.
@@ -200,6 +338,11 @@ def analyze_sources(question: str, *, documents: list[dict],
         return blocked("invalid_official_catalog")
     if marks and _negated_source(question):
         return blocked("source_exclusion_unresolved")
+    focused = _focused_support(question, recognize_scope, analyzer, documents)
+    if isinstance(focused, str):
+        return blocked(focused)
+    if focused is not None:
+        return SourceQuery(legacy, focused)
     if measure and measurement_excluded(question) and ("spec" in legacy.question_intents or "numeric_range" in legacy.question_intents):
         return blocked("measurement_exclusion_unresolved")
     parts = []
