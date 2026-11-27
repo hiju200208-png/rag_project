@@ -340,6 +340,43 @@ DASH_CELL_RE = re.compile(r"['‘’\"]\s*[-–—]\s*['‘’\"]")
 SUPPORT_NEGATION_RE = re.compile(r"지원하지\s*(?:않|못)|지원되지\s*않|미지원|불가|(?:사용|이용)할\s*수\s*없")
 
 
+# 한 줄 안의 문장·절 경계: 문장부호, 또는 "있어,"·"있으며,"·"않으며,"처럼 쉼표로 이어진 절
+SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+")
+CLAUSE_BREAK_RE = re.compile(r"((?:있|않)(?:어|으며|으므로|고|아))(?:\s*[,，]\s*|\s+)")
+DASH_CLAUSE_END_RE = re.compile(r"(있|않)(?:어|으며|으므로|고|아)\s*[,，]?\s*$")
+
+
+def _sentences_and_clauses(text: str) -> list[str]:
+    marked = CLAUSE_BREAK_RE.sub(lambda m: m.group(1) + "\x00", text)
+    return [part.strip() for piece in SENTENCE_BREAK_RE.split(marked) for part in piece.split("\x00") if part.strip()]
+
+
+def _without_dash_only_negation(line: str, chunks) -> str | None:
+    """'-' 칸 행만 근거로 미지원을 결론 낸 부분을 뺀 줄. 해당 없으면 None, 줄 전체를 빼야 하면 "".
+
+    '-' 표시만으로 미지원을 확정하지 않는다는 원칙은 그대로 두고, 같은 줄의 "'-'로 표시되어 있습니다"는
+    남겨 답 전체가 보류되지 않게 한다 (희주님 회귀 11/27: 나경 043·047·048이 #121 이후 통째로 보류).
+    설명서 등 '-' 칸이 아닌 근거도 인용한 줄은 건드리지 않는다 (명시적 부정 근거가 있을 수 있음).
+    """
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    cited_ids = [cid for cid in dict.fromkeys(INLINE_CITATION_RE.findall(line)) if cid in by_id]
+    if not cited_ids or not all(DASH_CELL_RE.search(by_id[cid].text) for cid in cited_ids):
+        return None
+    # 출처 표기만 떼고 [팩스] 같은 메뉴 이름은 남긴다
+    plain = INLINE_CITATION_RE.sub(lambda m: "" if m.group(1) in by_id else m.group(0), line).strip()
+    if not SUPPORT_NEGATION_RE.search(plain):
+        return None
+    if not DASH_CELL_RE.search(plain):
+        return ""
+    kept = [part for part in _sentences_and_clauses(plain) if not SUPPORT_NEGATION_RE.search(part)]
+    if not any(DASH_CELL_RE.search(part) for part in kept):
+        return ""
+    # "…'-'로 표시되어 있어"처럼 절로 끝난 조각은 문장으로 닫는다
+    kept = [DASH_CLAUSE_END_RE.sub(lambda m: m.group(1) + "습니다", part) for part in kept]
+    sentences = " ".join(part if part.endswith((".", "!", "?")) else part + "." for part in kept)
+    return sentences + " " + " ".join(f"[{cid}]" for cid in cited_ids)
+
+
 def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> bool:
     """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다.
 
@@ -625,6 +662,7 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
     """
     lines = [line for line in re.split(r"\r?\n+", text) if line.strip()]
     kept, factual, passed = [], 0, 0
+    changed = False  # 줄을 고치거나 뺐으면, 모든 줄이 통과해도 원문과 다른 답이다
     for line in lines:
         if _is_heading_line(line, requested_models):
             kept.append(line)
@@ -638,7 +676,17 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
         if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks, question=question):
             kept.append(line)
             passed += 1
-    if not factual or passed == factual or passed / factual < keep_ratio:
+            continue
+        rewritten = _without_dash_only_negation(line, chunks)
+        if rewritten == "":
+            # '-' 칸만 근거로 한 미지원 결론 줄: 근거 없는 결론이라 빼고, 사실 줄 수에도 넣지 않는다
+            factual -= 1
+            changed = True
+        elif rewritten and _claims_are_grounded(rewritten, line_models, chunks, question=question):
+            kept.append(rewritten)
+            passed += 1
+            changed = True
+    if not factual or (passed == factual and not changed) or passed / factual < keep_ratio:
         return None
     subset = "\n".join(kept)
     if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks, question=question):
