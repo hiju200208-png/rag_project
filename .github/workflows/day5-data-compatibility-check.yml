@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: 8406652734e1f63f0150bfb733b1bf7696411f3e
+          ref: f3932495cdf40020c910160c241c2717d5fff28c
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
@@ -58,5 +58,5 @@ jobs:
           uv pip install --constraint "$RUNNER_TEMP/constraints.txt" chromadb tiktoken pymupdf
       - name: Test exact generation conflict resolution commit
         run: |
-          test "$(git rev-parse HEAD)" = "8406652734e1f63f0150bfb733b1bf7696411f3e"
+          test "$(git rev-parse HEAD)" = "f3932495cdf40020c910160c241c2717d5fff28c"
           .venv/bin/python -m pytest -q -ra tests/test_generation*.py tests/test_runner_evidence_pages.py tests/test_request_log.py tests/test_api_v0.py tests/test_limit_calculation.py tests/test_rev6_coverage_context.py tests/test_rev7_requirement_context.py tests/test_brochure_context.py
