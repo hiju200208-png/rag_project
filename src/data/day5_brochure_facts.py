@@ -109,7 +109,7 @@ def build_draft(layout, regions):
         raise ValueError("duplicate document")
     if set(regions) - {d["document_id"] for d in documents}:
         raise ValueError("unknown region document")
-    notes, cells = [], []
+    notes, cells, coverage_gaps = [], [], []
     for doc in documents:
         did = doc["document_id"]
         pages = {p["pdf_page"]: p for p in doc["pages"]}
@@ -138,9 +138,16 @@ def build_draft(layout, regions):
                 raise ValueError("ambiguous table note scope")
             note_ids = matching[0]["notes"] if matching else {}
             for ti, table in enumerate(page["tables"]):
-                if table["state"] != "layout_candidate":
+                # A uniquely mapped header may contain both valid and failed rows.
+                # Keep valid rows for review, but explicitly enumerate gaps.
+                if table["state"] != "layout_candidate" and not table.get("columns"):
                     continue
                 for row in table["rows"]:
+                    if row["state"] == "unresolved":
+                        coverage_gaps.append({"gap_id": f"{did}:p{pno}:t{ti}:r{row['row']}",
+                                              "document_id": did, "pdf_page": pno,
+                                              "row": row["row"], "reason": "unresolved_geometry"})
+                        continue
                     if row["state"] != "layout_candidate":
                         continue
                     label = row["label"] or ""
@@ -166,7 +173,7 @@ def build_draft(layout, regions):
         raise ValueError("duplicate cell candidate")
     return {"schema":"day5-brochure-fact-review-draft", "production_enabled":False,
             "source_hashes": {d["document_id"]:d["source_sha256"] for d in documents},
-            "notes":notes,"cells":cells}
+            "notes":notes,"cells":cells,"coverage_gaps":coverage_gaps}
 
 
 def main():

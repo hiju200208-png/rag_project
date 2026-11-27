@@ -71,4 +71,5 @@ jobs:
             tests/test_day5_review_gate.py \
             tests/test_day5_candidate_chunks.py \
             tests/test_day5_cross_stack.py \
-            tests/test_day5_draft_bundle.py
+            tests/test_day5_draft_bundle.py \
+            tests/test_day5_review_hardening.py

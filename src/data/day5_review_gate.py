@@ -41,8 +41,11 @@ def template(raw):
             raise ValueError("invalid candidate note link")
         reviews.append({"candidate_id": cid, "decision": "pending", "reviewer": "",
                         "reason": "", "atoms": [], "note_decisions": {n: "pending" for n in links}})
+    gaps = _unique(draft.get("coverage_gaps", []), "gap_id")
     return {"schema": "day5-review-ledger-v1", "draft_sha256": _sha(raw),
-            "production_enabled": False, "reviews": reviews}
+            "production_enabled": False, "reviews": reviews,
+            "coverage_reviews": [{"gap_id": g, "decision": "pending", "reviewer": "",
+                                  "reason": ""} for g in gaps]}
 
 
 def _text(value):
@@ -58,6 +61,14 @@ def report(raw, ledger):
     reviews = _unique(ledger["reviews"], "candidate_id")
     if set(cells) != set(reviews):
         raise ValueError("incomplete candidate coverage")
+    gap_expected = _unique(expected["coverage_reviews"], "gap_id")
+    gap_reviews = _unique(ledger.get("coverage_reviews", []), "gap_id")
+    if set(gap_expected) != set(gap_reviews):
+        raise ValueError("incomplete geometry gap coverage")
+    # An unresolved model-column mapping cannot be approved or dismissed by
+    # the ledger alone. Correct extraction then regenerate and review.
+    if any(g["decision"] != "pending" for g in gap_reviews.values()):
+        raise ValueError("geometry gaps require corrected extraction")
     counts = dict.fromkeys(("pending", "hold", "excluded", "reviewed"), 0)
     atoms = 0
     for cid, cell in cells.items():
@@ -72,6 +83,13 @@ def report(raw, ledger):
             raise ValueError("incomplete or invalid note review")
         if decision != "pending" and not (_text(r["reviewer"]) and _text(r["reason"])):
             raise ValueError("reviewer and rationale required")
+        if decision == "excluded":
+            if r.get("exclusion_kind") not in {"duplicate", "not_a_fact", "out_of_scope"}:
+                raise ValueError("explicit exclusion category required")
+            if not cell["source_spans"] or not _text(r.get("exclusion_evidence")):
+                raise ValueError("source-backed exclusion rationale required")
+            if cell["notation"] in {"symbol", "blank"} and r["exclusion_kind"] == "not_a_fact":
+                raise ValueError("ambiguous notation requires explicit source review")
         if decision == "reviewed":
             if (cell["notation"] != "text" or cell["unresolved_note_labels"]
                     or not cell["source_spans"] or "pending" in nd.values() or not r["atoms"]):
@@ -95,7 +113,8 @@ def report(raw, ledger):
             raise ValueError("non-reviewed candidate has atoms")
         counts[decision] += 1
     return {"cells": len(cells), **counts, "reviewed_atom_candidates": atoms,
-            "state": "needs_review" if counts["pending"] or counts["hold"] else "ledger_complete",
+            "geometry_gaps": len(gap_reviews),
+            "state": "needs_review" if counts["pending"] or counts["hold"] or gap_reviews else "ledger_complete",
             "production_enabled": False, "semantic_approval": False}
 
 

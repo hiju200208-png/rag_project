@@ -15,6 +15,8 @@ from src.data.day5_baseline import (
     capture_baseline, check_append_only, validate_catalog, verify_pdf_files,
 )
 from src.data.day5_review_gate import report
+from src.data.day5_brochure_layout import extract_document
+from src.data.day5_brochure_facts import build_draft
 
 
 def sha(raw: bytes) -> str:
@@ -116,9 +118,36 @@ def build_candidate(draft_raw, ledger_raw, *, active, draft_catalog, notice,
     return combined, sidecar
 
 
+def verify_source_chain(layout_raw, regions_raw, facts_raw, *, docs, paths):
+    """Re-extract from hash-checked original bytes, then rebuild fact candidates.
+    Compare canonical JSON, including geometry, text and note linkage. No
+    independent semantic approval is implied by reproducible extraction.
+    """
+    layout = json.loads(layout_raw)
+    if layout.get("schema") != "day5-brochure-layout-draft" or layout.get("production_enabled") is not False:
+        raise ValueError("invalid layout input")
+    ids = [d["document_id"] for d in layout["documents"]]
+    if len(ids) != len(set(ids)) or set(ids) != set(docs):
+        raise ValueError("layout document set mismatch")
+    for d in layout["documents"]:
+        actual = extract_document(paths[d["document_id"]], docs[d["document_id"]])
+        # PyMuPDF returns tuples in memory and arrays on disk.
+        if json.loads(json.dumps(actual, ensure_ascii=False)) != d:
+            raise ValueError("layout does not reproduce original PDF")
+    expected = build_draft(layout, json.loads(regions_raw))
+    expected["layout_sha256"] = sha(layout_raw)
+    actual = json.loads(facts_raw)
+    # Pre-coverage exports must be regenerated, rather than silently trusting
+    # that skipped rows were accounted for.
+    if actual != expected:
+        raise ValueError("facts do not reproduce source layout and note regions")
+    return {"layout_sha256": sha(layout_raw), "regions_sha256": sha(regions_raw),
+            "facts_sha256": sha(facts_raw)}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("facts", "ledger", "active", "catalog", "notice", "raw-dir",
+    for name in ("facts", "layout", "regions", "ledger", "active", "catalog", "notice", "raw-dir",
                  "baseline", "manifest", "baseline-pin", "output-dir"):
         p.add_argument("--"+name, type=Path, required=True)
     a = p.parse_args()
@@ -130,10 +159,14 @@ def main():
         k: a.raw_dir / Path(d["local_file"]).name for k, d in docs.items()})
     if not all(x["state"] == "verified" for x in pdfs.values()):
         raise ValueError("all six original PDFs required")
+    facts_raw = a.facts.read_bytes()
+    provenance = verify_source_chain(a.layout.read_bytes(), a.regions.read_bytes(), facts_raw,
+        docs=added, paths={k: a.raw_dir / Path(d["local_file"]).name for k,d in added.items()})
     combined, sidecar = build_candidate(
-        a.facts.read_bytes(), a.ledger.read_bytes(), active=active, draft_catalog=catalog,
+        facts_raw, a.ledger.read_bytes(), active=active, draft_catalog=catalog,
         notice=notice, baseline_raw=a.baseline.read_bytes(), manifest_raw=a.manifest.read_bytes(),
         baseline_pin=load(a.baseline_pin)["baseline"])
+    sidecar["source_chain"] = provenance
     # Never overwrite a previous export or use the normal corpus filename.
     a.output_dir.mkdir(parents=True, exist_ok=False)
     with (a.output_dir / "chunks.candidate.jsonl").open("xb") as f:

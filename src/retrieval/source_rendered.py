@@ -28,17 +28,18 @@ def pack_rendered_source_candidate(
     render_context: Callable[[Sequence[Chunk]], str],
     render_prompt: Callable[[str], str],
     estimate_tokens: Callable[[str], int],
-    max_prompt_tokens: int, max_citations: int = 5,
+    max_prompt_tokens: int, max_citations: int = 5, page_deduplicated_citations: bool = False,
 ) -> RenderedSourceCandidate:
     """Admit complete groups within the rendered prompt and citation budgets.
 
-    Counts conservatively by chunk as well as unique (document, PDF page), since
-    the legacy response may emit multiple citations on the same page. A record
+    Default counts conservatively by chunk. Opt in to unique-page budgeting only
+    when the generation adapter enforces deduplication at its response boundary. A record
     page must be directly representable by an anchor's citation page; a range
     spanning pages is not automatically an accurate citation to every page.
     """
     if (candidate.production_enabled or type(max_prompt_tokens) is not int or max_prompt_tokens < 1
-            or type(max_citations) is not int or not 1 <= max_citations <= 5):
+            or type(max_citations) is not int or not 1 <= max_citations <= 5
+            or type(page_deduplicated_citations) is not bool):
         raise ValueError("invalid rendered source candidate or budget")
     lookup = {c.chunk_id: c for c in candidate.chunks}
     if len(lookup) != len(candidate.chunks):
@@ -94,7 +95,7 @@ def pack_rendered_source_candidate(
             continue
         proposed = dict.fromkeys([*chosen, *required])
         keys = {(lookup[cid].document_id, lookup[cid].pdf_page) for cid in proposed}
-        if len(proposed) > max_citations or len(keys) > max_citations:
+        if (not page_deduplicated_citations and len(proposed) > max_citations) or len(keys) > max_citations:
             rejected[rid] = "citation_budget"
             continue
         new_context, new_prompt, new_tokens = render(proposed)
@@ -126,7 +127,8 @@ def pack_rendered_source_candidate(
                 required_chunk_ids=required,
                 available_chunk_ids=available if state == "partial" else [],
                 matched_record_ids=old.matched_record_ids,
-                missing_facets=[f"anchor:{cid}" for cid in missing] or [reason],
+                missing_facets=list(dict.fromkeys([*old.missing_facets,
+                    *([f"anchor:{cid}" for cid in missing] or [reason])])),
                 reason=reason))
     chunks = tuple(lookup[cid] for cid in chosen)
     packed = replace(candidate, context=tuple(statuses), chunks=chunks)
