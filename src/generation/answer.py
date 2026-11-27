@@ -20,7 +20,7 @@ from src.generation import adf_inputs, limit_calculation, usb_cable_inputs
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
-from src.common.schemas import AgentResult, Citation, Metrics, Status
+from src.common.schemas import AgentResult, Citation, Metrics, Status, runner_citations
 from src.retrieval import telemetry
 from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
 from src.generation import context_budget, source_scope_reasoning, composed_reasoning
@@ -366,6 +366,16 @@ def _citation(chunk, number: int) -> Citation:
     )
 
 
+def _within_runner_pages(cited: list) -> list:
+    """인용 청크 중 Runner 근거 5칸(문서·쪽 단위)에 들어가는 쪽의 청크만, 인용 순서대로.
+
+    같은 쪽 청크는 모두 남긴다 (화면의 출처 번호용). Runner로는 쪽마다 하나만 나간다 (api.to_runner).
+    예전에는 청크 5개에서 잘라, 같은 쪽 청크가 겹치면 뒤에 인용한 다른 쪽이 근거에서 빠졌다.
+    """
+    pages = {(c.document_id, c.pdf_page) for c in runner_citations(cited)}
+    return [c for c in cited if (c.document_id, c.pdf_page) in pages]
+
+
 def _cited_chunks(text: str, chunks) -> list:
     """Return cited chunks in first-mention order using exact ``[chunk_id]`` matches only."""
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
@@ -378,10 +388,177 @@ def _cited_chunks(text: str, chunks) -> list:
     return cited
 
 
+# 브로슈어 사양표에서 값 대신 '-'만 적힌 칸 (#118의 '-' 표시 항목 청크)
+DASH_CELL_RE = re.compile(r"['‘’\"]\s*[-–—]\s*['‘’\"]")
+# 지원 여부를 부정으로 확정하는 결론 ("값이 없습니다"처럼 표시 상태만 옮긴 말은 제외)
+SUPPORT_NEGATION_RE = re.compile(r"지원하지\s*(?:않|못)|지원되지\s*않|미지원|불가|(?:사용|이용)할\s*수\s*없")
+
+
+# 한 줄 안의 문장·절 경계: 문장부호, 또는 "있어,"·"있으며,"·"않으며,"처럼 쉼표로 이어진 절
+SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+")
+CLAUSE_BREAK_RE = re.compile(r"((?:있|않)(?:어|으며|으므로|고|아))(?:\s*[,，]\s*|\s+)")
+DASH_CLAUSE_END_RE = re.compile(r"(있|않)(?:어|으며|으므로|고|아)\s*[,，]?\s*$")
+
+
+def _sentences_and_clauses(text: str) -> list[str]:
+    marked = CLAUSE_BREAK_RE.sub(lambda m: m.group(1) + "\x00", text)
+    return [part.strip() for piece in SENTENCE_BREAK_RE.split(marked) for part in piece.split("\x00") if part.strip()]
+
+
+def _without_dash_only_negation(line: str, chunks) -> str | None:
+    """'-' 칸 행만 근거로 미지원을 결론 낸 부분을 뺀 줄. 해당 없으면 None, 줄 전체를 빼야 하면 "".
+
+    '-' 표시만으로 미지원을 확정하지 않는다는 원칙은 그대로 두고, 같은 줄의 "'-'로 표시되어 있습니다"는
+    남겨 답 전체가 보류되지 않게 한다 (희주님 회귀 11/27: 나경 043·047·048이 #121 이후 통째로 보류).
+    설명서 등 '-' 칸이 아닌 근거도 인용한 줄은 건드리지 않는다 (명시적 부정 근거가 있을 수 있음).
+    """
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    cited_ids = [cid for cid in dict.fromkeys(INLINE_CITATION_RE.findall(line)) if cid in by_id]
+    if not cited_ids or not all(DASH_CELL_RE.search(by_id[cid].text) for cid in cited_ids):
+        return None
+    # 출처 표기만 떼고 [팩스] 같은 메뉴 이름은 남긴다
+    plain = INLINE_CITATION_RE.sub(lambda m: "" if m.group(1) in by_id else m.group(0), line).strip()
+    if not SUPPORT_NEGATION_RE.search(plain):
+        return None
+    if not DASH_CELL_RE.search(plain):
+        return ""
+    kept = [part for part in _sentences_and_clauses(plain) if not SUPPORT_NEGATION_RE.search(part)]
+    if not any(DASH_CELL_RE.search(part) for part in kept):
+        return ""
+    # "…'-'로 표시되어 있어"처럼 절로 끝난 조각은 문장으로 닫는다
+    kept = [DASH_CLAUSE_END_RE.sub(lambda m: m.group(1) + "습니다", part) for part in kept]
+    sentences = " ".join(part if part.endswith((".", "!", "?")) else part + "." for part in kept)
+    return sentences + " " + " ".join(f"[{cid}]" for cid in cited_ids)
+
+
+def _is_dash_cell_chunk(chunk) -> bool:
+    return chunk.document_id.startswith("BRO-") and bool(DASH_CELL_RE.search(chunk.text))
+
+
+def _citation_split(line: str, by_id: dict) -> tuple[list[str], str]:
+    """줄에서 청크 출처 ID와, 출처 표기만 뗀 본문 ([팩스] 같은 메뉴 이름은 남김)."""
+    ids = [cid for cid in dict.fromkeys(INLINE_CITATION_RE.findall(line)) if cid in by_id]
+    plain = INLINE_CITATION_RE.sub(lambda m: "" if m.group(1) in by_id else m.group(0), line)
+    return ids, plain
+
+
+# "WebConnect: -"처럼 항목명 뒤에 기호만 둔 줄 (Day-5 채점: 문장 없이 단어만 나열하면 그 사실 0점)
+BARE_DASH_LINE_RE = re.compile(
+    r"^(?P<lead>\s*(?:[-*•]\s+)?)(?:\*\*)?(?P<label>[^:：\n*]{1,80}?)(?:\*\*)?\s*[:：]\s*(?:\*\*)?"
+    r"['‘’\"]?\s*[-–—]\s*['‘’\"]?(?:\*\*)?\s*[.。]?\s*$"
+)
+
+
+def _dash_label_key(label: str) -> str:
+    return re.sub(r"\s+", "", label).casefold()
+
+
+def _dash_matches_label(chunk, label: str, model: str) -> bool:
+    if not _is_dash_cell_chunk(chunk) or set(chunk.applicable_models) != {model}:
+        return False
+    for row in chunk.text.splitlines():
+        match = re.fullmatch(r"\s*-\s+(.+?):\s*['‘’\"]\s*[-–—]\s*['‘’\"]\s*"
+                             r"\(([^()]+) 칸에는 값이 기재되어 있지 않습니다\)", row)
+        if match and match.group(2) == model:
+            path = match.group(1)
+            if _dash_label_key(label) in {_dash_label_key(path), _dash_label_key(path.split(">")[-1])}:
+                return True
+    return False
+
+
+def _dash_symbol_lines_as_sentences(text: str, chunks, requested_models=None, question=None) -> str:
+    """Only render a '-' statement when its exact item and model are independently supported."""
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    lines = []
+    for line in text.split("\n"):
+        ids, plain = _citation_split(line, by_id)
+        match = BARE_DASH_LINE_RE.match(plain.rstrip())
+        if ids and match:
+            models = set(by_id[ids[0]].applicable_models)
+            if len(models) == 1:
+                model = next(iter(models))
+                label = match.group("label").strip()
+                named = set(MODEL_CODE_RE.findall(label))
+                if ((not named or named == {model})
+                        and (requested_models is None or set(requested_models) == {model})
+                        and all(_dash_matches_label(by_id[cid], label.removeprefix(model).strip(), model)
+                                for cid in ids)):
+                    updated = (f"{match.group('lead')}{label} 칸은 브로슈어 사양표에서 '-'로 표시되어 있으며, "
+                               "값이 기재되어 있지 않습니다. " + " ".join(f"[{cid}]" for cid in ids))
+                    if _claims_are_grounded(updated, [model], [by_id[cid] for cid in ids], question=question):
+                        line = updated
+        lines.append(line)
+    return "\n".join(lines)
+
+
+# 질문이 지정한 출처 → 문서 ID 접두어
+SOURCE_HINTS = (
+    ("BRO-", re.compile(r"브로슈어|브로셔")),
+    ("QSG-", re.compile(r"빠른\s*설정\s*가이드|QSG", re.IGNORECASE)),
+    ("MAN-", re.compile(r"설명서|매뉴얼")),
+)
+
+
+def _unit_values(text: str) -> set[tuple[str, str]]:
+    """단위가 붙은 수치만 (숫자만으로는 같은 값인지 판단하지 않는다)."""
+    normalized = _normalize_numeric_text(text)
+    return {(m.group("number").replace(",", ""), _normalize_unit(m.group("unit")))
+            for m in NUMBER_RE.finditer(normalized) if m.group("unit")}
+
+
+def _prefer_requested_source(text: str, chunks, requested_models: list[str], question) -> str:
+    """Do not infer equivalent evidence from numeric overlap.
+
+    Only add a requested-source citation for an independently grounded exact
+    duplicate of a cited source's complete text and model scope. Different
+    labels, conditions, partial values and multi-source questions are left alone.
+    """
+    requested = {prefix for prefix, hint in SOURCE_HINTS if hint.search(question or "")}
+    if len(requested) != 1 or len(requested_models) != 1:
+        return text
+    if re.search(r"말고|제외|아닌|이외|대신|비교", question or ""):
+        return text
+    prefix = next(iter(requested))
+    by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    candidates = [chunk for chunk in chunks if chunk.document_id.startswith(prefix)]
+    lines = []
+    for line in text.split("\n"):
+        ids, plain = _citation_split(line, by_id)
+        values = _unit_values(plain)
+        if len(ids) == 1 and values and not by_id[ids[0]].document_id.startswith(prefix):
+            old = by_id[ids[0]]
+            for candidate in candidates:
+                if (set(candidate.applicable_models) != set(requested_models)
+                        or set(old.applicable_models) != set(requested_models)
+                        or candidate.text != old.text
+                        or not values <= _unit_values(candidate.text)):
+                    continue
+                first = line.find(f"[{ids[0]}]")
+                independent = line[:first] + f"[{candidate.chunk_id}]" + line[first+len(ids[0])+2:]
+                if not _claims_are_grounded(independent, requested_models, [candidate], question=question):
+                    continue
+                updated = line[:first] + f"[{candidate.chunk_id}] " + line[first:]
+                if _claims_are_grounded(updated, requested_models, chunks, question=question):
+                    line = updated
+                    break
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _chunk_supports_negative_model_claim(text: str, model: str, claim: str) -> bool:
-    """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다."""
+    """모델 적용 청크가 해당 모델의 명시적 부정 결론도 실제로 담는지 확인한다.
+
+    '-' 칸은 값이 적혀 있지 않다는 원문 상태일 뿐 미지원 근거가 아니다 (Day-5 팀 합의, 나경님 11/27).
+    그래서 '-' 행은 "'-'로 표시되어 값이 없습니다"처럼 표시 상태만 옮긴 주장에만 근거가 되고,
+    "지원하지 않습니다"·"미지원" 결론은 설명서의 명시적 부정 문장이 따로 있어야 한다.
+    """
     claim_tokens = _word_tokens(claim.replace(model, ""))
+    reports_dash_only = bool(DASH_CELL_RE.search(claim)) and not SUPPORT_NEGATION_RE.search(claim)
     for row in re.split(r"[\r\n|;•]+", text):
+        if DASH_CELL_RE.search(row):
+            if reports_dash_only and (model in row or claim_tokens & _word_tokens(row)):
+                return True
+            continue
         if not _has_negative_support_marker(row):
             continue
         if model in row or claim_tokens & _word_tokens(row):
@@ -413,6 +590,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
     ratio = limit_calculation.certify_ratio(question, requested_models, chunks) if ratio_request else None
     verified_lines = calculation.lines if calculation else ()
     mentioned = set()
+    all_cited = []
     for claim in claims:
         if claim.strip() in verified_lines:
             mentioned.update(requested_models)
@@ -426,6 +604,7 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         cited = [by_id[cid] for cid in cited_ids if cid in by_id]
         if not cited:
             return False
+        all_cited.extend(cited)
         plain_claim = INLINE_CITATION_RE.sub("", claim)
         if not _numeric_pairs_are_supported(plain_claim, cited, requested_models=requested_models, question=question):
             return False
@@ -495,7 +674,32 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
                 ):
                     return False
                 mentioned |= set(requested_models)
-    return not (len(requested_models) >= 2 and mentioned != set(requested_models))
+    if len(requested_models) >= 2 and mentioned != set(requested_models):
+        return _selection_excludes_unmentioned(question, mentioned, requested_models, all_cited)
+    return True
+
+
+# "A와 B 중 ~하는 모델은 무엇입니까?"처럼 둘 중 하나를 고르는 질문
+SELECTION_QUESTION_RE = re.compile(
+    r"중\s*(?:에서\s*)?(?:어느|어떤)|중\s*.{0,60}?(?:모델|제품|기종|쪽)(?:은|는|이|가)\s*(?:무엇|어느|어떤|어디|뭔|뭐)"
+)
+NEGATIVE_SELECTION_RE = re.compile(r"없는|않는|못하는|미지원|불가")
+
+
+def _selection_excludes_unmentioned(question, mentioned: set[str], requested_models: list[str], cited) -> bool:
+    """고르기 질문에 일부 모델만 답한 경우: 인용 근거 자체가 고른 모델과 고르지 않은 모델을 가를 때만 통과.
+
+    인용 청크 하나가 고른 모델 전부에 적용되고 고르지 않은 모델에는 적용되지 않아야 한다
+    (예: 유선 LAN 지원 모델 목록에 B만 있고 A는 없음 → "B만 지원"). 모든 모델에 적용되는 공통 표만 인용했거나,
+    "없는/않는 모델은?"처럼 부정형으로 고르는 질문은 지금처럼 모든 모델을 언급해야 한다
+    (DEV-06 리허설: "MFC-L2805DW만 지원" 정답이 HL-L2464DW 미언급으로 탈락해 보류됨).
+    """
+    if not mentioned or not question or not SELECTION_QUESTION_RE.search(question):
+        return False
+    if NEGATIVE_SELECTION_RE.search(question):
+        return False
+    missing = set(requested_models) - mentioned
+    return any(mentioned <= set(c.applicable_models) and not missing & set(c.applicable_models) for c in cited)
 
 
 def _without_missing_value_lines(question: str, answer_text: str,
@@ -705,7 +909,9 @@ def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
 
 
 def _is_compound_question(question: str) -> bool:
-    return integration.enabled() and len(re.findall(r"[?？]", question)) >= 2
+    # Day-4 통합 스위치와 관계없이 적용한다: 근거를 통과한 줄만 남기므로 기본 설정에서도 안전하고,
+    # 기본 설정 서버에서 복합 질문 통째 보류가 남아 있었다 (Day-5 시험 서버, Day-4 공식 04·13).
+    return len(re.findall(r"[?？]", question)) >= 2
 
 
 def _supported_diagnostic_steps(question, text, models, chunks):
@@ -777,6 +983,7 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
     """
     lines = [line for line in re.split(r"\r?\n+", text) if line.strip()]
     kept, factual, passed = [], 0, 0
+    changed = False  # 줄을 고치거나 뺐으면, 모든 줄이 통과해도 원문과 다른 답이다
     for line in lines:
         if _is_heading_line(line, requested_models):
             kept.append(line)
@@ -790,7 +997,17 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
         if INLINE_CITATION_RE.search(line) and _claims_are_grounded(line, line_models, chunks, question=question):
             kept.append(line)
             passed += 1
-    if not factual or passed == factual:
+            continue
+        rewritten = _without_dash_only_negation(line, chunks)
+        if rewritten == "":
+            # '-' 칸만 근거로 한 미지원 결론 줄: 근거 없는 결론이라 빼고, 사실 줄 수에도 넣지 않는다
+            factual -= 1
+            changed = True
+        elif rewritten and _claims_are_grounded(rewritten, line_models, chunks, question=question):
+            kept.append(rewritten)
+            passed += 1
+            changed = True
+    if not factual or (passed == factual and not changed):
         return None
     if passed / factual < keep_ratio:
         # A fully source-verified calculation remains true even when the model
@@ -867,15 +1084,20 @@ def _model_claim_segment(claim: str, model: str, requested_models: list[str]) ->
     return segment
 
 
+# 유선 연결 주장은 "Ethernet"·"이더넷"으로도 쓴다. 이 표현이 빠져 있으면 모델 공통 프로토콜 표
+# ("모델에 따라 다릅니다")를 인용한 "두 모델 모두 유선 지원" 오답이 검사 없이 통과했다 (DEV-06 리허설).
+WIRED_NETWORK_TERMS = ("유선lan", "ethernet", "이더넷")
+
+
 def _is_network_support_claim(claim: str) -> bool:
     compact = re.sub(r"\s+", "", claim).lower()
-    return "유선lan" in compact or "무선lan" in compact
+    return any(term in compact for term in WIRED_NETWORK_TERMS) or "무선lan" in compact
 
 
 def _directly_supports_network_model(text: str, model: str, claim: str) -> bool:
     """Require a positive model-specific wired/wireless LAN specification."""
     claim_compact = re.sub(r"\s+", "", claim).lower()
-    kind = "wired" if "유선lan" in claim_compact else "wireless"
+    kind = "wired" if any(term in claim_compact for term in WIRED_NETWORK_TERMS) else "wireless"
     label = "유선" if kind == "wired" else "무선"
     indicators = ("10base", "100base", "ethernet", "이더넷") if kind == "wired" else ("802.11", "wi-fi", "wifi")
     rows = [row.strip() for row in re.split(r"[\r\n|;•]+", text)]
@@ -933,8 +1155,18 @@ def _word_tokens(text: str) -> set[str]:
     return tokens
 
 
+VERSION_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])v(?=\d)")
+# 다이얼 패드 입력: 원문은 "9 5 4를 누릅니다"처럼 한 자리씩 띄어 쓰고 답은 "954"로 쓴다
+SPACED_KEYPAD_DIGITS_RE = re.compile(r"(?<![\d.,:])\d(?: \d)+(?![\d.,:])(?=\s*(?:을|를|번|#|\*|누르|입력))")
+
+
 def _normalize_numeric_text(text: str) -> str:
     text = re.sub(r"(?<=\d),(?=\d)", "", text)
+    # 같은 숫자를 다르게 적은 표기: "macOS v14"(원문) = "macOS 14"(답), "9 6 2를 누릅니다" = "962를 누릅니다"
+    # (Day-4 자체 100문항 086·062: 숫자를 원문에서 못 찾아 맞는 답 전체가 보류됨)
+    text = VERSION_PREFIX_RE.sub("", text)
+    # 붙인 숫자 뒤에 한 칸을 둔다: "954를"처럼 조사가 바로 붙으면 NUMBER_RE가 숫자로 보지 않는다
+    text = SPACED_KEYPAD_DIGITS_RE.sub(lambda m: m.group(0).replace(" ", "") + " ", text)
     text = re.sub(r"(?i)(?<![a-z])g\s*/\s*m(?:²|2)(?![a-zA-Z0-9])", "g/m²", text)
     # "60에서 105 g/m²" shares its unit across both endpoints. Keep the
     # complete range in one clause so the lower bound is visible as a number.
@@ -2012,8 +2244,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if _is_insufficient(corrected.text):
             # #86 recovery idea, but retain only the independently rechecked
             # original subset; never relax the existing grounding threshold.
-            subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
-                      if integration.enabled() else None)
+            # Day-5 채점은 사실 단위라 근거 있는 부분 답이 전체 보류(0점)보다 낫다: Day-4 통합 스위치와 관계없이 적용
+            # (Day-4 자체 100문항 097: 첫 답의 근거 있는 줄까지 버리고 보류).
+            subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
             if not subset:
                 return insufficient_result()
             corrected = LlmReply(subset, corrected.input_tokens, corrected.output_tokens)
@@ -2055,12 +2288,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Recheck the final accepted draft without another SDK call.
         final_text = repair_text(reply.text, "final")
         reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
+    finalized = _prefer_requested_source(
+        _dash_symbol_lines_as_sentences(reply.text, chunks, requested_models, question),
+        chunks, requested_models, question)
+    if finalized != reply.text and grounded(finalized, grounding_models, chunks):
+        reply = LlmReply(finalized, reply.input_tokens, reply.output_tokens)
     if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
         return insufficient_result()
     evidence_chunks = _cited_chunks(reply.text, chunks)
+    runner_chunks = _within_runner_pages(evidence_chunks)
     if integration.enabled():
         telemetry.record_protected_evidence(selection.protected_ids,
-                                            [c.chunk_id for c in evidence_chunks[:5]])
+                                            [c.chunk_id for c in runner_chunks])
         telemetry.record_atomic_review(atomic_review.review(question, reply.text, chunks, requested_models))
 
     metrics = current_metrics()
@@ -2071,7 +2310,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         requested_models=requested_models,
         applied_models=applied_models,
         answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(evidence_chunks, 1)],
+        citations=[_citation(chunk, i) for i, chunk in enumerate(runner_chunks, 1)],
         retrieved_chunk_ids=ids[:20],
         metrics=metrics,
     )
