@@ -506,7 +506,10 @@ _LITERAL_REQUEST = re.compile(
 )
 _LITERAL_ASK = re.compile(r"(?:정확히\s*)?(?:알려|제시해|무엇인가|어떤\s*값인가|몇인가)")
 _SECOND_ASK = re.compile(r"[?？].*\S|(?:,|고|며)\s*[^.?？\n]*(?:방법|설정|형식|위치|조건)(?:은|는|이|가)\s*(?:무엇|어디|어떻게)")
-_EARLIER_REQUEST = re.compile(r"(?:주세요|주십시오|알려줘|설명해줘|하시오|무엇인가요|어떻게\s*합니까)[.!?？]\s*\S")
+_EARLIER_REQUEST = re.compile(
+    r"(?:주세요|주십시오|알려줘|설명해줘|하시오|나요|가요|까요|니까|는지|인지)"
+    r"(?:[,.!?，？]\s*|(?:와|도)\s+)\S"
+)
 _LITERAL_REFUSAL = re.compile(
     r"(?:확인|특정|결정|정|계산|예측|판단|알)(?:할|하실)\s*수\s*없"
     r"|(?:기재|명시|제시|제공)되어\s*있지\s*않|(?:자료|근거|기록)(?:에는|에|이|가)\s*없"
@@ -516,6 +519,50 @@ _CONCRETE_ADDRESS = re.compile(
     r"(?:[\da-f]{1,4}:){7}[\da-f]{1,4}|주소(?:는|로|가)\s*[\"'`(]*[a-z][a-z0-9-]+", re.I
 )
 _CONCRETE_CODE = re.compile(r"(?<![a-z0-9])[a-z]*\d[a-z0-9-]*(?![a-z0-9])", re.I)
+
+# Recover from an explicit correction refusal only when a *requested* model,
+# measurement and mode can all be bound to the surviving numeric statement.
+# A descriptive sentence or a conditional comparison has no such certificate.
+_SCALAR_MODE = r"(?:피크|준비|대기|절전|최대\s*절전|저소음|흑백|컬러|단면|양면)"
+_SCALAR_PROPERTY = r"(?:소비\s*전력|전력|인쇄\s*속도|복사\s*속도|스캔\s*속도)"
+_SCOPED_SCALAR = rf"{_SCALAR_MODE}\s*(?:모드\s*)?{_SCALAR_PROPERTY}"
+_SCALAR_PAIR = re.compile(
+    rf"(?P<model>{MODEL_CODE_RE.pattern})(?:의)?\s+(?P<first>{_SCOPED_SCALAR})\s*(?:과|와|및|,)\s*"
+    rf"(?P<second>{_SCOPED_SCALAR})(?:을|를)?\s*(?:각각\s*)?알려\s*(?:주세요|줘|주십시오)[?.？。]?", re.I
+)
+_SCALAR_CLAIM = re.compile(
+    rf"(?P<model>{MODEL_CODE_RE.pattern})(?:의)?\s+(?P<item>(?P<mode>{_SCALAR_MODE})\s*(?:모드\s*)?"
+    rf"(?P<property>{_SCALAR_PROPERTY}))(?:은|는|:|：)\s*"
+    r"(?P<value>(?:약\s*)?\d+(?:\.\d+)?\s*(?:kW|W|ppm|ipm))\s*(?:입니다)?[.]?", re.I
+)
+
+
+def _requested_scalar_subset(question, subset, models, chunks) -> bool:
+    request = _SCALAR_PAIR.fullmatch(question.strip())
+    if not request or models != [request["model"].upper()] or not subset:
+        return False
+    wanted = {re.sub(r"\s+", "", request[key]) for key in ("first", "second")}
+    for line in subset.splitlines():
+        claim = _SCALAR_CLAIM.fullmatch(INLINE_CITATION_RE.sub("", line).strip())
+        sources = _cited_chunks(line, chunks)
+        if (not claim or claim["model"].upper() != models[0]
+                or re.sub(r"\s+", "", claim["item"]) not in wanted or len(sources) != 1):
+            return False
+        source = sources[0]
+        if (source.chunk_type != "table_row" or set(source.applicable_models) != {models[0]}
+                or MODEL_CODE_RE.search(source.text)):
+            return False
+        # Require the value, property and mode on a single row. A scalar on an
+        # adjacent row or in a different model's explicit scope cannot qualify.
+        mode, prop = ("".join(claim[key].split()) for key in ("mode", "property"))
+        values = set()
+        for row in source.text.splitlines():
+            label, sep, value = row.rpartition(":")
+            if sep and re.sub(r"\s|›|\(평균\)|모드", "", label) in {mode + prop, prop + mode}:
+                values.add("".join(value.split()).casefold())
+        if values != {"".join(claim["value"].split()).casefold()}:
+            return False
+    return True
 
 
 def _declines_remaining_time(question: str, plain_reply: str) -> bool:
@@ -1888,8 +1935,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     and not _supported_diagnostic_steps(question, cleaned_corrected, corrected_models, chunks))):
             subset = (_grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
                       if integration.enabled() else None)
-            if (not subset or _declines_only_requested_measure(question, subset)
-                    or _declines_requested_literal(question, subset)):
+            if not _requested_scalar_subset(question, subset, grounding_models, chunks):
                 return insufficient_result()
             cleaned_corrected, corrected_models = subset, grounding_models
         cleaned_corrected = _propagate_block_citations(cleaned_corrected)

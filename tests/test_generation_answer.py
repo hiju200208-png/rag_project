@@ -60,12 +60,32 @@ def test_missing_measure_preserves_independent_claims(question, reply):
     assert not module._declines_only_requested_measure(question, reply)
 
 
+@pytest.mark.parametrize("during_correction", [False, True])
+@pytest.mark.parametrize("question", [
+    "보관할 때 덮개를 닫아야 하나요, 보관 상한은 몇 시간인가요?",
+    "보관 시 덮개를 닫아야 하는지와 보관 상한은 몇 시간인지 알려 주세요?",
+])
+def test_compound_with_one_question_mark_keeps_documented_action(monkeypatch, question, during_correction):
+    c = chunk()
+    c.text = "보관할 때는 덮개를 닫습니다. 보관 시간 상한은 지정하지 않습니다."
+    patch_retrieval(monkeypatch, [c.chunk_id], [c])
+    monkeypatch.setitem(module.GENERATION, "day4_fast_recovery", False)
+    good = f"{c.text} [{c.chunk_id}]"
+    answers = iter(["덮개는 913시간 둡니다.", good] if during_correction else [good])
+    monkeypatch.setattr(module, "_call_llm", lambda prompt: module.LlmReply(next(answers), 10, 6))
+    result = module.answer(f"MFC-L2885DW {question}")
+    assert result.status == Status.ANSWERED and result.answer == good
+    assert [s.chunk_id for s in result.citations] == [c.chunk_id]
+    assert result.metrics.retry_count == int(during_correction)
+
+
 @pytest.mark.parametrize(("question", "reply", "declined"), [
     ("다음 작업의 다섯 자리 번호를 알려 주세요.", "그 번호는 기록 없이 확인할 수 없습니다.", True),
     ("다음 작업의 다섯 자리 번호를 알려 주세요.", "이전 번호는 확인할 수 없지만 현재 번호는 04567입니다.", False),
     ("이 장비의 실제 주소를 알려 주세요.", "주소는 확인할 수 없습니다. 새 설정의 주소는 fe80::a입니다.", False),
     ("실제 파일명을 알려 주세요.", "예전 파일명은 확인할 수 없지만 새 파일명은 PRINT.CFG입니다.", False),
     ("준비 순서를 설명해 주세요. 실제 번호를 알려 주세요.", "전원을 켭니다. 번호는 확인할 수 없습니다.", False),
+    ("덮개를 닫아야 하나요, 실제 번호를 알려 주세요.", "덮개를 닫습니다. 번호는 확인할 수 없습니다.", False),
     ("두 자리 번호를 알려 주세요.", "이전 번호는 확인할 수 없지만 현재 번호는 02입니다.", False),
 ])
 def test_single_literal_decline(question, reply, declined):
@@ -2201,7 +2221,14 @@ def test_empty_correction_falls_back_to_grounded_lines_of_first_answer(monkeypat
     assert result.metrics.output_tokens == 2007
 
 
-def test_prose_refusal_after_correction_keeps_grounded_fact_and_source(monkeypatch):
+@pytest.mark.parametrize(("question", "kept"), [
+    ("MFC-L2805DW의 피크 소비 전력과 대기 전력을 알려 주세요.", True),
+    ("MFC-L2805DW의 대기 전력과 월 전기 요금을 알려 주세요.", False),
+    ("MFC-L2805DW의 절전 소비 전력과 대기 전력을 알려 주세요.", False),
+    ("MFC-L2805DW의 저온 조건에서 피크 소비 전력과 대기 전력을 알려 주세요.", False),
+    ("MFC-L2885DW의 피크 소비 전력과 대기 전력을 알려 주세요.", False),
+])
+def test_prose_refusal_only_restores_requested_scalar(monkeypatch, question, kept):
     c = _power_chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])
     monkeypatch.setitem(module.GENERATION, "day4_integration", True)
@@ -2210,11 +2237,26 @@ def test_prose_refusal_after_correction_keeps_grounded_fact_and_source(monkeypat
     replies = iter([module.LlmReply(f"{good}\n{bad}", 20, 7),
                     module.LlmReply("제공된 자료에서는 확인할 수 없습니다.", 10, 5)])
     monkeypatch.setattr(module, "_call_llm", lambda prompt: next(replies))
-    result = module.answer("MFC-L2805DW의 피크 소비 전력과 대기 전력을 알려 주세요.")
-    assert result.status == Status.ANSWERED
-    assert result.answer == good
-    assert [citation.chunk_id for citation in result.citations] == [c.chunk_id]
+    result = module.answer(question)
+    assert result.status == (Status.ANSWERED if kept else Status.INSUFFICIENT_EVIDENCE)
+    assert [citation.chunk_id for citation in result.citations] == ([c.chunk_id] if kept else [])
+    if kept:
+        assert result.answer == good
     assert result.metrics.retry_count == 1
+
+
+@pytest.mark.parametrize("rows", [
+    "대기 소비 전력: 약 920 W\n피크 소비 전력: 약 700 W",  # right number, different row
+    "피크 소비 전력: 약 920 kW",  # different unit
+    "피크 소비 전력: 약 920 W\n피크 소비 전력: 약 900 W",  # conflicting conditions
+    "피크 소비 전력(MFC-L2885DW): 약 920 W",  # wrong explicit model
+])
+def test_refusal_recovery_requires_one_matching_model_measurement_and_mode(rows):
+    c = _power_chunk()
+    c.text = rows
+    claim = f"MFC-L2805DW의 피크 소비 전력은 약 920 W입니다. [{c.chunk_id}]"
+    question = "MFC-L2805DW의 피크 소비 전력과 대기 전력을 알려 주세요."
+    assert not module._requested_scalar_subset(question, claim, ["MFC-L2805DW"], [c])
 
 
 def test_empty_correction_without_grounded_lines_is_grounding_failure(monkeypatch):
