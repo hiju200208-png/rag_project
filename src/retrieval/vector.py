@@ -50,6 +50,20 @@ def where_for_models(models: Sequence[str] | None) -> dict | None:
     return clauses[0] if len(clauses) == 1 else {"$or": clauses}
 
 
+def where_for_scope(models: Sequence[str] | None,
+                    document_ids: Sequence[str] | None) -> dict | None:
+    """Chroma metadata predicates, applied before nearest-neighbor ranking."""
+    model_where = where_for_models(models)
+    if document_ids is None:
+        return model_where
+    docs = list(dict.fromkeys(document_ids))
+    if not docs:
+        raise ValueError("empty document scope must short-circuit before query")
+    doc_where = ({"document_id": docs[0]} if len(docs) == 1
+                 else {"document_id": {"$in": docs}})
+    return {"$and": [model_where, doc_where]} if model_where else doc_where
+
+
 class VectorIndex:
     def __init__(self, collection, embed_fn: EmbedFn = openai_embed_query):
         self._col = collection
@@ -113,11 +127,14 @@ class VectorIndex:
             raise RetrievalError(f"색인 임베딩 모델 {meta.get('embedding_model')} != {model_name()} → 색인 재생성 필요")
         return cls(col, embed_fn)
 
-    def search(self, query: str, k: int = 20, models: Sequence[str] | None = None) -> list[tuple[str, float]]:
+    def search(self, query: str, k: int = 20, models: Sequence[str] | None = None, *,
+               document_ids: Sequence[str] | None = None) -> list[tuple[str, float]]:
         """(chunk_id, 코사인 유사도) 높은 순. models가 있으면 그 모델 중 하나라도 적용되는 청크만."""
-        if not query.strip() or k <= 0:
+        if not query.strip() or k <= 0 or (document_ids is not None and not document_ids):
             return []
-        return self.search_vector(self.embed(query), k, models)
+        if document_ids is None:
+            return self.search_vector(self.embed(query), k, models)
+        return self.search_vector(self.embed(query), k, models, document_ids=document_ids)
 
     def embed(self, query: str) -> np.ndarray:
         """질문 임베딩 (실시간 클라이언트). 같은 질문을 여러 번 검색할 때 한 번만 부르도록 밖에서 재사용한다."""
@@ -136,10 +153,13 @@ class VectorIndex:
         if not any(h == cid and s > 0.999 for h, s in hits):
             raise RetrievalError(f"벡터 검색 자기 확인 실패: {cid}가 자기 벡터 검색 상위 5위에 없음")
 
-    def search_vector(self, q: np.ndarray, k: int = 20, models: Sequence[str] | None = None) -> list[tuple[str, float]]:
+    def search_vector(self, q: np.ndarray, k: int = 20, models: Sequence[str] | None = None, *,
+               document_ids: Sequence[str] | None = None) -> list[tuple[str, float]]:
+        if k <= 0 or (document_ids is not None and not document_ids) or self.count() <= 0:
+            return []
         try:
             res = self._col.query(query_embeddings=[q.tolist()], n_results=min(k, self.count()),
-                                  where=where_for_models(models), include=["distances"])
+                                  where=where_for_scope(models, document_ids), include=["distances"])
         except Exception as e:
             raise RetrievalError(f"벡터 검색 실패: {e}") from e
         hits = [(cid, 1.0 - float(d)) for cid, d in zip(res["ids"][0], res["distances"][0], strict=True)]

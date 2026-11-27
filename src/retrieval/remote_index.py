@@ -86,16 +86,35 @@ class SupabaseVectorIndex:
     def embed(self, query: str) -> np.ndarray:
         return embed_query(query, embed_fn=self._embed_fn)
 
-    def search(self, query: str, k: int = 20, models: Sequence[str] | None = None) -> list[tuple[str, float]]:
-        if not query.strip() or k <= 0:
+    def search(self, query: str, k: int = 20, models: Sequence[str] | None = None, *,
+               document_ids: Sequence[str] | None = None) -> list[tuple[str, float]]:
+        if not query.strip() or k <= 0 or (document_ids is not None and not document_ids):
             return []
-        return self.search_vector(self.embed(query), k, models)
+        if document_ids is None:
+            return self.search_vector(self.embed(query), k, models)
+        return self.search_vector(self.embed(query), k, models, document_ids=document_ids)
 
-    def search_vector(self, q: np.ndarray, k: int = 20, models: Sequence[str] | None = None) -> list[tuple[str, float]]:
-        if k <= 0:
+    def search_vector(self, q: np.ndarray, k: int = 20, models: Sequence[str] | None = None, *,
+               document_ids: Sequence[str] | None = None) -> list[tuple[str, float]]:
+        if k <= 0 or (document_ids is not None and not document_ids):
             return []
-        rows = db.fetch(f"select chunk_id, similarity from {db.schema()}.match_chunks(%s::extensions.vector, %s, %s)",
-                        (vector_literal(q), min(k, self.count()), list(models) if models else None))
+        if document_ids is None:
+            rows = db.fetch(f"select chunk_id, similarity from {db.schema()}.match_chunks(%s::extensions.vector, %s, %s)",
+                            (vector_literal(q), min(k, self.count()), list(models) if models else None))
+        else:
+            # Existing JSONB + text[] columns; no migration or change to old RPC.
+            # Filter in SQL before ORDER BY/LIMIT, with all values bound.
+            params = [vector_literal(q), list(dict.fromkeys(document_ids))]
+            model_clause = ""
+            if models:
+                model_clause = " and c.applicable_models && %s::text[]"
+                params.append(list(models))
+            params.append(min(k, self.count()))
+            rows = db.fetch(
+                f"select c.chunk_id, 1 - (c.embedding operator(extensions.<=>) q.v) as similarity "
+                f"from {db.schema()}.chunks c cross join (select %s::extensions.vector as v) q "
+                "where c.data->>'document_id' = any(%s::text[])"
+                + model_clause + " order by similarity desc, c.pos limit %s", tuple(params))
         return [(cid, float(s)) for cid, s in rows]
 
     def self_check(self) -> None:

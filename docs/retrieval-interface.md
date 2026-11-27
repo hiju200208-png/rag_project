@@ -100,3 +100,13 @@ uv run python -m src.data.build_index --check  # 저장된 색인 검증만 (읽
 - 강: 합성 fixture와 기존 회귀 기준으로 검토, 최종 공지 전 외부 계약 변경 금지.
 
 합성 예시는 tests/fixtures/day5_contract_fixture.json, 검증은 tests/test_day5_contracts.py. 실제 PDF/정답/청크 본문 없음. 팀 리뷰 전 운영 경로 활성화 금지.
+
+
+### Day-5 STEP 3: 요구사항별 문서·모델 제한 검색 (독립 후보)
+
+`search_requirement_with(scoped, ready_document_ids=..., store=..., bm25=..., vector=..., embed=...)`는 STEP 2의 ScopedRequirement 하나만 받아 기존 B_hybrid를 호출한다. ready_document_ids는 실제 검증된 런타임 자료 목록이어야 하며 공식 카탈로그나 단순 청크 존재로 대체하지 않는다. 여러 요구사항을 합치는 것은 STEP 5 범위. 기존 retrieve()/search_with() 호출은 변경하지 않는다.
+
+- 문서 None/미확정 → unresolved (새 경로에서 전체 검색 금지), [] → not_applicable, 공식 허용 문서가 검증 준비되지 않음 → not_ready. 빈 교집합/후보 없음 → missing. 검증되었다는 문서가 store에 없거나 필터 밖 ID 반환 → RetrievalError.
+- BM25 allowed=문서∩모델 청크 ID; 기존 사양절 보조 목록도 동일 교집합. Chroma where는 모델 OR와 document_id를 AND로 결합. Supabase는 기존 JSONB document_id와 applicable_models 배열을 WHERE에 결합한 파라미터 SQL, ORDER BY/LIMIT 이전 적용. 기존 match_chunks RPC와 마이그레이션은 변경하지 않음.
+- 필터 검증 실패를 결과 삭제/전체 검색 재시도로 숨기지 않는다. scoped 경로에서는 전체 코퍼스 기반 오류 메시지 확장을 사용하지 않는다. 기존 RRF와 절차 첫 단계 보장은 재사용하고 최종 범위 재확인. Top-K 후보는 의미 검증된 근거가 아니므로 complete 판정하지 않음. RequirementEvidence·생성 연동은 후속 단계.
+- 공식 카탈로그·모의 데이터 테스트만 사용. 실제 Chroma/Supabase(v3) 및 전체 회귀 검증 전 운영 활성화 금지.
