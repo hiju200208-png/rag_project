@@ -24,6 +24,7 @@ from src.retrieval import telemetry
 from src.generation import atomic_review, claim_recovery, integration, table_reasoning, decision_reasoning, derived_reasoning
 from src.generation import context_budget, source_scope_reasoning, composed_reasoning
 from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
+from src.generation.sdk_options import generation_options
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
@@ -151,7 +152,8 @@ _DISPATCH: ContextVar[dict | None] = ContextVar("generation_dispatch", default=N
 
 def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: str) -> LlmReply:
     if not integration.enabled():
-        return _call_llm(prompt)
+        with usage_audit.phase(phase):
+            return _call_llm(prompt)
     token = _DISPATCH.set({"phase": phase, "rendered_context": context_text,
                            "chunk_ids": [c.chunk_id for c in chunks], "policy": policy})
     actual = None
@@ -163,10 +165,10 @@ def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: s
         actual = exc.input_tokens
         raise
     finally:
+        _DISPATCH.reset(token)
         if GENERATION.get("day4_compact_verified"):
             telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
                 target=GENERATION["day4_input_target_tokens"], phase=phase, actual=actual))
-        _DISPATCH.reset(token)
 
 
 def _is_insufficient(text: str) -> bool:
@@ -198,13 +200,10 @@ def _normalize_citation_layout(text: str, chunks, models) -> str:
 def _call_llm(prompt: str, client=None) -> LlmReply:
     """공식 생성 모델을 한 번 호출하고 SDK가 준 usage만 반환한다."""
     client = client or _client()
-    kwargs = {}
-    if GENERATION.get("temperature") is not None:
-        kwargs["temperature"] = GENERATION["temperature"]
-    if GENERATION.get("max_completion_tokens"):
-        kwargs["max_completion_tokens"] = int(GENERATION["max_completion_tokens"])
     try:
         observed = _DISPATCH.get()
+        phase = observed["phase"] if observed is not None else usage_audit.current_phase()
+        kwargs = generation_options(GENERATION, phase)
         if observed is not None:
             response = dispatch_chat(client, **observed, rendered_prompt=prompt,
                                      compressed=False, reserve_s=1.0, minimum_s=1.0,
