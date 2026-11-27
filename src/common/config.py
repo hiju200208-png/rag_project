@@ -154,6 +154,8 @@ GENERATION = {
     "day4_condition_reasoning": os.environ.get("RAG_DAY4_CONDITION_REASONING") == "1",
     "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",
     "day4_lexical_coverage": os.environ.get("RAG_DAY4_LEXICAL_COVERAGE") == "1",
+    "rev7_requirement_coverage": os.environ.get("RAG_REV7_REQUIREMENT_COVERAGE") == "1",
+    "rev7_shared_model_scope": os.environ.get("RAG_REV7_SHARED_MODEL_SCOPE") == "1",
     "verified_context_records": os.environ.get("RAG_DAY4_STRUCTURE_RECORDS", ""),
     "verified_context_review": os.environ.get("RAG_DAY4_REVIEWED_LINKS", ""),
     "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),

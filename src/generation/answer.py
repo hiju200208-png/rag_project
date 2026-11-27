@@ -6,6 +6,7 @@ RetrievalError / GenerationError / 시간 초과를 상태로 바꾸는 곳은 �
 from __future__ import annotations
 
 import os
+from collections import Counter
 import hashlib
 from contextvars import ContextVar
 import re
@@ -278,7 +279,20 @@ def _select_context(chunks, limit: int) -> list:
 
 
 def _context(chunks) -> str:
+    # Team #100's reversible scope dictionary. Keep every section, body and
+    # citation independent, and spend fewer bytes than the repeated labels.
+    aliases = {}
+    if GENERATION.get("rev7_shared_model_scope"):
+        counts = Counter(tuple(c.applicable_models) for c in chunks)
+        for scope, count in counts.items():
+            name = f"M{len(aliases) + 1}"
+            expanded = ", ".join(scope)
+            saving = count * (len(expanded.encode()) - len(name))
+            if len(scope) > 1 and count > 1 and saving > len(f"모델 범위\n{name}: {expanded}\n\n".encode()):
+                aliases[scope] = name
     blocks = []
+    if aliases:
+        blocks.append("모델 범위\n" + "\n".join(f"{name}: {', '.join(scope)}" for scope, name in aliases.items()))
     for chunk in chunks:
         # The canonical chunk ID already contains the document and PDF page.
         # Keep the explicit line for legacy/mismatched IDs so provenance is
@@ -291,7 +305,7 @@ def _context(chunks) -> str:
             f"[{chunk.chunk_id}]\n"
             f"{source_line}"
             f"절: {chunk.section or '-'}\n"
-            f"적용 모델: {', '.join(chunk.applicable_models)}\n"
+            f"적용 모델: {aliases.get(tuple(chunk.applicable_models)) or ', '.join(chunk.applicable_models)}\n"
             f"본문: {chunk.text}"
         )
     return "\n\n".join(blocks)
@@ -1484,6 +1498,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if (table_plan is None and derived_plan is None and recovery_plan is None
                     and source_plan is None and composed_plan is None and not selection.protected_ids):
                 chunks = list(context_budget.deduplicate(chunks))
+        # A scalar plan already satisfied by the baseline retains that policy
+        # label. Its source rows (and unresolved competing rows) own this input.
+        if (selection.policy == "baseline" and not selection.protected_ids
+                and (recovery_plan is None or not recovery_plan.keys)
+                and GENERATION.get("rev7_requirement_coverage")):
+            from src.retrieval import requirement_coverage, runtime
+            requests = requirement_coverage.requests(question, requested_models)
+            if requests:
+                candidate = telemetry.observe("requirement_bm25", requirement_coverage.select, requests, chunks,
+                                              store=runtime.store(), bm25=runtime.bm25(), render=_context)
+                if candidate:
+                    chunks = candidate
+                    selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
         context_text = _context(chunks)
         prompt = _prompt(GENERATION["prompt_version"]).format(
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
@@ -1512,7 +1539,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # the actual generation context separate even when their IDs differ.
         direct_sources = ()
         if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
-                                "scoped_original"}:
+                                "scoped_original", "requirement_bm25"}:
             direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
                                     "pdf_page": c.pdf_page,
                                     "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}

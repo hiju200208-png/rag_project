@@ -155,7 +155,7 @@ def record_context(ranked_ids, chunks, rendered: str, *, method: str, limit: int
         if direct_sources:
             outside = {c.chunk_id: c for c in chunks if c.chunk_id not in ranked_ids[:20]}
             if (policy not in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
-                               "scoped_original"} or structural_additions
+                               "scoped_original", "requirement_bm25"} or structural_additions
                     or (policy == "scoped_original" and not structure_evidence_fingerprint)
                     or len(direct_sources) != len(outside)
                     or {v.get("chunk_id") for v in direct_sources} != set(outside)
