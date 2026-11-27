@@ -19,6 +19,7 @@ class RenderedSourceCandidate:
     rendered_prompt: str
     estimated_prompt_tokens: int
     citation_keys: tuple[tuple[str, int], ...]
+    chunk_snapshot: tuple[str, ...]
     production_enabled: bool = False
 
 
@@ -130,7 +131,8 @@ def pack_rendered_source_candidate(
     chunks = tuple(lookup[cid] for cid in chosen)
     packed = replace(candidate, context=tuple(statuses), chunks=chunks)
     return RenderedSourceCandidate(packed, context, prompt, tokens, tuple(dict.fromkeys(
-        (c.document_id, c.pdf_page) for c in chunks)))
+        (c.document_id, c.pdf_page) for c in chunks)),
+        tuple(c.model_dump_json() for c in chunks))
 
 
 def verify_final_render(prepared: RenderedSourceCandidate, *, chunks: Sequence[Chunk],
@@ -141,7 +143,8 @@ def verify_final_render(prepared: RenderedSourceCandidate, *, chunks: Sequence[C
     An unchanged render still does not establish answer correctness or SDK cost.
     """
     if (prepared.production_enabled or prepared.candidate.production_enabled
-            or [c.model_dump() for c in chunks] != [c.model_dump() for c in prepared.candidate.chunks]
+            or tuple(c.model_dump_json() for c in chunks) != prepared.chunk_snapshot
+            or tuple(c.model_dump_json() for c in prepared.candidate.chunks) != prepared.chunk_snapshot
             or rendered_context != prepared.rendered_context
             or rendered_prompt != prepared.rendered_prompt):
         raise ValueError("final render differs from reviewed candidate")
