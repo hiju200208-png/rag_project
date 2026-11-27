@@ -572,6 +572,31 @@ def _has_negative_support_marker(text: str) -> bool:
     return any(marker in without_spec_label for marker in NEGATIVE_SUPPORT_MARKERS)
 
 
+def _arithmetic_supported(claim: str, cited, question) -> bool:
+    """명시된 계산식 줄만 결정적으로 검증: 모든 'a 연산 b = c'에서 a·b가 인용 근거나 질문의 수치이고 c가 정확한 결과(반올림 허용)여야 한다."""
+    if not cited:
+        return False
+    num = r"\d+(?:,\d{3})*(?:\.\d+)?"
+    formulas = re.findall(rf"({num})\s*([÷/×xX*+\-−])\s*({num})\s*(?:[가-힣a-zA-Z/]*\s*)?[=≈]\s*(?:약\s*)?({num})", claim)
+    if not formulas:
+        return False
+    f = lambda t: float(t.replace(",", ""))
+    base = {f(x) for x in re.findall(num, " ".join(c.text for c in cited) + " " + (question or ""))}
+    for a, op, b, c in formulas:
+        a, b, c = f(a), f(b), f(c)
+        if a not in base or b not in base or (op in "÷/" and b == 0):
+            return False
+        value = {"÷": a / b, "/": a / b, "×": a * b, "x": a * b, "X": a * b, "*": a * b,
+                 "+": a + b, "-": a - b, "−": a - b}[op]
+        if abs(value - c) > max(0.051, 0.006 * abs(value)):
+            return False
+    rest = re.sub(rf"({num})\s*[÷/×xX*+\-−]\s*({num})\s*(?:[가-힣a-zA-Z/]*\s*)?[=≈]\s*(?:약\s*)?({num})", " ", claim)
+    # 계산식 밖의 숫자는 근거·질문 값이거나 검증된 결과의 단위 환산(분↔초)이어야 한다.
+    results = {f(c) for *_, c in formulas}
+    allowed = base | results | {round(r * 60, 1) for r in results} | {round(r / 60, 2) for r in results}
+    return all(any(abs(f(x) - v) <= max(0.051, 0.006 * abs(v)) for v in allowed) for x in re.findall(num, rest))
+
+
 def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
@@ -610,7 +635,8 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
         # The exact line, including citation, must match the independent row
         # calculation. All remaining claims still use the original checks.
         numeric_text = weight_lines.get(claim.strip(), plain_claim)
-        if not _numeric_pairs_are_supported(
+        arithmetic = _arithmetic_supported(numeric_text, cited, question)
+        if not arithmetic and not _numeric_pairs_are_supported(
             numeric_text, cited, requested_models=requested_models, question=question
         ):
             return False
@@ -630,6 +656,8 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
                 numeric_claim = numeric_text
             else:
                 continue
+            if arithmetic:  # 계산 결과만 빼고 입력값의 모델 소유는 그대로 검사한다
+                numeric_claim = re.sub(r"[=≈]\s*(?:약\s*)?\d+(?:,\d{3})*(?:\.\d+)?", " ", numeric_claim)
             if NUMBER_RE.search(numeric_claim) and not _numeric_pairs_are_supported(
                 numeric_claim, cited, model=model, requested_models=requested_models, question=question
             ):
