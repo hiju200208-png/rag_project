@@ -395,19 +395,44 @@ BARE_DASH_LINE_RE = re.compile(
 )
 
 
-def _dash_symbol_lines_as_sentences(text: str, chunks) -> str:
-    """브로슈어 '-' 칸만 인용한 기호 한 줄("항목: -")을 표시 상태를 옮긴 문장으로 바꾼다 (DEV 048 2회차).
+def _dash_label_key(label: str) -> str:
+    return re.sub(r"\s+", "", label).casefold()
 
-    '-'만으로 미지원을 확정하지 않는다는 원칙대로, 지원 여부가 아니라 "'-'로 표시 · 값 미기재"만 쓴다.
-    """
+
+def _dash_matches_label(chunk, label: str, model: str) -> bool:
+    if not _is_dash_cell_chunk(chunk) or set(chunk.applicable_models) != {model}:
+        return False
+    for row in chunk.text.splitlines():
+        match = re.fullmatch(r"\s*-\s+(.+?):\s*['‘’\"]\s*[-–—]\s*['‘’\"]\s*"
+                             r"\(([^()]+) 칸에는 값이 기재되어 있지 않습니다\)", row)
+        if match and match.group(2) == model:
+            path = match.group(1)
+            if _dash_label_key(label) in {_dash_label_key(path), _dash_label_key(path.split(">")[-1])}:
+                return True
+    return False
+
+
+def _dash_symbol_lines_as_sentences(text: str, chunks, requested_models=None, question=None) -> str:
+    """Only render a '-' statement when its exact item and model are independently supported."""
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
     lines = []
     for line in text.split("\n"):
         ids, plain = _citation_split(line, by_id)
         match = BARE_DASH_LINE_RE.match(plain.rstrip())
-        if ids and match and all(_is_dash_cell_chunk(by_id[cid]) for cid in ids):
-            line = (f"{match.group('lead')}{match.group('label').strip()} 칸은 브로슈어 사양표에서 '-'로 표시되어 있으며, "
-                    "값이 기재되어 있지 않습니다. " + " ".join(f"[{cid}]" for cid in ids))
+        if ids and match:
+            models = set(by_id[ids[0]].applicable_models)
+            if len(models) == 1:
+                model = next(iter(models))
+                label = match.group("label").strip()
+                named = set(MODEL_CODE_RE.findall(label))
+                if ((not named or named == {model})
+                        and (requested_models is None or set(requested_models) == {model})
+                        and all(_dash_matches_label(by_id[cid], label.removeprefix(model).strip(), model)
+                                for cid in ids)):
+                    updated = (f"{match.group('lead')}{label} 칸은 브로슈어 사양표에서 '-'로 표시되어 있으며, "
+                               "값이 기재되어 있지 않습니다. " + " ".join(f"[{cid}]" for cid in ids))
+                    if _claims_are_grounded(updated, [model], [by_id[cid] for cid in ids], question=question):
+                        line = updated
         lines.append(line)
     return "\n".join(lines)
 
@@ -428,33 +453,38 @@ def _unit_values(text: str) -> set[tuple[str, str]]:
 
 
 def _prefer_requested_source(text: str, chunks, requested_models: list[str], question) -> str:
-    """질문이 출처(브로슈어·빠른 설정 가이드·설명서)를 지정했는데 줄이 다른 출처만 인용하면,
-    생성 입력에 있는 지정 출처 청크 중 같은 모델·같은 값(단위 포함)을 담은 것을 그 줄의 첫 출처로 더한다.
+    """Do not infer equivalent evidence from numeric overlap.
 
-    기존 출처는 그대로 둔다 (근거가 빠지지 않음). 더한 뒤 줄 근거 검증을 다시 통과할 때만 바꾼다
-    (DEV 045: 브로슈어 대기 전력을 물었는데 설명서 쪽만 인용).
+    Only add a requested-source citation for an independently grounded exact
+    duplicate of a cited source's complete text and model scope. Different
+    labels, conditions, partial values and multi-source questions are left alone.
     """
     requested = {prefix for prefix, hint in SOURCE_HINTS if hint.search(question or "")}
-    if not requested:
+    if len(requested) != 1 or len(requested_models) != 1:
         return text
+    if re.search(r"말고|제외|아닌|이외|대신|비교", question or ""):
+        return text
+    prefix = next(iter(requested))
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
-    candidates = [chunk for chunk in chunks if chunk.document_id.startswith(tuple(requested))]
-    if not candidates:
-        return text
+    candidates = [chunk for chunk in chunks if chunk.document_id.startswith(prefix)]
     lines = []
     for line in text.split("\n"):
         ids, plain = _citation_split(line, by_id)
         values = _unit_values(plain)
-        if ids and values and not any(by_id[cid].document_id.startswith(tuple(requested)) for cid in ids):
-            line_models = [model for model in requested_models if model in plain] or list(requested_models)
+        if len(ids) == 1 and values and not by_id[ids[0]].document_id.startswith(prefix):
+            old = by_id[ids[0]]
             for candidate in candidates:
-                if candidate.chunk_id in ids or not set(line_models) <= set(candidate.applicable_models):
-                    continue
-                if not values & _unit_values(_normalize_model_list_separators(candidate.text)):
+                if (set(candidate.applicable_models) != set(requested_models)
+                        or set(old.applicable_models) != set(requested_models)
+                        or candidate.text != old.text
+                        or not values <= _unit_values(candidate.text)):
                     continue
                 first = line.find(f"[{ids[0]}]")
+                independent = line[:first] + f"[{candidate.chunk_id}]" + line[first+len(ids[0])+2:]
+                if not _claims_are_grounded(independent, requested_models, [candidate], question=question):
+                    continue
                 updated = line[:first] + f"[{candidate.chunk_id}] " + line[first:]
-                if _claims_are_grounded(updated, line_models, chunks, question=question):
+                if _claims_are_grounded(updated, requested_models, chunks, question=question):
                     line = updated
                     break
         lines.append(line)
@@ -1993,9 +2023,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Recheck the final accepted draft without another SDK call.
         final_text = repair_text(reply.text, "final")
         reply = LlmReply(final_text, reply.input_tokens, reply.output_tokens)
-    finalized = _prefer_requested_source(_dash_symbol_lines_as_sentences(reply.text, chunks),
-                                         chunks, requested_models, question)
-    if finalized != reply.text:
+    finalized = _prefer_requested_source(
+        _dash_symbol_lines_as_sentences(reply.text, chunks, requested_models, question),
+        chunks, requested_models, question)
+    if finalized != reply.text and grounded(finalized, grounding_models, chunks):
         reply = LlmReply(finalized, reply.input_tokens, reply.output_tokens)
     evidence_chunks = _cited_chunks(reply.text, chunks)
     runner_chunks = _within_runner_pages(evidence_chunks)

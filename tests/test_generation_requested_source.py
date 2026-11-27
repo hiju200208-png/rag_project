@@ -64,11 +64,11 @@ def test_other_lines_are_left_alone(line):
 BRO_Q = f"{LASER} 브로슈어의 대기 소비전력은?"
 
 
-def test_requested_brochure_source_is_cited_first(monkeypatch):
+def test_different_source_text_is_not_assumed_equivalent(monkeypatch):
     result = run(monkeypatch, BRO_Q, MAN_POWER_TEXT, [MAN_POWER, BRO_OTHER, BRO_POWER], [LASER])
     assert result.status == Status.ANSWERED
-    assert [c.chunk_id for c in result.citations] == [BRO_POWER.chunk_id, MAN_POWER.chunk_id]
-    assert f"[{BRO_POWER.chunk_id}] [{MAN_POWER.chunk_id}]" in result.answer
+    assert [c.chunk_id for c in result.citations] == [MAN_POWER.chunk_id]
+    assert BRO_POWER.chunk_id not in result.answer
 
 
 @pytest.mark.parametrize("question, context", [
@@ -87,3 +87,29 @@ def test_line_already_citing_requested_source_is_unchanged():
 def test_requested_source_for_another_model_is_not_borrowed():
     other_model = chunk("BRO-LASER-L2805#p5#32", "전력 소비량 (인쇄/대기): 약 470 W / 43 W", ["HL-L2400D"])
     assert module._prefer_requested_source(MAN_POWER_TEXT, [MAN_POWER, other_model], [LASER], BRO_Q) == MAN_POWER_TEXT
+
+
+def test_exact_duplicate_requested_source_is_independently_grounded():
+    duplicate = chunk("BRO-LASER-L2805#p5#33", MAN_POWER.text, [LASER])
+    out = module._prefer_requested_source(MAN_POWER_TEXT, [MAN_POWER, duplicate], [LASER], BRO_Q)
+    assert f"[{duplicate.chunk_id}] [{MAN_POWER.chunk_id}]" in out
+
+
+@pytest.mark.parametrize("value", ["인쇄 전력: 약 43 W", "대기: 약 43 W (30 °C)", "대기: 약 43 W"])
+def test_same_number_other_item_or_condition_is_not_borrowed(value):
+    candidate = chunk("BRO-LASER-L2805#p5#34", value, [LASER])
+    assert module._prefer_requested_source(MAN_POWER_TEXT, [MAN_POWER, candidate], [LASER], BRO_Q) == MAN_POWER_TEXT
+
+
+def test_partial_values_and_compound_source_do_not_add_citation():
+    duplicate = chunk("BRO-LASER-L2805#p5#35", MAN_POWER.text, [LASER])
+    partial = MAN_POWER_TEXT.replace("43 W", "43 W 및 99 W")
+    assert module._prefer_requested_source(partial, [MAN_POWER, duplicate], [LASER], BRO_Q) == partial
+    assert module._prefer_requested_source(MAN_POWER_TEXT, [MAN_POWER, duplicate], [LASER],
+                                           BRO_Q + " 설명서와 비교") == MAN_POWER_TEXT
+
+
+@pytest.mark.parametrize("label, models", [("다른 항목", [INK]), ("WebConnect", [LASER]), (f"{LASER} WebConnect", [INK])])
+def test_dash_rewrite_requires_exact_item_and_model(label, models):
+    line = f"{label}: - [{DASH.chunk_id}]"
+    assert module._dash_symbol_lines_as_sentences(line, [DASH], models) == line
