@@ -17,6 +17,7 @@ from functools import lru_cache, partial
 
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
+from src.generation import inventory_total, scan_pixel_count
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -592,12 +593,25 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
 _ARITH_ANSWER_TEXT: ContextVar[str] = ContextVar("_ARITH_ANSWER_TEXT", default="")
 
 
+def _measured_quantity_answer(question, models, chunks):
+    """Compute a complete answer only for a fully parsed request and cited source rows."""
+    if not question or not models or not GENERATION.get("rev6_coverage_context"):
+        return None
+    for certifier in (inventory_total, scan_pixel_count):
+        proof = certifier.certify(question, models, chunks)
+        if proof is not None:
+            return "\n".join(proof.lines)
+    return None
+
+
 def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
     A model absent from an applicability list may only be used for an explicit negative-support
     conclusion when the same cited list applies to another requested model (for example DEV-06).
     """
+    if text and text == _measured_quantity_answer(question, requested_models, chunks):
+        return True
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
     # A comparison row may contain several short sentences followed by one or more citations.
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
@@ -2197,6 +2211,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 target=GENERATION["day4_input_target_tokens"]))
 
         def repair_text(text: str, phase: str) -> str:
+            measured = _measured_quantity_answer(question, requested_models, chunks)
+            if measured is not None:
+                telemetry.record_claim_recovery({"phase": phase, "reason": "source_quantity_calculation",
+                                                 "source_ids": list(dict.fromkeys(INLINE_CITATION_RE.findall(measured)))})
+                return measured
             if composed_plan is not None and composed_reasoning.verify_exact(composed_plan, question, requested_models, chunks, ranked_ids=ids):
                 telemetry.record_claim_recovery({"phase":phase,"reason":"composition_certified","source_ids":list(composed_plan.ids)})
                 return composed_plan.text

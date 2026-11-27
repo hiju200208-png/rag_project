@@ -142,6 +142,34 @@ _EXCLUSIVE_VALUE = re.compile(r"(?<![\w/-])([\w-]+)\s*전용")
 _OMIT_SOURCE = re.compile(r"제외|빼고|말고|인용하지|참고하지")
 
 
+_COPY_MODES = re.compile(r"(?<![a-z0-9])(?:sort\s*/\s*stack|stack\s*/\s*sort)(?![a-z0-9])", re.I)
+_COPY_MENU = re.compile(r"\[\s*(?:정렬\s*/\s*스택|스택\s*/\s*정렬)\s*\]")
+
+
+def _include_copy_mode_steps(question, models, ranked, chunks, store, cap):
+    """Link a brochure option to the same option in a ranked manual section."""
+    if (len(models) != 1 or len(chunks) >= cap or not _COPY_MODES.search(question)
+            or not re.search(_BRO, question) or not re.search(_MAN, question)
+            or not re.search(r"메뉴|제어판|조작부|버튼", question) or _OMIT_SOURCE.search(question)):
+        return chunks
+    model = models[0]
+    if not any(c.document_id.startswith("BRO-") and model in c.applicable_models
+               and "복사" in c.text and _COPY_MODES.search(c.text) for c in chunks):
+        return chunks
+    index = _section_index(store)
+    matches = {}
+    for anchor in ranked[:20]:
+        if not anchor.document_id.startswith("MAN-") or model not in anchor.applicable_models:
+            continue
+        for row in index.get((anchor.document_id, _base_section(anchor)), ()):
+            if (row.chunk_type == "procedure" and model in row.applicable_models
+                    and abs(row.pdf_page - anchor.pdf_page) <= 1 and _COPY_MENU.search(row.text)):
+                matches[row.chunk_id] = row
+    if len(matches) == 1 and not matches.keys() & {c.chunk_id for c in chunks}:
+        return [*chunks, *matches.values()]
+    return chunks
+
+
 def _include_media_limit(question, models, ranked, chunks, store, cap):
     """Pair a ranked brochure restriction with a unique matching leaf in the manual spec."""
     if len(models) != 1 or len(chunks) >= cap or not ranked or _OMIT_SOURCE.search(question):
@@ -219,6 +247,9 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
     if store is None:
         from src.retrieval import runtime
         store = runtime.store()
+    chunks = _include_copy_mode_steps(question, models, ranked, chunks, store, cap)
+    if len(chunks) >= cap:
+        return list(chunks)
     if fetch is None:
         from src.retrieval.base import get_chunks as fetch
     from src.retrieval.rewrite import expansion_tokens
