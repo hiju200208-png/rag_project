@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "purpose": "STEP 1 development comparison profile; reference only, not loaded by runtime; no deployment approval",
+  "date": "2026-11-27",
+  "version": "DAY5-STABLE-BASELINE-1",
+  "source_main": "8d423668e7055231b1a485244433bc55415e5242",
+  "development_branch": "retrieve/day5-stable",
+  "pr101_head": "e0c09ee6ee6cf5c85b02c4c2fe2442278c6c8402",
+  "pr100_head": "927de6a5f187139e9398e3d5c118d75f4045e2ba",
+  "pre_step_pr": 104,
+  "pre_step_head": "237523aeab81471ca77c5326073e446e3a9b8a97",
+  "expected_dataset": "BROTHER10-PUBLIC-v3",
+  "active_metadata_at_base": {
+    "dataset": "BROTHER10-PUBLIC-v2",
+    "document_count": 4,
+    "recorded_corpus_count": 1836,
+    "recorded_fingerprint_prefix": "eb40072bd2dd",
+    "runtime_verified": false
+  },
+  "pinned_git_blobs": {
+    "src/common/config.py": "61b6c88950a988e6d50235caaaa627960748aa80",
+    "src/generation/prompts/answer_v2.txt": "11a0cb4bd3177daf6c6bbf8aef35a3ddae716378",
+    "data/metadata.json": "fabe8377f9f8b0272db920169b6dd54e43cc6aad",
+    "data/notices/2026-11-27.json": "863ab705c53643dd321873cd768696eda13aa507",
+    "data/ops/plans/2026-11-27.json": "445bf835ea68d2e9f76930156709993bac058ca4"
+  },
+  "retrieval": {
+    "method": "B_hybrid",
+    "model_filter": true,
+    "vector_k": 20,
+    "bm25_k": 20,
+    "top_k": 20,
+    "rrf_k": 20,
+    "query_synonyms": true,
+    "family_comparison_scope": true,
+    "query_decomposition": false,
+    "adaptive_retrieval": false,
+    "comparison_drop_other_codes": false,
+    "procedure_first_step_window": 5,
+    "procedure_next_step_window": 0,
+    "spec_section": {
+      "prefix": "부록 > 사양",
+      "k": 3,
+      "family_token": false
+    },
+    "rerank": false
+  },
+  "generation": {
+    "model": "gpt-6-luna",
+    "embedding_model": "text-embedding-3-small",
+    "prompt_version": "v2",
+    "max_context_chunks": 5,
+    "max_context_chunks_comparison": 10
+  },
+  "profiles": {
+    "control_off_no_bundle": {
+      "environment": {
+        "RAG_INDEX_BACKEND": "chroma",
+        "RAG_PROMPT_VERSION": "v2",
+        "RAG_RUNTIME_MANIFEST": "1",
+        "RAG_DAY4_STRUCTURE_RECORDS": "",
+        "RAG_DAY4_REVIEWED_LINKS": "",
+        "RAG_DAY4_EVIDENCE_FINGERPRINT": "",
+        "RAG_DAY4_REMOTE_PINNED": "0",
+        "RAG_PR86_ERROR_MESSAGE_EXPANSION": "0",
+        "RAG_DAY4_COMPOUND_CONTEXT": "0",
+        "RAG_DAY4_SCOPED_CONTEXT": "0",
+        "RAG_DAY4_COMPOSED_REASONING": "0",
+        "RAG_PR86_SCOPE_RULES": "0",
+        "RAG_DAY4_SOURCE_SCOPE": "0",
+        "RAG_DAY4_COMPACT_VERIFIED": "0",
+        "RAG_DAY4_INTEGRATION": "0",
+        "RAG_DAY4_CLAIM_RECOVERY": "0",
+        "RAG_DAY4_FAST_RECOVERY": "0",
+        "RAG_DAY4_DERIVED_REASONING": "0",
+        "RAG_DAY4_CONDITION_REASONING": "0",
+        "RAG_DAY4_TYPED_TABLES": "0",
+        "RAG_DAY4_LEXICAL_COVERAGE": "0"
+      },
+      "usage": "same-corpus control only"
+    },
+    "candidate_on_no_bundle": {
+      "environment": {
+        "RAG_INDEX_BACKEND": "chroma",
+        "RAG_PROMPT_VERSION": "v2",
+        "RAG_RUNTIME_MANIFEST": "1",
+        "RAG_DAY4_STRUCTURE_RECORDS": "",
+        "RAG_DAY4_REVIEWED_LINKS": "",
+        "RAG_DAY4_EVIDENCE_FINGERPRINT": "",
+        "RAG_DAY4_REMOTE_PINNED": "0",
+        "RAG_PR86_ERROR_MESSAGE_EXPANSION": "0",
+        "RAG_DAY4_COMPOUND_CONTEXT": "1",
+        "RAG_DAY4_SCOPED_CONTEXT": "0",
+        "RAG_DAY4_COMPOSED_REASONING": "1",
+        "RAG_PR86_SCOPE_RULES": "0",
+        "RAG_DAY4_SOURCE_SCOPE": "1",
+        "RAG_DAY4_COMPACT_VERIFIED": "1",
+        "RAG_DAY4_INTEGRATION": "1",
+        "RAG_DAY4_CLAIM_RECOVERY": "1",
+        "RAG_DAY4_FAST_RECOVERY": "0",
+        "RAG_DAY4_DERIVED_REASONING": "1",
+        "RAG_DAY4_CONDITION_REASONING": "1",
+        "RAG_DAY4_TYPED_TABLES": "1",
+        "RAG_DAY4_LEXICAL_COVERAGE": "0"
+      },
+      "usage": "isolated development/smoke candidate only; not equivalent to PR101 historical bundle-on evaluation"
+    }
+  },
+  "bundle_gate": {
+    "required_env": [
+      "RAG_DAY4_STRUCTURE_RECORDS",
+      "RAG_DAY4_REVIEWED_LINKS",
+      "RAG_DAY4_EVIDENCE_FINGERPRINT"
+    ],
+    "all_or_none": true,
+    "validated_bundle_values": null,
+    "old_day4_pin_reusable_for_v3": false,
+    "requires_runtime_manifest": true,
+    "requires_fingerprint_match": true,
+    "remote_backend_requires_separate_verification": true
+  },
+  "evaluation": {
+    "fixed_sets": [
+      {
+        "path": "data/questions.json",
+        "count": 10,
+        "git_blob": "adea1f750b065d500465673e664dad6186d6767b"
+      },
+      {
+        "path": "data/questions_readiness_dev_v2.json",
+        "count": 10,
+        "git_blob": "6d8ef8ae920309f8dba0725171349594a0485fb0"
+      },
+      {
+        "path": "data/questions_qsg_draft_v1.json",
+        "count": 15,
+        "git_blob": "599854743404f2ce85b1f5d5209bc769b7468491"
+      },
+      {
+        "path": "data/questions_self_spec_v1.json",
+        "count": 29,
+        "git_blob": "f8e7a9c5a99392254e4df7aff60f26896f57ff47"
+      }
+    ],
+    "additional_team_snapshots": [
+      "day3-integrated30",
+      "day3-advanced30",
+      "day4-reasoning30",
+      "Day5_internal_eval_100",
+      "fixed 30 SDK token set"
+    ],
+    "additional_snapshots_verified": false,
+    "pair_same_question_sha_and_gold": true,
+    "pair_same_corpus_and_backend": true,
+    "real_search_separate_from_rank_replay": true,
+    "paid_api_approved": false
+  },
+  "status": {
+    "code_basis": "fixed",
+    "settings_static_check": "passed",
+    "full_pytest": "not_run",
+    "actual_runtime_manifest": "not_observed",
+    "v3_index": "not_verified",
+    "formal_scoring_notice": "reference_only",
+    "production": "HOLD"
+  }
+}

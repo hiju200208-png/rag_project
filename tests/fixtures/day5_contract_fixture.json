@@ -1,0 +1,89 @@
+{
+  "synthetic": true,
+  "note": "합성 ID와 값만 사용. 실제 PDF, 정답, 운영 청크 없음.",
+  "requirements": [
+    {
+      "requirement_id": "R1",
+      "source_kind": "brochure",
+      "source_policy": "explicit",
+      "allowed_document_ids": [
+        "BRO-INKJET-T830"
+      ],
+      "requested_unit": "ipm"
+    },
+    {
+      "requirement_id": "R2",
+      "source_kind": "manual",
+      "source_policy": "explicit",
+      "allowed_document_ids": [
+        "MAN-INKJET-CVT830"
+      ]
+    }
+  ],
+  "search": [
+    {
+      "requirement_id": "R1",
+      "stage": "search",
+      "state": "complete",
+      "candidate_chunk_ids": [
+        "mock-bro-value",
+        "mock-bro-note"
+      ],
+      "required_chunk_ids": [
+        "mock-bro-value",
+        "mock-bro-note"
+      ],
+      "available_chunk_ids": [
+        "mock-bro-value",
+        "mock-bro-note"
+      ],
+      "matched_record_ids": [
+        "mock-record"
+      ],
+      "reason": "verified_group_found"
+    },
+    {
+      "requirement_id": "R2",
+      "stage": "search",
+      "state": "missing",
+      "missing_facets": [
+        "procedure"
+      ],
+      "reason": "no_confirmed_evidence"
+    }
+  ],
+  "context": [
+    {
+      "requirement_id": "R1",
+      "stage": "context",
+      "state": "partial",
+      "candidate_chunk_ids": [
+        "mock-bro-value",
+        "mock-bro-note"
+      ],
+      "required_chunk_ids": [
+        "mock-bro-value",
+        "mock-bro-note"
+      ],
+      "available_chunk_ids": [
+        "mock-bro-value"
+      ],
+      "matched_record_ids": [
+        "mock-record"
+      ],
+      "missing_facets": [
+        "footnote"
+      ],
+      "reason": "required_chunk_not_in_context"
+    },
+    {
+      "requirement_id": "R2",
+      "stage": "context",
+      "state": "missing",
+      "missing_facets": [
+        "procedure"
+      ],
+      "reason": "no_confirmed_evidence"
+    }
+  ]
+}
