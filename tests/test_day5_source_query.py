@@ -271,3 +271,23 @@ def test_ambiguous_model_item_pairs_never_authorize_search(q):
     assert a.requirements and not a.legacy_passthrough
     assert all(r.source.source_policy == "unresolved" and r.source.allowed_document_ids is None
                for r in a.requirements)
+
+
+@pytest.mark.parametrize("condition", [
+    "A4가 아닌 용지의 양면", "A4 제외한 용지의 양면", "양면이 아닌",
+    "A4 양면이 아닌", "A4 말고 Letter 양면", "A4 이외 용지의 양면",
+    "not A4 양면", "A4를 사용하지 않는 양면", "Letter 없이 A4 양면",
+])
+def test_excluded_measurement_never_becomes_positive(condition):
+    result = run(f"MFC-L2805DW 설명서 기준 {condition} 인쇄 속도 ipm")
+    assert result.reasons
+    assert result.requirements
+    assert all(r.source.source_policy == "unresolved" for r in result.requirements)
+
+
+def test_positive_measurement_comparison_still_resolved():
+    result = run("MFC-L2805DW 설명서 기준 A4와 Letter 양면 인쇄 속도 각각 ipm")
+    assert not result.reasons
+    assert len(result.requirements) == 2
+    assert [set(r.requirement.conditions) for r in result.requirements] == [
+        {"A4", "양면"}, {"Letter", "양면"}]

@@ -11,7 +11,7 @@ from src.retrieval.corpus import ChunkStore
 from src.retrieval.source_handoff import rehearse_source_handoff
 from src.retrieval.source_query import SourceQuery
 from src.retrieval.source_search import ScopedSearch, search_requirement_with
-from src.retrieval.source_specs import ReviewedSpecBinding, SpecSelection
+from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, SpecSelection
 from src.retrieval.structure_loader import Bundle
 
 
@@ -30,6 +30,7 @@ def prepare_source_consumer_candidate(
     analysis: SourceQuery, *, bindings: Mapping[str, ReviewedSpecBinding],
     bundle: Bundle, store: ChunkStore, ready_document_ids: Collection[str],
     bm25, vector, embed: Callable[[str], np.ndarray], max_chunks: int, k: int = 20,
+    pin: EvidencePin | None = None,
 ) -> SourceConsumerCandidate:
     """Exercise actual scoped ranking and exact groups with injected dependencies.
 
@@ -41,7 +42,7 @@ def prepare_source_consumer_candidate(
     if type(max_chunks) is not int or max_chunks < 1 or type(k) is not int or not 1 <= k <= 20:
         raise ValueError("invalid source consumer budget")
     offline = rehearse_source_handoff(analysis, bindings=bindings, bundle=bundle,
-              store=store, ready_document_ids=ready_document_ids, context_chunks=())
+              store=store, ready_document_ids=ready_document_ids, context_chunks=(), pin=pin)
     ranks, selections, search = [], [], []
     chosen = {}
     for scoped, sel, prior in zip(analysis.requirements, offline.selections, offline.search, strict=True):

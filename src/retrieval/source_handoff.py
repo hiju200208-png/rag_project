@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from src.common.schemas import Chunk, RequirementEvidence
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.source_query import SourceQuery
-from src.retrieval.source_specs import ReviewedSpecBinding, SpecSelection, select_spec
+from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, SpecSelection, select_spec
 from src.retrieval.structure_loader import Bundle
 
 
@@ -22,7 +22,8 @@ class OfflineSourceHandoff:
 def rehearse_source_handoff(analysis: SourceQuery, *,
                             bindings: Mapping[str, ReviewedSpecBinding], bundle: Bundle,
                             store: ChunkStore, ready_document_ids: Collection[str],
-                            context_chunks: Sequence[Chunk]) -> OfflineSourceHandoff:
+                            context_chunks: Sequence[Chunk],
+                            pin: EvidencePin | None = None) -> OfflineSourceHandoff:
     """Keep independent source groups; check actual context, never activate API.
 
     This prepares a mock/review consumer handoff only. Actual runtime search,
@@ -44,7 +45,7 @@ def rehearse_source_handoff(analysis: SourceQuery, *,
         rid = scoped.requirement.requirement_id
         sel = (SpecSelection(rid, "unresolved", "query_analysis_unresolved") if analysis.reasons else
                select_spec(scoped, bindings.get(rid), bundle=bundle, store=store,
-                           ready_document_ids=ready_document_ids))
+                           ready_document_ids=ready_document_ids, pin=pin))
         selections.append(sel)
         if sel.group is None:
             for stage, output in (("search", search), ("context", context)):
