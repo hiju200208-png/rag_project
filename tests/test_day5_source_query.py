@@ -123,3 +123,19 @@ def test_legacy_manual_lookup_never_selects_brochure(monkeypatch):
 def test_registered_suffixless_outside_only():
     assert recognize("DCP-T236", target_codes=[], outside_codes=["DCP-T236"]).outside == ("DCP-T236",)
     assert recognize("DCP-T830", target_codes=["DCP-T830DW"], outside_codes=[]).incomplete == ("DCP-T830",)
+
+def test_no_source_procedure_keeps_legacy():
+    q = "DCP-T830DW 화면에서 양면 인쇄 설정"
+    a = run(q)
+    assert a.legacy_passthrough and a.legacy == analyze(q)
+
+
+def test_conditions_with_korean_particle():
+    a = assert_explicit("DCP-T830DW 브로슈어 기준 ESAT는 인쇄 속도가 몇 ipm",
+                        "brochure", "BRO-INKJET-T830")
+    assert "ESAT" in a.requirements[0].requirement.conditions
+
+
+def test_condition_must_not_leak_across_items():
+    a = run("DCP-T830DW 브로슈어 기준 흑백 인쇄 속도와 해상도")
+    assert a.reasons == ("ambiguous_measurement_item",)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Callable
+from collections.abc import Callable
 
 from src.common.config import document_kind, documents_for_model
 from src.common.model_recognition import recognize
@@ -25,7 +25,7 @@ _JOIN = re.compile(
     re.IGNORECASE,
 )
 _MEASURE = (
-    ("mode", "ESAT", r"\bESAT\b"),
+    ("mode", "ESAT", r"(?<![A-Za-z0-9])ESAT(?![A-Za-z0-9])"),
     ("mode", "에코 모드", r"에코\s*모드|\bECO\s*MODE\b"),
     ("mode", "저소음 모드", r"저소음\s*모드"),
     ("mode", "일반 모드", r"일반\s*모드"),
@@ -110,7 +110,7 @@ def analyze_sources(question: str, *, documents: list[dict],
     global_scope = recognize_scope(question)
     marks = bool(_SOURCE.search(question))
     measure = _conditions(question)
-    if not marks and not measure:
+    if not marks and not (measure and "spec" in legacy.question_intents):
         return SourceQuery(legacy, tuple(ScopedRequirement(r, RequirementSource(
             requirement_id=r.requirement_id, source_policy="any")) for r in legacy.requirements),
             legacy_passthrough=True)
@@ -156,7 +156,7 @@ def analyze_sources(question: str, *, documents: list[dict],
                 kind = marker.lastgroup
         conditions = _conditions(body)
         alternatives = [axis for axis, values in conditions.items() if len(values) > 1]
-        units = list(dict.fromkeys(m.group().lower() for m in _UNIT.finditer(body)))
+        units = list(dict.fromkeys(m.group() for m in _UNIT.finditer(body)))
         # Only expand a single explicit comparison axis. Do not guess cross products.
         if len(alternatives) > 1 or (alternatives and not re.search(r"각각|비교|차이", body)):
             return blocked("ambiguous_measurement_binding")
@@ -168,7 +168,7 @@ def analyze_sources(question: str, *, documents: list[dict],
         if not analysis.requirements:
             return blocked("empty_source_requirement")
         items = {r.item for r in analysis.requirements}
-        if alternatives and (len(items) != 1 or None in items):
+        if conditions and any("spec" in r.intents or "numeric_range" in r.intents for r in analysis.requirements) and (len(items) != 1 or None in items):
             return blocked("ambiguous_measurement_item")
         if alternatives and not all("spec" in r.intents or "numeric_range" in r.intents for r in analysis.requirements):
             return blocked("measurement_not_specification")

@@ -190,3 +190,5 @@ uv run pytest -q -p no:cacheprovider
 ### STEP 2 독립 후보: source_query.analyze_sources
 
 사용법: `analyze_sources(question, documents=official_metadata["documents"])` → SourceQuery. 공식 적용 문서 목록은 호출자가 전달한다(현재 v3는 #104 비활성 등록 후보). 반환 legacy는 기존 B03 진단, requirements는 Requirement + RequirementSource의 쌍. 출처 없는 일반 질문은 legacy_passthrough=True로 원래 요구사항을 보존한다. 단일 명시 출처, 여러 문서의 공통 항목, 접속어로 분리된 문서별 질문, 단일 비교 조건 축(ESAT/에코, A4/Letter 등)을 지원한다. 출처/모델/조건/단위 결합이 모호하면 reasons와 unresolved를 반환하며 무제한 검색으로 연결하면 안 된다. []는 공식 적용 문서 없음, 실제 색인 준비 여부와 구분한다. 검색/생성 호출부는 미연결. 다중 조건 축, 복잡한 자연어 문장 및 실제 신규 자료 검색은 후속 테스트와 팀 리뷰 필요.
+
+출처 없는 일반 절차는 그대로 legacy passthrough. 명시 측정 조건이 있는 사양 질문만 별도 해석하며 복수 항목과 조건의 대응을 확정할 수 없으면 보류한다. 단위 표기는 질문의 원문 그대로 유지한다.
