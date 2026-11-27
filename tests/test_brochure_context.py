@@ -27,6 +27,10 @@ def test_dimension_comparison_preserves_guide_and_requires_unique_rows():
         return include_rows(query, [A, B], [guide], [guide], cap=cap, store=ChunkStore(corpus))
     assert resolve(question, [a, b, paper]) == [guide, a, b]
     assert resolve(question, [a, b, paper], cap=2) == [guide]
+    extra = row("BRO-TEST", 6, "용지함: 2개", [A, B], "table_row")
+    bounded = include_rows(question, [A, B], [guide], [guide, paper, extra],
+                           cap=3, store=ChunkStore([a, b, paper, extra]))
+    assert bounded == [guide, a, b]
     assert resolve(question, [a, paper]) == [guide]
     shared = row("BRO-TEST", 5, "제품 크기: 30 x 42 x 12 cm", [A, B], "table_row")
     assert resolve(question, [shared]) == [guide, shared]

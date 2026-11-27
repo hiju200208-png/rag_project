@@ -14,7 +14,7 @@ _SIZE_ROW = re.compile(
 
 
 def include_dimensions(clause, models, chunks, store, cap):
-    if len(models) < 2 or len(chunks) >= cap or not _AXES.search(clause):
+    if len(models) < 2 or len(chunks) > cap or not _AXES.search(clause):
         return chunks
     if store is None:
         from src.retrieval import runtime
@@ -30,4 +30,14 @@ def include_dimensions(clause, models, chunks, store, cap):
         required[row.chunk_id] = row
     present = {row.chunk_id for row in chunks}
     missing = [row for cid, row in required.items() if cid not in present]
-    return [*chunks, *missing] if len(chunks) + len(missing) <= cap else chunks
+    excess = len(chunks) + len(missing) - cap
+    if excess <= 0:
+        return [*chunks, *missing]
+    # Preserve the leading result, other source types, and any linked footnotes.
+    replaceable = [i for i in range(len(chunks) - 1, 0, -1)
+                   if chunks[i].document_id.startswith("BRO-") and chunks[i].chunk_type == "table_row"
+                   and chunks[i].chunk_id not in required]
+    if len(replaceable) < excess:
+        return chunks
+    removed = set(replaceable[:excess])
+    return [row for i, row in enumerate(chunks) if i not in removed] + missing
