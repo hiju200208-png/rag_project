@@ -10,6 +10,7 @@ from src.common.schemas import Chunk, RequirementEvidence
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.source_handoff import rehearse_source_handoff
 from src.retrieval.source_query import SourceQuery
+from src.retrieval.source_quarantine import quarantined_ids
 from src.retrieval.source_search import ScopedSearch, search_requirement_with
 from src.retrieval.source_specs import EvidencePin, ReviewedSpecBinding, SpecSelection
 from src.retrieval.structure_loader import Bundle
@@ -52,6 +53,12 @@ def prepare_source_consumer_candidate(
             ranks.append(None)
             selections.append(sel)
             search.append(prior)
+            continue
+        if quarantined_ids(store, sel.group.anchor_chunk_ids):
+            ranks.append(None)
+            selections.append(SpecSelection(rid,"unresolved","quarantined_source_observation"))
+            search.append(RequirementEvidence(requirement_id=rid,stage="search",state="unresolved",
+                reason="quarantined_source_observation"))
             continue
         ranked = search_requirement_with(scoped, ready_document_ids=ready_document_ids,
                  store=store, bm25=bm25, vector=vector, embed=embed, k=k)

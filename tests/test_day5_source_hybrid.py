@@ -447,3 +447,35 @@ def test_new_unresolved_cases_never_search(execute_source_query, question):
     a, results, bm, col = execute_source_query(question, [BRO, MAN], no_embed=True)
     assert a.reasons and results and all(r.state == "unresolved" and not r.hits for r in results)
     assert not bm.calls and not col.calls
+
+
+def test_raw_observation_excluded_before_fusion_with_vector_backfill(monkeypatch,mock_config):
+    # synthetic section marker from the data generator; no private text or IDs.
+    s=store()
+    s.get("valid-a").section="제품 브로슈어 사양표 > '-' 표시 항목"
+    bm=Lexical()
+    v=VectorIndex(Collection())
+    out=search_requirement_with(scoped([BRO]),ready_document_ids=READY,
+        store=s,bm25=bm,vector=v,embed=embed,k=1)
+    assert [cid for cid,_ in out.hits]==["valid-b"]
+    assert bm.calls[0]=={"valid-b"}
+
+
+def test_quarantine_only_does_not_embed(mock_config):
+    s=store()
+    for cid in ("valid-a","valid-b"):
+        s.get(cid).section="제품 브로슈어 사양표 > '-' 표시 항목"
+    out=search_requirement_with(scoped([BRO]),ready_document_ids=READY,
+        store=s,bm25=Lexical(),vector=VectorIndex(Collection()),
+        embed=lambda _:pytest.fail("no eligible candidates"),k=1)
+    assert out.reason=="only_quarantined_observations" and not out.hits
+
+
+def test_quarantine_backfill_remote(monkeypatch,mock_config):
+    s=store()
+    s.get("valid-a").section="제품 브로슈어 사양표 > '-' 표시 항목"
+    v,calls=fake_remote(monkeypatch)
+    out=search_requirement_with(scoped([BRO]),ready_document_ids=READY,
+        store=s,bm25=Lexical(),vector=v,embed=embed,k=1)
+    assert [cid for cid,_ in out.hits]==["valid-b"]
+    assert calls[0][1][-1]==2

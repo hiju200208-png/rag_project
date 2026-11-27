@@ -13,6 +13,7 @@ from src.retrieval.bm25 import BM25Index
 from src.retrieval.corpus import ChunkStore
 from src.retrieval.source_query import ScopedRequirement
 from src.retrieval.source_spec_query import query_for_requirement
+from src.retrieval.source_quarantine import quarantined_ids
 from src.retrieval.vector import VectorIndex
 
 SearchState = Literal["candidates", "missing", "not_applicable", "not_ready", "unresolved"]
@@ -73,9 +74,14 @@ def search_requirement_with(
     if k <= 0 or not req.clause.strip():
         return result("unresolved", "empty_query_or_budget")
 
+    # Raw observation rows are neither original evidence nor reviewed facts.
+    excluded = quarantined_ids(store, allowed)
+    if allowed <= excluded:
+        return result("missing", "only_quarantined_observations", searched=ready, unready=unready)
     # Reuse existing ranker and its spec-section list; do not add a new engine.
+    kwargs = {"excluded_chunk_ids": excluded} if excluded else {}
     hits = _search_one(query_for_requirement(scoped), "B_hybrid", models, store, bm25, vector, embed,
-                       document_ids=ready)[:min(k, 20)]
+                       document_ids=ready, **kwargs)[:min(k, 20)]
     # Keep the existing procedure first-step guard inside the same scope.
     from src.common.config import RETRIEVAL
     step = RETRIEVAL["B_hybrid"].get("procedure_first_step") or {}
@@ -83,6 +89,8 @@ def search_requirement_with(
         hits = ensure_first_step(hits, store, int(step["window"]), min(k, 20))
     if any(cid not in allowed for cid, _ in hits):
         raise RetrievalError("source/model scope violated during candidate selection")
+    # The first-step guard may reintroduce a row; enforce final admission too.
+    hits = [(cid, score) for cid, score in hits if cid not in excluded]
     if hits:
         reason = "ranked_not_verified_partial_source_availability" if unready else "ranked_not_verified"
         return result("candidates", reason, hits, searched=ready, unready=unready)

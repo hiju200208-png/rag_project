@@ -138,3 +138,12 @@ def test_packet_rejects_unreviewed_record_in_complete_group(prepared,monkeypatch
     with pytest.raises(ValueError,match="reviewed record"):
         prepare_generation_packet(changed,render_context=render_chunks,render_prompt=render_full,
             estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)
+
+
+def test_packet_rejects_quarantined_observation_even_if_ranked(prepared,monkeypatch):
+    out,_=run(prepared,monkeypatch)
+    chunk=out.chunks[1].model_copy(update={"section":"제품 브로슈어 사양표 > '-' 표시 항목"})
+    out=replace(out,chunks=(out.chunks[0],chunk,*out.chunks[2:]))
+    with pytest.raises(ValueError,match="quarantined observation"):
+        prepare_generation_packet(out,render_context=render_chunks,render_prompt=render_full,
+            estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)

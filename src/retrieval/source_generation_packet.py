@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from src.retrieval.source_rendered import pack_rendered_source_candidate, verify_final_render
+from src.retrieval.source_quarantine import is_quarantined_observation
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,8 @@ def _reviewed_group(scoped, evidence, selection, lookup):
 
 
 def _contract(candidate):
+    if any(is_quarantined_observation(c) for c in candidate.chunks):
+        raise ValueError("quarantined observation cannot enter generation context")
     lookup = {c.chunk_id:c for c in candidate.chunks}
     if len(lookup) != len(candidate.chunks):
         raise ValueError("duplicate context chunks")
