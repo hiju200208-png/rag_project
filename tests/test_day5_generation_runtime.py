@@ -98,3 +98,43 @@ def test_invalid_candidate_vectors_do_not_write(tmp_path,index_args,fault):
     with pytest.raises(ValueError):
         build_isolated_index(out,**index_args)
     assert not out.exists()
+
+
+def test_packet_exposes_exact_fact_and_linked_note_not_entire_cell(prepared,monkeypatch):
+    out,_=run(prepared,monkeypatch)
+    packet=prepare_generation_packet(out,render_context=render_chunks,render_prompt=render_full,
+        estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)
+    rows=json.loads(packet.requirements_json)
+    b=rows[1]["reviewed_group"]
+    group=out.selections[1].group
+    assert b["root_record_id"]==group.fact.record_id
+    root=next(r for r in b["records"] if r["record_id"]==b["root_record_id"])
+    note=next(r for r in b["records"] if r["content_type"]=="footnote")
+    assert "evidence_text" not in root
+    assert root["value_text"]==group.fact.value_text and root["unit"]==group.fact.unit
+    assert root["condition_text"]==group.fact.condition_text
+    assert root["source_pages"]==[2] and note["source_pages"]==[1]
+    assert note["anchor_chunk_ids"]==["note"]
+    assert any(e["from_record_id"]==root["record_id"] and e["to_record_id"]==note["record_id"]
+               for e in b["relations"])
+
+
+def test_packet_does_not_expose_unadmitted_atom(prepared,monkeypatch):
+    out,_=run(prepared,monkeypatch,max_chunks=2)
+    packet=prepare_generation_packet(out,render_context=render_chunks,render_prompt=render_full,
+        estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)
+    rows=json.loads(packet.requirements_json)
+    assert rows[0]["reviewed_group"] is not None
+    assert rows[1]["evidence"]["state"]!="complete"
+    assert rows[1]["reviewed_group"] is None
+
+
+def test_packet_rejects_unreviewed_record_in_complete_group(prepared,monkeypatch):
+    out,_=run(prepared,monkeypatch)
+    selection=out.selections[1];group=selection.group
+    root=replace(group.fact,verified=False)
+    records=tuple(root if r.record_id==root.record_id else r for r in group.records)
+    changed=replace(out,selections=(out.selections[0],replace(selection,group=replace(group,fact=root,records=records))))
+    with pytest.raises(ValueError,match="reviewed record"):
+        prepare_generation_packet(changed,render_context=render_chunks,render_prompt=render_full,
+            estimate_tokens=lambda s:len(s.encode()),max_prompt_tokens=30000)
