@@ -14,8 +14,9 @@ from typing import ParamSpec, TypeVar
 P = ParamSpec("P")
 T = TypeVar("T")
 DIRECT_SOURCE_POLICIES = frozenset({
+    "repeated_mark_procedure", "platen_cleaning",
     "typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
-    "scoped_original", "requirement_bm25", "adf_copy",
+    "scoped_original", "requirement_bm25", "adf_copy", "paper_loading_face",
 })
 
 

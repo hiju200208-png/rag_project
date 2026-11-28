@@ -18,7 +18,8 @@ from functools import lru_cache, partial
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
-from src.generation import copy_rate_operands, duplex_scan_workload, fcot_comparison, rate_statements, setting_boundaries
+from src.generation import repeated_mark_procedure
+from src.generation import copy_rate_operands, duplex_scan_workload, fax_reduction, fcot_comparison, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -2169,6 +2170,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if candidate:
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
+        mark_procedure = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
+            pitch = repeated_mark_procedure.requested_pitch(question, requested_models)
+            if pitch:
+                from src.retrieval import runtime
+                candidate = repeated_mark_procedure.certify(pitch, requested_models[0], ranked[:20], runtime.store().all())
+                if (candidate and len(candidate.chunks) <= context_limit
+                        and len(render(candidate.chunks).encode()) <= len(render(chunks).encode())):
+                    mark_procedure = candidate
+                    chunks = candidate.chunks
+                    selection = integration.ContextSelection(tuple(chunks), "repeated_mark_procedure", "model_section")
         scan_workload = None
         first_copy = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids
@@ -2198,6 +2211,32 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         chunks = direct
                         first_copy = comparison
                         selection = integration.ContextSelection(tuple(chunks), "first_copy_comparison", "ranked_inputs_certified")
+        from src.generation import platen_cleaning
+        platen = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)
+                and platen_cleaning.requested(question, requested_models)):
+            from src.retrieval import runtime
+            plan = platen_cleaning.certify(requested_models[0], ranked[:20], runtime.store().all())
+            plan_context = render(plan.chunks) if plan else ""
+            if (plan and len(plan.chunks) <= context_limit and all(c.text in plan_context for c in plan.chunks)
+                    and len(plan_context.encode()) <= len(render(chunks).encode())):
+                chunks = list(plan.chunks)
+                platen = plan
+                selection = integration.ContextSelection(tuple(chunks), "platen_cleaning", "linked_model_procedure")
+        loading_face = None
+        if GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids:
+            from src.generation import paper_loading_face
+            bindings = paper_loading_face.bindings(question, requested_models)
+            if bindings:
+                from src.retrieval import runtime
+                proof = paper_loading_face.certify(bindings, runtime.store().all(), ids[:20])
+                if (proof and len(proof.chunks) <= context_limit
+                        and len(render(proof.chunks).encode()) <= len(render(chunks).encode())
+                        and _claims_are_grounded(proof.text, requested_models, proof.chunks, question=question)):
+                    chunks = list(proof.chunks)
+                    selection = integration.ContextSelection(tuple(chunks), "paper_loading_face", "model_input_direction")
+                    loading_face = proof
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
@@ -2245,6 +2284,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 target=GENERATION["day4_input_target_tokens"]))
 
         def repair_text(text: str, phase: str) -> str:
+            if platen:
+                repaired = platen.repair(text, {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY})
+                if repaired != text and _claims_are_grounded(repaired, requested_models, chunks, question=question):
+                    return repaired
+            if loading_face:
+                return loading_face.repair(text)
+            if mark_procedure and _claims_are_grounded(text, requested_models, chunks, question=question):
+                completed = mark_procedure.complete(text)
+                if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
+                    return completed
             if first_copy is not None:
                 qualified = first_copy.repair(text)
                 if qualified != text:
@@ -2339,6 +2388,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     telemetry.record_generation_draft(phase, response.text, normalized,
                                                       insufficient=_is_insufficient(normalized))
                 normalized = repair_text(normalized, phase)
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and response.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}
+                        and normalized.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}):
+                    procedure = fax_reduction.recover(question, requested_models, chunks, context_text)
+                    if procedure and _claims_are_grounded(procedure, requested_models, chunks, question=question):
+                        normalized = procedure
                 if (integration.enabled() and GENERATION.get("day4_derived_reasoning")
                         and derived_reasoning.pure_unknown(normalized)):
                     normalized = INSUFFICIENT_MARKER
