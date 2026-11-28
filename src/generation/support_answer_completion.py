@@ -1,0 +1,199 @@
+"""Fill verifiable manual or brochure omissions in already cited support answers."""
+import re
+from decimal import Decimal
+
+from src.common.model_codes import recognition
+from src.generation.derived_reasoning import _eligible, _fmt
+
+_REF = re.compile(r"\[(?:MAN|BRO|QSG)-[^\[\]\s]+#p\d+#\d+\]")
+_NOISE = re.compile(r"소음 수준\s*\(\s*인쇄\s*/\s*저소음 인쇄\s*\):\s*LpAm\s*=\s*"
+                    r"(\d{1,3}(?:\.\d+)?) dB\(A\)\s*/\s*(\d{1,3}(?:\.\d+)?) dB\(A\)")
+_FAX = re.compile(r"전송 속도:\s*약\s*(\d{1,3}(?:\.\d+)?)\s*초\s*\(\s*ITU-T 테스트 차트\s*,\s*표준 해상도\s*,\s*JBIG\s*\)")
+_MAC = re.compile(r"macOS\s*v?(\d{1,2})(?![\d.])", re.IGNORECASE)
+_DENIAL = re.compile(r"없|않|아닙|아니|못|불가|불명|미기재|어렵|알 수 없|같습니다|동일합니다|차이\s*없")
+
+
+def _intent(q):
+    if (re.search(r"AirPrint|iPrint\s*&\s*Scan", q, re.IGNORECASE) and _MAC.search(q)
+            and re.search(r"\bdocx\b|워드\s*문서", q, re.IGNORECASE)):
+        return "mac_print"
+    if "인쇄" in q and re.search(r"말려|말림|말립니다|말리고", q) and "용지" in q:
+        return "curl"
+    if "봉투" in q and re.search(r"구김|구겨", q) and "레버" in q:
+        return "envelope"
+    if "특수 청소" in q and "잉크" in q and re.search(r"바로|잔량|부족|안전|괜찮|채우", q):
+        return "head"
+    if "소음" in q and "인쇄" in q and re.search(r"차이|줄어|감소", q) and not re.search(r"%|퍼센트|음압비|몇 배", q):
+        return "noise"
+    if "팩스" in q and "전송" in q and re.search(r"몇\s*초|시간|걸리", q):
+        return "fax"
+    return None
+
+
+def requested(question, models):
+    if len(models) != 1 or not _intent(question):
+        return False
+    scope = recognition(question)
+    return scope.safe_to_apply and scope.targets == tuple(models)
+
+
+def _only(rows):
+    rows = list(rows)
+    return rows[0] if len(rows) == 1 else None
+
+
+def _mac_print(q, model, text, cited, corpus):
+    # The app's format limit and macOS AirPrint are different print paths.
+    note = _only(c for c in cited if c.chunk_type == "footnote" and c.document_id.startswith("BRO-")
+                 and "애플리케이션 인쇄는 PDF/JPG/BMP/PNG 파일 형식만 지원합니다" in c.text)
+    setup = _only(c for c in cited if c.chunk_type == "procedure" and "AirPrint(macOS)를 사용하기 전에" in (c.section or "")
+                  and "사용 팝업 메뉴" in c.text)
+    if not note or not setup or ".docx" not in text.lower() or not re.search(r"Word|워드", text, re.IGNORECASE):
+        return None
+    version = _MAC.search(q)[1]
+    os_row = _only(c for c in corpus if _eligible(c, model) and c.document_id == note.document_id
+                   and c.version == note.version and c.source_url == note.source_url and c.chunk_type == "table_row"
+                   and c.text.startswith("지원되는 운영 체제:") and note.chunk_id + "]" in c.text
+                   and any(version in match.split("/") for match in re.findall(r"macOS v(\d+(?:/\d+)*)", c.text)))
+    print_steps = _only(c for c in corpus if _eligible(c, model) and c.document_id == setup.document_id
+                        and c.version == setup.version and c.source_url == setup.source_url
+                        and c.chunk_type == "procedure" and (c.section or "").endswith("AirPrint(macOS)를 사용하여 인쇄")
+                        and all(s in c.text for s in ("인쇄 절차는 응용 프로그램별로 다를 수", "파일 메뉴",
+                                                      "프린터 팝업", "원하는 옵션을 선택", "프린트을 클릭")))
+    if not os_row or not print_steps:
+        return None
+    lines = text.splitlines()
+    declined = [idx for idx,line in enumerate(lines) if re.search(r"Word|워드",line,re.IGNORECASE)
+                and re.search(r"나와 있지|확인할 수 없|기재되지|명시되지",line)
+                and re.search(r"메뉴|조작|순서|단계",line)]
+    if len(declined) != 1:
+        return None
+    lines[declined[0]] = (f"이 제품의 지원 운영 체제에는 macOS {version}도 포함됩니다. [{os_row.chunk_id}] "
+                          f"Word 등 문서를 열 수 있는 앱에서 파일 > 프린트를 선택하고, AirPrint 프린터 목록에서 "
+                          f"제품을 선택한 뒤 인쇄 옵션을 지정하고 프린트를 누릅니다. 설명서의 예시는 Safari이며 "
+                          f"메뉴 표시는 앱에 따라 다를 수 있습니다. [{print_steps.chunk_id}]")
+    return "\n".join(lines), [os_row, print_steps]
+
+
+def _curl(text, cited):
+    row = _only(c for c in cited if c.chunk_type == "table_row" and "인쇄 품질 개선" in (c.section or "")
+                and re.search(r"후면 커버\(페이스업 배지용지함\)를 열고 인쇄된 용지가 배지용지함으로 배출되도록 합니다\.\s*"
+                              r"(?:말리거나 구겨진 이미지: )?권장 인쇄 용지를 사용하지 않을 때는 프린터 드라이버에서 용지 말림 감소", c.text))
+    if not row or "용지 말림 감소" not in text or re.search(r"후면 커버|페이스업",text):
+        return None
+    lines = text.splitlines()
+    # In the two-column symptom table the parser can attach the following
+    # crease row's loading check to the preceding paper-curl row.
+    for i,line in enumerate(lines):
+        if re.fullmatch(r"\s*[-•]?\s*용지가?\s*(?:용지함에\s*)?올바르게 적재되었는지 확인합니다\.\s*",
+                        _REF.sub("",line).replace("**","")) and f"[{row.chunk_id}]" in line:
+            lines[i] = f"후면 커버(페이스업 배지용지함)를 열고 인쇄물이 그쪽으로 나오도록 합니다. [{row.chunk_id}]"
+            return "\n".join(lines)
+    return None
+
+
+def _envelope(text, cited):
+    row = _only(c for c in cited if c.chunk_type == "table_row" and "인쇄 품질 개선" in (c.section or "")
+                and re.search(r"토너 정착 향상 모드[^\n]+두꺼운 봉투를 선택합니다",c.text)
+                and "봉투 구김:" in c.text and "봉투 위치로 내려져" in c.text)
+    if not row or "내립" not in text and "내리" not in text:
+        return None
+    lines = text.splitlines()
+    kept = [line for line in lines if not (f"[{row.chunk_id}]" in line and "두꺼운 봉투" in line
+            and not re.search(r"정착|때에만|개선되지|조건|레버|후면|급지|올리|내리",line)
+            and re.search(r"선택|설정",line))]
+    return "\n".join(kept) if len(kept)!=len(lines) and kept else None
+
+
+def _cleaning(text, cited):
+    step = _only(c for c in cited if c.chunk_type == "procedure" and "프린트 헤드 청소" in (c.section or "")
+                 and "많은 양의 잉크를 소모" in c.text and "잉크 양이 부족한 상태에서 청소를 시작하면 제품이 손상될 수 있습니다" in c.text)
+    if not step or "절반" not in text or "여러 번" not in text:
+        return None
+    missing = []
+    if not re.search(r"잉크.{0,8}(?:많이|많은 양|다량)|많은 양의 잉크", text):
+        missing.append("특수 청소는 많은 양의 잉크를 소모합니다.")
+    if not re.search(r"손상|고장", text):
+        missing.append("잉크가 부족한 상태에서 시작하면 제품이 손상될 수 있습니다.")
+    return f"{text}\n{' '.join(missing)} [{step.chunk_id}]" if missing else None
+
+
+def _noise(text, cited):
+    matched = [(c, m) for c in cited if c.chunk_type == "table_row" and c.document_id.startswith("BRO-")
+               and "소음 수준" in (c.section or "") if (m := _NOISE.fullmatch(c.text.splitlines()[0]))]
+    if len(matched) != 1 or not ("저소음" in text and "일반" in text):
+        return None
+    row, values = matched[0]
+    normal, quiet = map(Decimal,values.groups())
+    if quiet >= normal:
+        return None
+    # Only add a missing difference. Keep correction of an already disputed
+    # measurement or a contradictory conclusion in the normal review path.
+    rest = _REF.sub("",text)
+    if _DENIAL.search(rest) or re.search(r"차이|감소량|감소폭|더\s*(?:큽|크다|큰)|증가", rest):
+        return None
+    for label, value in (("일반",normal),("저소음",quiet)):
+        rest, count = re.subn(rf"{label}\s*인쇄[^\n,;\d]{{0,28}}{re.escape(_fmt(value))}\s*dB(?:\(A\))?", "", rest,
+                              flags=re.IGNORECASE)
+        if count != 1:
+            return None
+    if re.search(r"\d\s*(?:dB|데시벨)|[+-]?\d+(?:\.\d+)?\s*(?:만큼|정도)\s*(?:줄|낮)",rest,re.IGNORECASE):
+        return None
+    difference = _fmt(normal-quiet)
+    return f"{text}\n저소음 인쇄의 소음 수준은 {_fmt(normal)} − {_fmt(quiet)} = {difference} dB만큼 낮습니다. [{row.chunk_id}]"
+
+
+def _fax(q, model, text, cited):
+    matched = [(c,m) for c in cited if c.chunk_type == "table_row" and c.document_id.startswith("BRO-")
+               and "팩스 기능" in (c.section or "") if (m := _FAX.fullmatch(c.text.strip()))]
+    rest = q.replace(model, "")
+    quantities = re.findall(r"(?<![\d.,~+−-])([1-9]\d{0,4})\s*(?:쪽|페이지)",rest)
+    # A nominal brochure time applies only to its measured test conditions.
+    # Allow the named standard conditions, but not a different or negated one.
+    conditions = re.sub(r"표준\s*해상도|ITU[- ]?T\s*테스트\s*차트|JBIG", "", q, flags=re.IGNORECASE)
+    if (len(matched)!=1 or len(quantities)!=1 or re.search(r"\d",re.sub(r"[1-9]\d{0,4}\s*(?:쪽|페이지)","",rest))
+            or not all(t in text for t in ("ITU-T","표준 해상도","JBIG"))
+            or re.search(r"해상도|화질|정밀|컬러|사진|스캔|코덱|코딩|압축|MH|MR|JPEG|ECM|bps|dpi|"
+                         r"제외|말고|아닌|아니|않|없이|이외|다른|대신|미사용|해제|비표준|실측|보장|"
+                         r"접속|준비\s*시간|재전송|속도가?\s*(?:다른|변)|통신\s*시간.*포함",
+                         conditions, re.IGNORECASE)):
+        return None
+    row, match = matched[0]
+    rate, pages = Decimal(match[1]), int(quantities[0])
+    total = _fmt(rate*pages)
+    plain = _REF.sub("",text)
+    if _DENIAL.search(plain) or re.search(r"총|합계|전체|모두|모든\s*페이지|\d+\s*(?:쪽|페이지)\s*(?:의|는|에|전송)", plain):
+        return None
+    times = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(초|분|시간)",plain)
+    if times and (len(times) != 1 or times[0][1] != "초" or Decimal(times[0][0]) != rate
+                  or not re.search(r"(?:전송\s*속도|페이지당|쪽당|한\s*(?:쪽|페이지))[^.!?\n]{0,45}\d",plain)):
+        return None
+    return (f"{text}\n사양의 페이지당 약 {_fmt(rate)}초를 적용하면 {pages}쪽의 페이지 전송 시간은 "
+            f"약 {total}초입니다. [{row.chunk_id}]")
+
+
+def repair(question, models, text, chunks, corpus):
+    if not requested(question, models) or not text:
+        return None
+    model = models[0]
+    cited = [c for c in chunks if _eligible(c, model) and f"[{c.chunk_id}]" in text]
+    if not cited:
+        return None
+    intent = _intent(question)
+    if intent == "mac_print":
+        result = _mac_print(question, model, text, cited, corpus)
+        if not result:
+            return None
+        body, additional = result
+        return body, list({c.chunk_id:c for c in [*chunks,*additional]}.values())
+    if intent == "curl":
+        body = _curl(text,cited)
+    elif intent == "envelope":
+        body = _envelope(text,cited)
+    elif intent == "head":
+        body = _cleaning(text,cited)
+    elif intent == "noise":
+        body = _noise(text,cited)
+    else:
+        body = _fax(question,model,text,cited)
+    return (body,chunks) if body else None

@@ -800,7 +800,7 @@ INDETERMINATE_RE = re.compile(
 ITEM_LABEL_RE = re.compile(r"^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?\*\*[^*\n]{1,60}\*\*\s*:?\s*")
 
 
-_SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
+_SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|쪽|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
 _MEASURE_ABSENCE = re.compile(
     r"(?:상한|하한|기준|주기|간격|횟수|소요\s*시간|시간|매수|분\s*수|수치|정량)"
     r".{0,50}(?:제시|지정|규정|명시|기재|정하|정해|확인|알)"
@@ -909,6 +909,8 @@ def _declines_only_requested_measure(question: str, text: str) -> bool:
     query = question[:matches[0].start()] + question[matches[0].end():]
     if _OTHER_REQUEST.search(query):
         return False
+    if matches[0][0].endswith(("페이지", "쪽", "장", "매")):
+        plain = re.sub(r"(?:페이지|쪽)\s*수", "매수", plain)
     return not _NUMERIC_ANSWER.search(plain) and bool(_MEASURE_ABSENCE.search(plain))
 
 
@@ -2443,6 +2445,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         and normalized == INSUFFICIENT_MARKER
                         and (response.text.strip() == INSUFFICIENT_MARKER or derived_reasoning.pure_unknown(response.text))):
                     initial_full_refusal = True
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and (initial_full_refusal or response.text.strip() == INSUFFICIENT_REPLY)
+                        and normalized.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}):
                     recovered_scan_time = scan_time_evidence.certify(question, requested_models, chunks)
                     if recovered_scan_time is not None:
                         normalized = recovered_scan_time
@@ -2510,6 +2515,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     def result_with_citations(text, evidence, status):
+        if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
+            from src.generation import lock_settings, operator_guidance, support_answer_completion
+            from src.retrieval import runtime
+
+            for procedure in (lock_settings, operator_guidance, support_answer_completion):
+                if procedure.requested(question, requested_models):
+                    proof = procedure.repair(question, requested_models, text, evidence, runtime.store().all())
+                    if proof is not None:
+                        repaired, sources = proof
+                        proved = _cited_chunks(repaired, sources)
+                        if proved and len(_within_runner_pages(proved)) == len(proved):
+                            text, evidence = repaired, sources
+                            break
         cited = _cited_chunks(text, evidence)
         runner_chunks = _within_runner_pages(cited)
         if integration.enabled():
@@ -2613,13 +2631,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         """Try a complete source-certified answer before spending a second generation."""
         if retry_count or initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):
             return None
-        from src.generation import inkjet_manual_answers, toner_duration, web_management
+        from src.generation import inkjet_manual_answers, toner_duration, troubleshooting_steps, web_management
         from src.retrieval import runtime
 
         evidence = chunks
         text = toner_duration.certify(question, requested_models, chunks)
         if text is None:
-            for procedure in (web_management, inkjet_manual_answers):
+            for procedure in (web_management, inkjet_manual_answers, troubleshooting_steps):
                 if procedure.requested(question, requested_models):
                     proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
                     if proof is not None:
