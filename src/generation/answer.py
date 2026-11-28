@@ -2227,8 +2227,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         manual_procedure = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
                 and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
-            from src.generation import fax_group_menus, packing_procedure
-            procedures = (("fax_group_menus", fax_group_menus), ("packing_procedure", packing_procedure))
+            from src.generation import fax_group_menus, packing_procedure, toner_fixing
+            procedures = (("fax_group_menus", fax_group_menus), ("packing_procedure", packing_procedure),
+                          ("toner_fixing", toner_fixing))
             matches = [(policy, module) for policy, module in procedures if module.requested(question, requested_models)]
             if len(matches) == 1:
                 from src.retrieval import runtime
