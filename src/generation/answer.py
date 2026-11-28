@@ -2224,6 +2224,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 chunks = list(plan.chunks)
                 platen = plan
                 selection = integration.ContextSelection(tuple(chunks), "platen_cleaning", "linked_model_procedure")
+        manual_procedure = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
+            from src.generation import fax_group_menus, packing_procedure
+            procedures = (("fax_group_menus", fax_group_menus), ("packing_procedure", packing_procedure))
+            matches = [(policy, module) for policy, module in procedures if module.requested(question, requested_models)]
+            if len(matches) == 1:
+                from src.retrieval import runtime
+                policy, module = matches[0]
+                plan = module.certify(requested_models[0], ranked[:20], runtime.store().all())
+                if (plan and len(plan.chunks) <= context_limit
+                        and len(render(plan.chunks).encode()) <= len(render(chunks).encode())):
+                    manual_procedure = plan
+                    chunks = list(plan.chunks)
+                    selection = integration.ContextSelection(tuple(chunks), policy, "model_specific_procedure")
         loading_face = None
         if GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids:
             from src.generation import paper_loading_face
@@ -2288,6 +2303,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 repaired = platen.repair(text, {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY})
                 if repaired != text and _claims_are_grounded(repaired, requested_models, chunks, question=question):
                     return repaired
+            if manual_procedure:
+                completed = manual_procedure.repair(text)
+                if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
+                    return completed
             if loading_face:
                 return loading_face.repair(text)
             if mark_procedure and _claims_are_grounded(text, requested_models, chunks, question=question):
