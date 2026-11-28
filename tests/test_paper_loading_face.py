@@ -4,7 +4,6 @@ import pytest
 from src.common.schemas import Chunk
 from src.generation import paper_loading_face as loading
 
-
 MODELS = ["DCP-T530DW", "MFC-L2805DW"]
 TRAY, SLOT = "용지함", "수동 공급 슬롯"
 PAIRS = tuple(zip(MODELS, (TRAY, SLOT)))
@@ -48,3 +47,41 @@ def test_refuses_mismatched_models_special_media_or_conflicting_directions():
     ]
     for sources in mismatches:
         assert loading.certify(PAIRS, sources, ()) is None
+
+
+def test_unspecified_media_preserves_the_plain_paper_answer_and_adds_matching_thick_paper_evidence():
+    primary = [row(MODELS[0], TRAY, "아래", 2), row(MODELS[1], SLOT, "위", 7)]
+    thick = row(MODELS[1], SLOT, "위", 19)
+    thick.section = thick.section.replace("일반 용지", "두꺼운 용지와 라벨")
+    corpus = [*primary, thick]
+    plan = loading.certify(PAIRS, corpus, ())
+    draft = plan.text.replace("넣습니다", "넣으세요")
+    revised, extra = plan.corroborate(QUESTION, draft, corpus)
+    assert revised == draft + f" [{thick.chunk_id}]" and extra == thick
+    assert plan.chunks == tuple(primary)
+    assert plan.corroborate(QUESTION, revised, corpus) is None
+    assert plan.corroborate(QUESTION.replace("넣을 때", "일반 용지를 넣을 때"), draft, corpus) is None
+    assert plan.corroborate(QUESTION, draft.replace("위로", "아래로"), corpus) is None
+
+
+@pytest.mark.parametrize("change", ["model", "edition", "path", "opposite", "condition", "conflict"])
+def test_supplement_needs_an_unambiguous_direction_for_the_same_slot_and_edition(change):
+    tray, slot = row(MODELS[0], TRAY, "아래", 8), row(MODELS[1], SLOT, "위", 9)
+    thick = row(MODELS[1], SLOT, "위", 11)
+    thick.section = thick.section.replace("일반 용지", "두꺼운 용지")
+    candidates = [thick]
+    if change == "model":
+        thick.applicable_models = [MODELS[0]]
+    elif change == "edition":
+        thick.version = "이전 판"
+    elif change == "path":
+        thick.text = thick.text.replace(SLOT, TRAY)
+    elif change == "opposite":
+        thick.text = thick.text.replace("위로", "아래로")
+    elif change == "condition":
+        thick.text += " 단, 특수 용지는 반대 방향으로 넣습니다."
+    else:
+        candidates.append(thick.model_copy(update={"chunk_id": "MAN-TEST#p12#01", "pdf_page": 12,
+                                                   "text": thick.text.replace("위로", "아래로")}))
+    plan = loading.certify(PAIRS, [tray, slot], ())
+    assert plan.corroborate(QUESTION, plan.text, [tray, slot, *candidates]) is None
