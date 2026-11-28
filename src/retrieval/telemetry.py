@@ -15,7 +15,7 @@ P = ParamSpec("P")
 T = TypeVar("T")
 DIRECT_SOURCE_POLICIES = frozenset({
     "repeated_mark_procedure", "platen_cleaning", "packing_procedure", "fax_group_menus", "toner_fixing",
-    "stored_fax_print", "label_feeding",
+    "stored_fax_print", "label_feeding", "duplex_scan_cleaning",
     "typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
     "scoped_original", "requirement_bm25", "adf_copy", "paper_loading_face",
 })

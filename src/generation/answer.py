@@ -2227,8 +2227,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         manual_procedure = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
                 and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
-            from src.generation import fax_group_menus, label_feeding, packing_procedure, stored_fax_print, toner_fixing
+            from src.generation import (
+                duplex_scan_cleaning, fax_group_menus, label_feeding, packing_procedure, stored_fax_print, toner_fixing,
+            )
             procedures = (
+                ("duplex_scan_cleaning", duplex_scan_cleaning),
                 ("fax_group_menus", fax_group_menus),
                 ("label_feeding", label_feeding),
                 ("packing_procedure", packing_procedure),
@@ -2313,6 +2316,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     return repaired
             if manual_procedure:
                 completed = manual_procedure.repair(text)
+                if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
+                    return completed
+            if GENERATION.get("rev6_coverage_context"):
+                from src.generation import panel_confirmations
+                completed = panel_confirmations.repair(text, question, requested_models, chunks)
                 if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
                     return completed
             if loading_face:
