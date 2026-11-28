@@ -18,7 +18,7 @@ from functools import lru_cache, partial
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
-from src.generation import rate_statements, setting_boundaries
+from src.generation import copy_rate_operands, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -30,6 +30,7 @@ from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 from src.generation.sdk_options import generation_options
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
+INSUFFICIENT_REPLY = "제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다."
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
     r"g/m²|°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|Gbps|Mbps|kbps|bps|ppm|ipm|W|V|A|g|"
@@ -1982,7 +1983,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     if not ids:
         result = _base_result(
             status=Status.INSUFFICIENT_EVIDENCE,
-            answer_text="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            answer_text=INSUFFICIENT_REPLY,
             requested_models=requested_models,
         )
         result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -2280,12 +2281,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             return text
 
         recovered_scan_time = None
+        initial_full_refusal = False
+        initial_quoted_refusal = False
+        initial_copy = None
 
         def generate(payload: str, phase: str) -> LlmReply:
-            nonlocal recovered_scan_time
+            nonlocal recovered_scan_time, initial_full_refusal, initial_quoted_refusal, initial_copy
             with usage_audit.phase(phase):
                 response = _invoke_llm(payload, phase=phase, context_text=context_text,
                                        chunks=chunks, policy=selection.policy)
+                if phase == "initial":
+                    initial_quoted_refusal = ((INSUFFICIENT_REPLY in response.text and response.text != INSUFFICIENT_REPLY)
+                                              or (INSUFFICIENT_MARKER in response.text and response.text.strip() != INSUFFICIENT_MARKER))
                 normalized = _normalize_citation_layout(response.text, chunks, requested_models)
                 if integration.enabled():
                     telemetry.record_generation_draft(phase, response.text, normalized,
@@ -2295,8 +2302,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         and derived_reasoning.pure_unknown(normalized)):
                     normalized = INSUFFICIENT_MARKER
                 if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and response.text == INSUFFICIENT_REPLY and normalized == INSUFFICIENT_REPLY):
+                    proof = copy_rate_operands.supplement(question, requested_models, chunks)
+                    if proof is not None:
+                        initial_copy = (chunks, proof)
+                        initial_full_refusal = True
+                        normalized = INSUFFICIENT_MARKER
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
                         and normalized == INSUFFICIENT_MARKER
                         and (response.text.strip() == INSUFFICIENT_MARKER or derived_reasoning.pure_unknown(response.text))):
+                    initial_full_refusal = True
                     recovered_scan_time = scan_time_evidence.certify(question, requested_models, chunks)
                     if recovered_scan_time is not None:
                         normalized = recovered_scan_time
@@ -2363,11 +2378,41 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             cache="off",
         )
 
+    def result_with_citations(text, evidence, status):
+        cited = _cited_chunks(text, evidence)
+        runner_chunks = _within_runner_pages(cited)
+        if integration.enabled():
+            telemetry.record_protected_evidence(selection.protected_ids, [c.chunk_id for c in runner_chunks])
+            telemetry.record_atomic_review(atomic_review.review(question, text, evidence, requested_models))
+        evidence_models = {model for chunk in cited for model in chunk.applicable_models}
+        applied = evidence_models.intersection(requested_models) if requested_models else evidence_models
+        return AgentResult(status=status, requested_models=requested_models, applied_models=sorted(applied),
+                           answer=text, citations=[_citation(c, i) for i, c in enumerate(runner_chunks, 1)],
+                           retrieved_chunk_ids=ids[:20], metrics=current_metrics())
+
+    def copy_rate_result(prior, evidence):
+        if initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):
+            return None
+        if not prior and initial_copy is not None and evidence is initial_copy[0]:
+            proof = initial_copy[1]
+        else:
+            proof = copy_rate_operands.supplement(question, requested_models, evidence, prior)
+        if proof is None or not _claims_are_grounded(proof.operand_text, requested_models, evidence, question=question):
+            return None
+        text, status = proof.operand_text, Status.PARTIAL
+        if copy_rate_operands.verify_conclusion(proof, question, requested_models, evidence, prior):
+            text = proof.text
+            status = Status.ANSWERED if proof.complete else Status.PARTIAL
+        cited = _cited_chunks(text, evidence)
+        if not cited or len(_within_runner_pages(cited)) != len(cited):
+            return None
+        return result_with_citations(text, evidence, status)
+
     def insufficient_result() -> AgentResult:
         return AgentResult(
             status=Status.INSUFFICIENT_EVIDENCE,
             requested_models=requested_models,
-            answer="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            answer=INSUFFICIENT_REPLY,
             retrieved_chunk_ids=ids[:20],
             metrics=current_metrics(),
         )
@@ -2425,6 +2470,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             or (_leads_with_indeterminate(cleaned_reply, requested_models)
                 and not _supported_diagnostic_steps(question, cleaned_reply, grounding_models, chunks))):
         if not fast_recheck_enabled():
+            if initial_full_refusal and reply.text.strip() == INSUFFICIENT_MARKER:
+                rate_result = copy_rate_result("", chunks)
+                if rate_result is not None:
+                    return rate_result
             return insufficient_result()
         wider, wider_text = expanded_context()
         recheck_prompt = expanded_prompt(wider_text) + (
@@ -2472,6 +2521,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         cleaned, checked_models = _without_missing_value_lines(question, normalized, requested_models)
         if (_is_insufficient(normalized) or not cleaned or not _cited_chunks(cleaned, wider)
                 or not _claims_are_grounded(cleaned, checked_models, wider, question=question)):
+            if initial_full_refusal and (checked.text.strip() == INSUFFICIENT_MARKER or checked.text == INSUFFICIENT_REPLY):
+                rate_result = copy_rate_result("", wider)
+                if rate_result is not None:
+                    return rate_result
             return insufficient_result()
         reply = LlmReply(cleaned, checked.input_tokens, checked.output_tokens)
         cleaned_reply, grounding_models = cleaned, checked_models
@@ -2630,25 +2683,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = LlmReply(bounded, reply.input_tokens, reply.output_tokens)
     if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
         return insufficient_result()
-    evidence_chunks = _cited_chunks(reply.text, chunks)
-    runner_chunks = _within_runner_pages(evidence_chunks)
-    if integration.enabled():
-        telemetry.record_protected_evidence(selection.protected_ids,
-                                            [c.chunk_id for c in runner_chunks])
-        telemetry.record_atomic_review(atomic_review.review(question, reply.text, chunks, requested_models))
-
-    metrics = current_metrics()
-    evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
-    applied_models = sorted(evidence_models & set(requested_models)) if requested_models else sorted(evidence_models)
-    return AgentResult(
-        status=Status.ANSWERED,
-        requested_models=requested_models,
-        applied_models=applied_models,
-        answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(runner_chunks, 1)],
-        retrieved_chunk_ids=ids[:20],
-        metrics=metrics,
-    )
+    rate_result = copy_rate_result(reply.text, chunks)
+    return rate_result if rate_result is not None else result_with_citations(reply.text, chunks, Status.ANSWERED)
 
 
 def is_grounding_failure(result: AgentResult) -> bool:
