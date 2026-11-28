@@ -2609,6 +2609,29 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question, context=rendered) + prompt[len(original):]
 
+    def recover_from_sources():
+        """Try a complete source-certified answer before spending a second generation."""
+        if retry_count or initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):
+            return None
+        from src.generation import inkjet_manual_answers, toner_duration, web_management
+        from src.retrieval import runtime
+
+        evidence = chunks
+        text = toner_duration.certify(question, requested_models, chunks)
+        if text is None:
+            for procedure in (web_management, inkjet_manual_answers):
+                if procedure.requested(question, requested_models):
+                    proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
+                    if proof is not None:
+                        text, evidence = proof
+                        break
+        if not text:
+            return None
+        cited = _cited_chunks(text, evidence)
+        if not cited or len(_within_runner_pages(cited)) != len(cited):
+            return None
+        return result_with_citations(text, evidence, Status.ANSWERED)
+
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
     )
@@ -2617,6 +2640,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 or _declines_requested_literal(question, cleaned_reply))
             or (_leads_with_indeterminate(cleaned_reply, requested_models)
                 and not _supported_diagnostic_steps(question, cleaned_reply, grounding_models, chunks))):
+        recovered = recover_from_sources()
+        if recovered is not None:
+            return recovered
         if not fast_recheck_enabled():
             if initial_full_refusal and reply.text.strip() == INSUFFICIENT_MARKER:
                 rate_result = copy_rate_result("", chunks)
@@ -2709,6 +2735,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
             evidence_chunks = _cited_chunks(subset, chunks)
             first_failed = False
+    if first_failed:
+        recovered = recover_from_sources()
+        if recovered is not None:
+            return recovered
     if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
         if not subset:
