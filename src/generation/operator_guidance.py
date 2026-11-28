@@ -4,6 +4,8 @@ from decimal import Decimal
 
 from src.common.model_codes import recognition
 from src.generation.derived_reasoning import _eligible
+from src.generation.duplex_limits import _ROW as _DUPLEX_ROW
+from src.generation.duplex_limits import _SIZE as _PAPER_SIZE
 
 _MAC = re.compile(r"(?<![A-Za-z])Mac(?:OS)?(?![A-Za-z])|맥", re.IGNORECASE)
 
@@ -18,6 +20,8 @@ def _topic(q):
         return "photo"
     if re.search(r"인쇄|출력", q) and "속도" in q and re.search(r"저소음|정숙|조용|소리.{0,8}줄", q) and re.search(r"끄|해제", q):
         return "quiet"
+    if re.search(r"Windows|윈도우", q, re.IGNORECASE) and re.search(r"자동\s*양면\s*인쇄", q) and _PAPER_SIZE.search(q):
+        return "duplex_size"
     return None
 
 
@@ -39,6 +43,50 @@ def _edition(c):
 
 def _ref(c):
     return f"[{c.chunk_id}]"
+
+
+def _duplex_size(text, chunks, anchors, corpus, owner):
+    """Corroborate a Windows driver's existing paper-size claim with its manual's specification."""
+    driver = _one(c for c in anchors if c.document_id.startswith("MAN-") and c.chunk_type == "procedure"
+                  and (c.section or "").endswith("> 용지 양면에 인쇄(Windows)"))
+    if not driver:
+        return None
+    selection = _one(re.findall(r"(?m)^자동 양면 인쇄 기능 사용 시 (\S+) 크기 용지를 선택합니다\.$", driver.text))
+    if not selection or not _PAPER_SIZE.fullmatch(selection):
+        return None
+    # The same table can list other sizes for the tray and the manual feed slot.
+    # Retain every automatic-duplex size cell, including conflicting ones.
+    cell = _one((c, row[2]) for c in corpus if _edition(c) == _edition(driver) and c.chunk_type == "table_row"
+                and (c.section or "").endswith("› 인쇄 용지 사양")
+                for line in c.text.splitlines() if (row := _DUPLEX_ROW.fullmatch(line.strip())) and row[1] == "크기")
+    if not cell or cell[1] != selection or _ref(cell[0]) in text:
+        return None
+    claim = re.compile(rf"자동\s*양면\s*인쇄(?:는|에는|에)\s*{re.escape(selection)}\s*(?:크기\s*)?(?:용지)?[를을]\s*"
+                       r"선택(?:해야\s*(?:하므로|합니다\.)|하도록\s*(?:하며,|합니다\.)|합니다\.)")
+    driver_ref = _ref(driver)
+    target = _one((line, match) for line in text.splitlines() if driver_ref in line
+                  and (match := claim.search(line)))
+    if not target:
+        return None
+    line, match = target
+    statement, _, tail = line.partition(driver_ref)
+    scope = recognition(statement)
+    if (scope.status != "unspecified" and not (scope.safe_to_apply and scope.targets == (owner,))
+            or not re.fullmatch(r"(?:\s*\[(?:MAN|BRO|QSG)-[^\[\]]+#p\d+#\d+\])*\s*", tail)
+            or match.end() > len(statement) or _PAPER_SIZE.search(statement[:match.start()])):
+        return None
+    # When the same line discusses another size, it must explicitly exclude that size.
+    remainder = statement[match.end():]
+    alternatives = [size for size in _PAPER_SIZE.findall(remainder) if size != selection]
+    if remainder.strip() and (len(alternatives) != 1 or not re.fullmatch(
+            r"[^.!?]*(?:되지 않습니다|할 수 없습니다|설정이 아닙니다)\.\s*", remainder)):
+        return None
+    spec = cell[0]
+    rendered = [c for c in chunks if c.chunk_id == spec.chunk_id]
+    if any(c != spec for c in rendered):
+        return None
+    cited = line.replace(driver_ref, f"{driver_ref} {_ref(spec)}", 1)
+    return text.replace(line, cited, 1), chunks if rendered else [*chunks, spec]
 
 
 def _pc_fax(lines, anchors, corpus):
@@ -163,8 +211,10 @@ def repair(question, models, text, chunks, corpus):
     owner = models[0]
     anchors = [c for c in chunks if _eligible(c, owner) and _ref(c) in text]
     corpus = [c for c in corpus if _eligible(c, owner)]
-    lines = text.splitlines()
     topic = _topic(question)
+    if topic == "duplex_size":
+        return _duplex_size(text, chunks, anchors, corpus, owner)
+    lines = text.splitlines()
     if topic == "quiet":
         extra = _quiet(lines, anchors, corpus, question)
     elif topic == "photo":

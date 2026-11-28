@@ -105,3 +105,46 @@ def test_glossy_control_uses_the_supported_paper_options_and_immediate_removal()
     text,_ = repair(q,[M],d,[ISSUE],[ISSUE,PAPER])
     assert "General Setup > Paper Type" in text and "Other Glossy" in text and "즉시 꺼냅니다" in text
     assert repair(q,[M],d,[ISSUE],[ISSUE,PAPER.model_copy(update={"text":PAPER.text.replace("Other Glossy","표준")})]) is None
+
+
+DRIVER = chunk(32, "인쇄 > 용지 양면에 인쇄(Windows)",
+               "자동 양면 인쇄 기능 사용 시 A4 크기 용지를 선택합니다.", "procedure")
+MEDIA = chunk(186, "부록 > 사양 › 인쇄 용지 사양",
+             "용지 입력 › 용지함 › 용지 크기: A4, Letter\n양면 › 자동 양면 인쇄 › 용지 크기: A4", "table_row")
+DUPLEX_Q = f"{M} Windows 드라이버에서 Letter 용지의 자동 양면 인쇄 옵션을 고르면 어떻게 되나요?"
+SIZE_LINE = f"- 자동 양면 인쇄는 A4 용지를 선택해야 하므로 Letter에는 사용할 수 없습니다. {ref(DRIVER)}"
+
+
+def test_duplex_adds_only_the_size_reference_preserving_the_manual_driver_procedure():
+    manual_mode = f"- 수동 양면은 짝수 페이지를 먼저 인쇄하고 용지를 다시 넣습니다. {ref(DRIVER)}"
+    draft = SIZE_LINE + "\r\n" + manual_mode + "\r\n"
+    body, sources = repair(DUPLEX_Q, [M], draft, [DRIVER], [DRIVER, MEDIA])
+    assert body == draft.replace(ref(DRIVER), ref(DRIVER) + " " + ref(MEDIA), 1)
+    assert sources == [DRIVER, MEDIA]
+    assert repair(DUPLEX_Q, [M], body, sources, sources) is None
+
+
+@pytest.mark.parametrize("bad_spec", [
+    MEDIA.model_copy(update={"version": "이전 판"}),
+    MEDIA.model_copy(update={"applicable_models": ["MFC-L2885DW"]}),
+    MEDIA.model_copy(update={"text": "용지 입력 › 용지함 › 용지 크기: A4"}),
+    MEDIA.model_copy(update={"text": MEDIA.text + ", Letter"}),
+    MEDIA.model_copy(update={"text": MEDIA.text + "\n양면 › 자동 양면 인쇄 › 용지 크기: Legal"}),
+])
+def test_duplex_driver_requires_one_matching_model_and_edition_size_cell(bad_spec):
+    assert repair(DUPLEX_Q, [M], SIZE_LINE, [DRIVER], [DRIVER, bad_spec]) is None
+
+
+def test_duplex_size_cannot_cite_different_content_with_the_same_chunk_id():
+    stale = MEDIA.model_copy(update={"text": MEDIA.text.replace("크기: A4", "크기: A5")})
+    assert repair(DUPLEX_Q, [M], SIZE_LINE, [DRIVER, stale], [DRIVER, MEDIA]) is None
+
+
+@pytest.mark.parametrize("draft", [
+    SIZE_LINE.replace("자동 양면 인쇄", "수동 양면 인쇄"),
+    SIZE_LINE.replace("A4 용지를 선택해야 하므로", "A4를 선택할 필요가 없으므로"),
+    SIZE_LINE.replace("사용할 수 없습니다", "사용할 수 있습니다"),
+    "MFC-L2885DW의 " + SIZE_LINE,
+])
+def test_duplex_size_reference_cannot_support_a_different_claim_or_owner(draft):
+    assert repair(DUPLEX_Q, [M], draft, [DRIVER], [DRIVER, MEDIA]) is None
