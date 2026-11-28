@@ -18,7 +18,7 @@ from functools import lru_cache, partial
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
-from src.generation import copy_rate_operands, rate_statements, setting_boundaries
+from src.generation import copy_rate_operands, duplex_scan_workload, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -645,6 +645,9 @@ def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *,
             return False
         all_cited.extend(cited)
         plain_claim = INLINE_CITATION_RE.sub("", claim)
+        if (GENERATION.get("rev6_coverage_context")
+                and not duplex_scan_workload.rate_claim_supported(claim, cited, requested_models, question)):
+            return False
         # The exact line, including citation, must match the independent row
         # calculation. All remaining claims still use the original checks.
         numeric_text = weight_lines.get(claim.strip(), plain_claim)
@@ -2166,6 +2169,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if candidate:
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
+        scan_workload = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids
                 and (recovery_plan is None or not recovery_plan.keys)):
             adf_sources = coverage_context.adf_copy_sources(question, requested_models, ranked, chunks,
@@ -2173,6 +2177,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             if adf_sources is not None:
                 chunks = adf_sources
                 selection = integration.ContextSelection(tuple(chunks), "adf_copy", "all_inputs_certified")
+            else:
+                job = duplex_scan_workload.request(question, requested_models)
+                proof = duplex_scan_workload.certify(job, ranked[:20])
+                if proof is not None:
+                    needed = {proof.rate_id, proof.manual_id}
+                    direct = [c for c in ranked[:20] if c.chunk_id in needed]
+                    if len(direct) == 2 and len(render(direct).encode()) <= len(render(chunks).encode()):
+                        chunks = direct
+                        scan_workload = proof
+                        selection = integration.ContextSelection(tuple(chunks), "duplex_scan", "ranked_inputs_certified")
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
@@ -2290,9 +2304,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         initial_full_refusal = False
         initial_quoted_refusal = False
         initial_copy = None
+        scan_prior = None
 
         def generate(payload: str, phase: str) -> LlmReply:
-            nonlocal recovered_scan_time, initial_full_refusal, initial_quoted_refusal, initial_copy
+            nonlocal recovered_scan_time, initial_full_refusal, initial_quoted_refusal, initial_copy, scan_prior
             with usage_audit.phase(phase):
                 response = _invoke_llm(payload, phase=phase, context_text=context_text,
                                        chunks=chunks, policy=selection.policy)
@@ -2300,6 +2315,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     initial_quoted_refusal = ((INSUFFICIENT_REPLY in response.text and response.text != INSUFFICIENT_REPLY)
                                               or (INSUFFICIENT_MARKER in response.text and response.text.strip() != INSUFFICIENT_MARKER))
                 normalized = _normalize_citation_layout(response.text, chunks, requested_models)
+                if phase == "initial" and scan_workload is not None:
+                    if response.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
+                        scan_prior = ""
+                    elif not initial_quoted_refusal and normalized.strip():
+                        scan_prior = normalized
                 if integration.enabled():
                     telemetry.record_generation_draft(phase, response.text, normalized,
                                                       insufficient=_is_insufficient(normalized))
@@ -2395,6 +2415,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return AgentResult(status=status, requested_models=requested_models, applied_models=sorted(applied),
                            answer=text, citations=[_citation(c, i) for i, c in enumerate(runner_chunks, 1)],
                            retrieved_chunk_ids=ids[:20], metrics=current_metrics())
+
+    if scan_workload is not None and scan_prior is not None:
+        # Preserve an authenticated existing capability statement. Independently
+        # re-bind the exact conditional calculation to the final rendered sources.
+        if duplex_scan_workload.certify(scan_workload.job, chunks) == scan_workload:
+            grounded_prior = not scan_prior or _claims_are_grounded(scan_prior, requested_models, chunks, question=question)
+            if scan_workload.rate_only(scan_prior):
+                completed_scan = scan_workload.answer(rate_line=scan_prior if grounded_prior else "")
+            else:
+                completed_scan = scan_workload.answer(scan_prior) if grounded_prior else None
+            if completed_scan:
+                status = Status.ANSWERED if scan_workload.job.paper else Status.PARTIAL
+                return result_with_citations(completed_scan, chunks, status)
 
     def copy_rate_result(prior, evidence):
         if initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):

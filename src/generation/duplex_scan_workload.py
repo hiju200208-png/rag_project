@@ -1,0 +1,235 @@
+"""Bind a two-sided original scanned to a PC to the scanner's own paper/mode rating."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+import re
+import unicodedata
+
+from src.common.model_codes import recognition
+
+
+_MODEL = r"(?:DCP|MFC|HL)-[A-Z0-9]+"
+_SIZE = re.compile(r"(?<![A-Z0-9])(?:A[0-9]|B[0-9]|Letter|레터|Legal|리걸|LTR|Executive|엽서)(?![A-Z0-9])", re.I)
+_BROCHURE_RATE = re.compile(r"(?:브로슈어|브로셔|카탈로그)[^.!?]{0,35}?(?:흑백|컬러)?\s*스캔\s*속도")
+_EXTRA = re.compile(r"실측|보장|실제\s*(?:소요|시간)|비용|전력|가격|해상도|네트워크|FTP|USB|OCR|평판|유리|수동\s*급지대|"
+                    r"캐리어|코팅|두께|평량|용량|자동\s*양면\s*인쇄|양면\s*복사|"
+                    r"(?:재급지|손|사람|조작|뒤집|다시\s*넣)[^.!?]{0,30}(?:포함|더해|합산|고려)|"
+                    r"추가로|또한|아울러|보증|설치|사용자\s*(?:지정|정의)|포토|사진|photo|엽서|명함|봉투|Tabloid|dpi|[~%+;；]", re.I)
+_RATE = re.compile(r"스캔\s*속도\s*\(\s*(흑백|컬러)\s*/\s*(흑백|컬러)\s*\)\s*:\s*"
+                   r"\[(A4|Letter)\]\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*ipm", re.I)
+_ISO = re.compile(r"\[각주\s+[a-z]+\]\s*(ISO/IEC\s*\d+(?:-\d+)?)\s*기준[.]?", re.I)
+_DUPLEX_OPTION = re.compile(rf"(?:\d+\.\s*)?양면\s*스캔\s*\(\s*({_MODEL}(?:\s*[/,]\s*{_MODEL})+)\s*\)\s*"
+                            r"문서의\s*양면을\s*스캔합니다\.\s*자동\s*양면\s*스캔\s*기능을\s*사용하는\s*경우\s*"
+                            r"긴쪽 바인딩 또는 짧은쪽 바인딩 옵션을 양면 스캔 드롭다운 목록에서 선택해서 "
+                            r"페이지를 뒤집으면 페이지가 원하는 방향으로 됩니다\.")
+_REF = re.compile(r"\[((?:MAN|BRO|QSG)-[^\[\]\s]+#p\d+#\d+)\]")
+_DIRECT_VALUE = re.compile(r"(?<![\d.,])([0-9]+(?:\.\d+)?)\s*(ipm|ppm|cpm)(?![a-z])", re.I)
+_PAIR_VALUE = re.compile(r"(?<![\d.,])([0-9]+(?:\.\d+)?)\s*/\s*([0-9]+(?:\.\d+)?)\s*(ipm|ppm|cpm)(?![a-z])", re.I)
+_CLAUSE = re.compile(r"(?<=[.!?])\s+|[,;；]|(?:이고|이며|이지만|지만|반면|이고요|입니다만)\s*")
+
+
+def _paper(value):
+    return {"ltr": "letter", "레터": "letter", "리걸": "legal"}.get(value.lower(), value.lower())
+
+
+def rate_claim_supported(claim, cited, models, question):
+    """Validate an affirmative scan-throughput claim against its cited brochure cells."""
+    if not _DIRECT_VALUE.search(claim):
+        return True
+    rows = []
+    for c in {c.chunk_id: c for c in cited}.values():
+        if (not c.document_id.startswith("BRO-") or c.chunk_type != "table_row" or c.document_type != "pdf"
+                or "스캔" not in (c.section or "")):
+            continue
+        first = unicodedata.normalize("NFKC", c.text).partition("\n")[0].strip()
+        cell = _RATE.fullmatch(first)
+        if cell and cell[1] != cell[2]:
+            rows.append((c, _paper(cell[3]), {cell[1]: Decimal(cell[4]), cell[2]: Decimal(cell[5])}))
+    if not rows:
+        return True
+    # Keep an unquantified caveat ("Letter 미기재") in its own clause. A
+    # correct reading for A4 neither proves nor disproves a Letter rate.
+    query_papers = {_paper(m[0]) for m in _SIZE.finditer(question or "")}
+    query_modes = set(re.findall("흑백|컬러", question or ""))
+    last_papers = set()
+    for sentence in _CLAUSE.split(_REF.sub("", claim)):
+        readings = list(_DIRECT_VALUE.finditer(sentence))
+        if not readings or re.search(r"(?:인쇄|복사)\s*속도", sentence) and "스캔" not in sentence:
+            continue
+        papers = {_paper(m[0]) for m in _SIZE.finditer(sentence)} or last_papers or query_papers
+        owners = set(re.findall(_MODEL, sentence.upper())) or set(models or ())
+        modes = set(re.findall(r"흑백|컬러", sentence)) or query_modes
+        if len(papers) != 1 or not owners:
+            return False
+        cells = [values for c, size, values in rows if size in papers and owners <= set(c.applicable_models)]
+        if len(cells) != 1 or any(read[2].lower() != "ipm" for read in readings):
+            return False
+        last_papers = papers
+        values = cells[0]
+        pair = _PAIR_VALUE.search(sentence)
+        if pair:
+            labels = re.findall("흑백|컬러", sentence)
+            if (len(labels) != 2 or set(labels) != set(values) or len(readings) != 1
+                    or [values[mode] for mode in labels] != [Decimal(v) for v in pair.groups()[:2]]):
+                return False
+            continue
+        for read in readings:
+            # For a pair in one clause bind each number to its nearest mode
+            # label. Respect "22.5 ipm(흑백)" when the mode follows the cell.
+            left, right = sentence[:read.start()], sentence[read.end():]
+            after = re.match(r"\s*\(\s*(흑백|컬러)\s*\)", right)
+            before = re.findall(r"흑백|컬러", left)
+            mode = after[1] if after else before[-1] if before else None
+            if mode is None and len(modes) == 1:
+                mode = next(iter(modes))
+            if not mode or values[mode] != Decimal(read[1]):
+                return False
+    return True
+
+
+@dataclass(frozen=True)
+class Job:
+    owner: str
+    mode: str
+    paper: str | None
+    sides: int
+
+
+def request(question, models):
+    if len(models or ()) != 1 or "스캔" not in question or "ADF" not in question.upper():
+        return None
+    q = unicodedata.normalize("NFKC", question)
+    info = recognition(q)
+    if (not info.safe_to_apply or info.targets != tuple(models) or _EXTRA.search(q)
+            or not re.search(r"매뉴얼|설명서", q) or not _BROCHURE_RATE.search(q)
+            or not re.search(r"자동\s*양면\s*스캔", q) or not re.search(r"PC|컴퓨터", q, re.I)
+            or not re.search(r"앞뒤|앞면.{0,16}뒷면", q) or not re.search(r"계산|환산", q)
+            or not re.search(r"(?:시간|걸리|걸립|걸릴)", q) or q.count("?") > 2):
+        return None
+    modes = set(re.findall(r"흑백|컬러", q))
+    sizes = list(_SIZE.finditer(q))
+    papers = {_paper(m[0]) for m in sizes}
+    if (not papers and re.search(r"용지|판형|규격|크기", q)
+            or any(re.search(r"(?:제외|아닌|아니|이외|대신|말고|빼고|다른)", q[m.end():m.end()+12])
+                   for m in sizes)):
+        return None
+    sheets = re.findall(r"(?<![\d.,+-])([1-9]\d{0,4})\s*(?:장|매)", q)
+    sides = re.findall(r"(?<![\d.,+-])([1-9]\d{0,5})\s*면", q)
+    if (len(modes) != 1 or len(papers) > 1 or len(sheets) != 1 or len(sides) != 1
+            or int(sheets[0]) * 2 != int(sides[0])):
+        return None
+    other = re.sub(_MODEL, " ", _SIZE.sub(" ", q), flags=re.I)
+    if re.search(r"\d", re.sub(r"\d+\s*(?:장|매|면)", "", other)):
+        return None
+    return Job(models[0], modes.pop(), next(iter(papers), None), int(sides[0]))
+
+
+def _source(chunk, job, family):
+    return (chunk.document_id.startswith(family) and chunk.document_type == "pdf"
+            and job.owner in chunk.applicable_models and chunk.pdf_page and chunk.pdf_page > 0
+            and chunk.pdf_page_end in (None, chunk.pdf_page)
+            and re.fullmatch(rf"{re.escape(chunk.document_id)}#p{chunk.pdf_page}#\d+", chunk.chunk_id))
+
+
+@dataclass(frozen=True)
+class Plan:
+    job: Job
+    paper: str
+    rate: Decimal
+    standard: str
+    rate_id: str
+    manual_id: str
+
+    def rate_only(self, prior):
+        """Recognize a scalar and an optional source-local paper availability caveat."""
+        if not prior:
+            return False
+        lines = prior.strip().splitlines()
+        if len(lines) not in {1, 2} or any(_REF.findall(line) != [self.rate_id] for line in lines):
+            return False
+        if len(lines) == 2:
+            caveat = re.fullmatch(r"(?:이|해당|인용한)\s*(?:표|행)(?:에는|에서는|에)\s*"
+                                  r"(A4|Letter|레터|Legal)\s*(?:용지)?(?:의)?\s*(?:흑백|컬러)?\s*스캔\s*속도(?:가|는)?\s*"
+                                  r"(?:따로\s*)?(?:기재|표시)(?:되어\s*있지|되지)\s*않습니다[.]?",
+                                  _REF.sub("", lines[1]).strip(), re.I)
+            if not caveat or _paper(caveat[1]) == _paper(self.paper):
+                return False
+        body = _REF.sub("", lines[0]).strip().rstrip(".")
+        labels = re.findall(_MODEL, body, re.I)
+        if labels and set(label.upper() for label in labels) != {self.job.owner}:
+            return False
+        if ("\n" in body or len(_DIRECT_VALUE.findall(body)) != 1 or not re.search(r"스캔\s*속도", body)
+                or re.search(r"아니|아닌|않|없|못|미기재|미지원|거짓|제외|참고|반면|그러나|다른|최대|최소|[?!;]", body)):
+            return False
+        bare = _SIZE.sub(" ", re.sub(_MODEL, " ", body, flags=re.I))
+        bare = _DIRECT_VALUE.sub(" ", bare)
+        return not re.sub(r"스캔\s*속도|브로슈어|브로셔|카탈로그|흑백|컬러|단면|용지|기준|"
+                          r"조건|에서는|에서|입니다|이다|으로|\s|[의은는일때에로:()]", "", bare)
+
+    def answer(self, prior="", rate_line=""):
+        j = self.job
+        manual = f"[{self.manual_id}]"
+        brochure = f"[{self.rate_id}]"
+        if prior:
+            # Keep an already cited finding of exclusion. Its absence from the
+            # named driver-option list is verified below against that same row.
+            body = _REF.sub("", prior)
+            if (_REF.findall(prior) != [self.manual_id] or set(re.findall(_MODEL, body, re.I)) != {j.owner}
+                    or not re.search(r"(?:모델|기종)\s*목록에.{0,18}없|양면\s*스캔.{0,18}(?:지원하지\s*않|미지원)", body)
+                    or len(body.splitlines()) != 1 or len(re.findall(r"[.!?]", body.strip(" .!?"))) != 0
+                    or not re.search(r"(?:(?:지원|안내|표시|제공|기재)되지\s*않습니다|지원하지\s*않습니다|"
+                                     r"할\s*수\s*없습니다|미지원입니다)[.\s]*$", body)
+                    or re.search(r"ipm|ppm|cpm|속도|반면|그러나|하지만|이지만|있지만|않는\s*것|없지|"
+                                 r"가능(?:합니다|한|하며)|[;；]|\d", re.sub(_MODEL, "", body), re.I)):
+                return None
+            capability = prior
+        else:
+            capability = (f"매뉴얼의 PC용 TWAIN 자동 양면 스캔 옵션은 적용 모델이 한정되며 {j.owner}는 그 목록에 없습니다. "
+                          f"이 PC 스캔 설정에서는 대상 모델의 ADF로 앞뒤를 한 번에 자동 스캔할 수 없습니다. {manual}")
+        handling = f"앞면을 먼저 단면 스캔하고 원고를 뒤집어 다시 넣은 뒤 뒷면을 스캔하는 두 번의 작업이 필요합니다. {manual}"
+        condition = "질문에 용지 크기가 명시되지 않아 " if j.paper is None else ""
+        rated = rate_line or (f"{condition}{j.owner}의 브로슈어에 기재된 {self.paper} 기준 {j.mode} 스캔 속도 "
+                             f"{self.rate:f} ipm을 적용합니다" + (f"({self.standard} 기준)" if self.standard else "") + f". {brochure}")
+        seconds = (j.sides * Decimal(60) / self.rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        seconds = format(seconds.normalize(), "f")
+        estimate = (f"용지가 {self.paper}이고 앞뒤를 각각 스캔하면 총 {j.sides}면 ÷ {self.rate:f}면/분 × 60초/분 "
+                    f"= 약 {seconds}초입니다. 사람이 원고를 뒤집고 다시 넣는 시간은 제외한 이론값입니다. {manual} {brochure}")
+        return "\n".join((capability, handling, rated, estimate))
+
+
+def certify(job, chunks):
+    """Require a unique rate cell and an explicit, restricted duplex *scan* option."""
+    if job is None:
+        return None
+    rates, manuals = [], []
+    for c in chunks:
+        section = c.section or ""
+        if _source(c, job, "BRO-") and c.chunk_type == "table_row" and "스캔" in section:
+            lines = unicodedata.normalize("NFKC", c.text).strip().splitlines()
+            if not lines or not re.match(r"스캔\s*속도\s*\(\s*(?:흑백|컬러)", lines[0]):
+                continue
+            cell = _RATE.fullmatch(lines[0].strip())
+            note = _ISO.fullmatch(lines[1].strip()) if len(lines) == 2 else None
+            if not cell or cell[1] == cell[2] or (len(lines) != 1 and not note):
+                return None
+            if job.paper and _paper(cell[3]) != job.paper:
+                continue
+            value = Decimal(cell[4] if cell[1] == job.mode else cell[5])
+            if min(Decimal(cell[4]), Decimal(cell[5])) <= 0:
+                return None
+            standard = re.sub(r"(ISO/IEC)\s*", r"\1 ", note[1]) if note else ""
+            rates.append((cell[3], value, standard, c.chunk_id))
+        if (_source(c, job, "MAN-") and c.chunk_type == "procedure" and "스캔" in section
+                and "TWAIN" in section.upper() and "컴퓨터" in section):
+            for line in c.text.splitlines():
+                if not re.match(r"\s*(?:\d+\.\s*)?양면\s*스캔\s*\(", line):
+                    continue
+                option = _DUPLEX_OPTION.fullmatch(line.strip())
+                owners = set(re.findall(_MODEL, option[1], re.I)) if option else set()
+                if not owners.intersection(c.applicable_models) or job.owner in owners:
+                    return None
+                manuals.append(c.chunk_id)
+    if len(rates) == len(manuals) == 1:
+        return Plan(job, *rates[0], manuals[0])
+    return None
