@@ -2166,6 +2166,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if candidate:
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids
+                and (recovery_plan is None or not recovery_plan.keys)):
+            adf_sources = coverage_context.adf_copy_sources(question, requested_models, ranked, chunks,
+                                                            render=render, limit=context_limit)
+            if adf_sources is not None:
+                chunks = adf_sources
+                selection = integration.ContextSelection(tuple(chunks), "adf_copy", "all_inputs_certified")
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
@@ -2198,8 +2205,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
         # the actual generation context separate even when their IDs differ.
         direct_sources = ()
-        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
-                                "scoped_original", "requirement_bm25"}:
+        if selection.policy in telemetry.DIRECT_SOURCE_POLICIES:
             direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
                                     "pdf_page": c.pdf_page,
                                     "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}

@@ -244,6 +244,40 @@ def _resolve_anaphora(request: str, previous_top, store) -> str:
     return match.group(0).strip(" •") if match else ""
 
 
+def adf_copy_sources(question, models, ranked, chunks, *, render, limit, store=None):
+    """Pack only the authenticated inputs for a fully specified ADF workload."""
+    from src.generation import copy_adf_time, copy_rate_operands
+
+    if limit < 3 or len(models) != 1 or not copy_adf_time.job(question, models[0]):
+        return None
+    model = models[0]
+    pool = {c.chunk_id: c for c in (*ranked[:20], *chunks)}
+    weights = [c for c in pool.values() if copy_adf_time.weight_range(c, model)]
+    if len(weights) != 1:
+        return None
+    manual = weights[0].document_id
+    if store is None:
+        from src.retrieval import runtime
+        store = runtime.store()
+    # A ranked procedure may refer to the scanner glass while the loading rule
+    # itself is in an introductory paragraph on the same page and section.
+    index = _section_index(store)
+    for anchor in ranked[:20]:
+        if anchor.document_id != manual or model not in anchor.applicable_models:
+            continue
+        for sibling in index.get((manual, _base_section(anchor)), ()):
+            if (sibling.pdf_page == anchor.pdf_page and sibling.section == anchor.section
+                    and copy_adf_time.glass_source(sibling, model)):
+                pool[sibling.chunk_id] = sibling
+    proof = copy_rate_operands.supplement(question, models, pool.values())
+    if not proof or not proof.complete or len(set(proof.source_ids)) != 3:
+        return None
+    packed = [pool[cid] for cid in proof.source_ids]
+    if len(render(packed).encode("utf-8")) > len(render(chunks).encode("utf-8")):
+        return None
+    return packed
+
+
 def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, fetch=None,
            per_request: int = 2, cap: int = 10) -> list:
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""

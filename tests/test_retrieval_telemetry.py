@@ -110,3 +110,23 @@ def test_no_capture_and_no_search():
     with t.capture() as trace:
         assert t.observe("x", lambda: expected) is expected
     assert trace.snapshot()["searches"] == []
+
+
+def test_unranked_adf_manual_sibling_requires_exact_source_provenance():
+    import hashlib
+    from src.common.schemas import Chunk
+
+    sibling = Chunk(chunk_id="MAN-EXAMPLE#p2#01", document_id="MAN-EXAMPLE", pdf_page=2,
+                    title="Manual", version="1", collected_at="2026-01-01", applicable_models=[],
+                    source_url="https://example.invalid/manual.pdf", text="스캐너 유리에 문서 적재")
+    direct = {"chunk_id": sibling.chunk_id, "document_id": sibling.document_id, "pdf_page": sibling.pdf_page,
+              "sha256": hashlib.sha256(sibling.model_dump_json().encode()).hexdigest()}
+    ranked = ["MAN-EXAMPLE#p2#02"]
+    with t.capture() as trace:
+        t.record_context(ranked, [sibling], sibling.text, method="B_hybrid", limit=3,
+                         policy="adf_copy", direct_sources=(direct,))
+        assert trace.context["top20"] == ranked
+        assert trace.context["direct_sources"] == [direct]
+        with pytest.raises(ValueError, match="invalid direct source provenance"):
+            t.record_context(ranked, [sibling], sibling.text, method="B_hybrid", limit=3, policy="adf_copy",
+                             direct_sources=({**direct, "sha256": "0" * 64},))

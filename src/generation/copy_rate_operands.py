@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from src.common.model_codes import recognition
-from src.generation import copy_stack_time, copy_workload
+from src.generation import copy_adf_time, copy_stack_time, copy_workload
 
 
 _SOURCE_RATE = re.compile(r"(?:브로슈어|브로셔|카탈로그)[^.!?。]{0,35}?복사\s*속도", re.I)
@@ -116,11 +116,14 @@ def supplement(question, models, chunks, prior=""):
     request = _request(question, models)
     if request is None:
         return None
+    metric, axis = request
     plain = _CITATION.sub("", prior)
-    if (prior and (_RATE_IN_ANSWER.search(plain) or _CALCULATED.search(plain)
+    prior_has_rate = bool(_RATE_IN_ANSWER.search(plain))
+    if prior_has_rate and (metric != "ESAT" or len(models) != 1 or not copy_adf_time.job(question, models[0])):
+        return None
+    if (prior and (_CALCULATED.search(plain)
                    or re.search(r"(?:확인|찾|알|계산|판단).{0,12}(?:수\s*없|못)|근거.{0,8}없", plain))):
         return None
-    metric, axis = request
     lines = []
     operands = []
     for model in models:
@@ -155,7 +158,11 @@ def supplement(question, models, chunks, prior=""):
         display = format(value.normalize(), "f")
         measurement = f"브로슈어 표(각주 {note})" if note else "브로슈어 표"
         lines.append(f"{model}의 계산에 쓰는 {label}는 {measurement}의 측정 조건에서 최대 {display} {unit}입니다. [{source}]")
-    operand_text = "\n".join(([prior] if prior else []) + lines)
+    # Only supplement our own source-bound, rate-only response. Leave all other existing rates alone.
+    rate_text = "\n".join(lines)
+    if prior_has_rate and prior != rate_text:
+        return None
+    operand_text = "\n".join([prior, rate_text]) if prior and not prior_has_rate else rate_text
     sources = tuple(source for _, _, source in operands)
     args = unicodedata.normalize("NFKC", question), tuple(models), metric, axis, tuple(operands)
     conclusion = copy_workload.complete(*args) or ""
@@ -167,6 +174,12 @@ def supplement(question, models, chunks, prior=""):
             return None
         sources = (*sources, manual_id)
         fully_answered = False
+    if (metric == "ESAT" and len(models) == 1 and (not prior or prior_has_rate)
+            and (adf := copy_adf_time.complete(*args, chunks))):
+        conclusion, manual_ids, fully_answered = adf
+        sources = (*sources, *manual_ids)
+    if prior_has_rate and not conclusion:
+        return None
     if conclusion:
         # Every calculation cites exactly its authenticated input rows.
         refs = {m[0][1:-1] for m in _CITATION.finditer(conclusion)}
