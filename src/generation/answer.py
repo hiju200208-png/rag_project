@@ -2525,14 +2525,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Preserve an authenticated existing capability statement. Independently
         # re-bind the exact conditional calculation to the final rendered sources.
         if duplex_scan_workload.certify(scan_workload.job, chunks) == scan_workload:
+            from src.retrieval import runtime
+            driver = next(c for c in chunks if c.chunk_id == scan_workload.manual_id)
+            adf_spec = duplex_scan_workload.adf_specification(scan_workload.job, driver, runtime.store().all())
             grounded_prior = not scan_prior or _claims_are_grounded(scan_prior, requested_models, chunks, question=question)
             if scan_workload.rate_only(scan_prior):
-                completed_scan = scan_workload.answer(rate_line=scan_prior if grounded_prior else "")
+                completed_scan = scan_workload.answer(rate_line=scan_prior if grounded_prior else "", adf_spec=adf_spec)
             else:
-                completed_scan = scan_workload.answer(scan_prior) if grounded_prior else None
+                completed_scan = scan_workload.answer(scan_prior, adf_spec=adf_spec) if grounded_prior else None
             if completed_scan:
                 status = Status.ANSWERED if scan_workload.job.paper else Status.PARTIAL
-                return result_with_citations(completed_scan, chunks, status)
+                evidence = [*chunks, adf_spec] if adf_spec is not None else chunks
+                return result_with_citations(completed_scan, evidence, status)
 
     def copy_rate_result(prior, evidence):
         if initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):

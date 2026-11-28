@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 
 from src.common.schemas import Chunk
-from src.generation.duplex_scan_workload import Job, certify, rate_claim_supported
+from src.generation.duplex_scan_workload import Job, adf_specification, certify, rate_claim_supported
 
 
 OWNER = "MFC-L2805DW"
@@ -86,3 +86,43 @@ def test_paper_explicit_in_question_can_supply_the_missing_axis():
     claim = "흑백 스캔 속도는 22.5 ipm입니다."
     assert rate_claim_supported(claim, [SPEED], [OWNER], "A4 기준")
     assert not rate_claim_supported(claim, [SPEED], [OWNER], "Letter 기준")
+
+
+ADF_ROW = "자동 양면 스캔 (MFC-L2920DW, MFC-L2880DWXL, MFC-L2880DW, MFC-L2885DW): 가능 (ADF에서)"
+ADF_SPEC = source(DRIVER.document_id, 313, "table_row", "부록 > 사양 › 스캐너 사양", [SIBLING], ADF_ROW)
+
+
+def test_capability_citation_joins_the_driver_and_scanner_spec_without_changing_the_rate():
+    job = Job(OWNER, "컬러", "a4", 12)
+    plan = certify(job, [SPEED, DRIVER])
+    spec = adf_specification(job, DRIVER, [ADF_SPEC])
+    assert spec == ADF_SPEC
+    before = plan.answer()
+    after = plan.answer(adf_spec=spec)
+    capability, handling, speed, estimate = after.splitlines()
+    assert all(f"[{spec.chunk_id}]" in line for line in (capability, handling, estimate))
+    assert DRIVER.chunk_id in capability and OWNER in capability
+    assert speed == before.splitlines()[2] and "7.5 ipm" in speed and SPEED.chunk_id in speed
+    assert "96초" in estimate and SPEED.chunk_id in estimate
+
+
+@pytest.mark.parametrize("change", [
+    {"section": "부록 > 사양 › 프린터 사양"},
+    {"text": ADF_ROW.replace("자동 양면 스캔", "자동 양면 인쇄")},
+    {"text": ADF_ROW.replace("가능 (ADF에서)", "불가능")},
+    {"text": ADF_ROW.replace("MFC-L2880DWXL", OWNER)},
+    {"text": ADF_ROW.replace("MFC-L2920DW, ", "")},
+    {"applicable_models": [OWNER, SIBLING]},
+    {"pdf_page_end": 314},
+    {"version": "다른 판"},
+    {"source_url": "https://example.invalid/other-manual"},
+])
+def test_unrelated_or_inconsistent_scanner_spec_does_not_get_cited(change):
+    job = Job(OWNER, "흑백", "a4", 12)
+    assert adf_specification(job, DRIVER, [ADF_SPEC.model_copy(update=change)]) is None
+
+
+def test_scanner_spec_cannot_exclude_a_listed_model_or_resolve_duplicate_rows():
+    assert adf_specification(Job(SIBLING, "흑백", "a4", 12), DRIVER, [ADF_SPEC]) is None
+    second = source(DRIVER.document_id, 314, "table_row", ADF_SPEC.section, [SIBLING], ADF_ROW)
+    assert adf_specification(Job(OWNER, "흑백", "a4", 12), DRIVER, [ADF_SPEC, second]) is None

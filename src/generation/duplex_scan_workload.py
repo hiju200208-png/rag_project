@@ -23,6 +23,7 @@ _DUPLEX_OPTION = re.compile(rf"(?:\d+\.\s*)?양면\s*스캔\s*\(\s*({_MODEL}(?:\
                             r"문서의\s*양면을\s*스캔합니다\.\s*자동\s*양면\s*스캔\s*기능을\s*사용하는\s*경우\s*"
                             r"긴쪽 바인딩 또는 짧은쪽 바인딩 옵션을 양면 스캔 드롭다운 목록에서 선택해서 "
                             r"페이지를 뒤집으면 페이지가 원하는 방향으로 됩니다\.")
+_ADF_SPEC = re.compile(rf"자동\s+양면\s+스캔\s*\(\s*({_MODEL}(?:\s*[/,]\s*{_MODEL})*)\s*\)\s*:\s*가능\s*\(ADF에서\)")
 _REF = re.compile(r"\[((?:MAN|BRO|QSG)-[^\[\]\s]+#p\d+#\d+)\]")
 _DIRECT_VALUE = re.compile(r"(?<![\d.,])([0-9]+(?:\.\d+)?)\s*(ipm|ppm|cpm)(?![a-z])", re.I)
 _PAIR_VALUE = re.compile(r"(?<![\d.,])([0-9]+(?:\.\d+)?)\s*/\s*([0-9]+(?:\.\d+)?)\s*(ipm|ppm|cpm)(?![a-z])", re.I)
@@ -125,11 +126,50 @@ def request(question, models):
     return Job(models[0], modes.pop(), next(iter(papers), None), int(sides[0]))
 
 
-def _source(chunk, job, family):
+def _pdf_source(chunk, family):
     return (chunk.document_id.startswith(family) and chunk.document_type == "pdf"
-            and job.owner in chunk.applicable_models and chunk.pdf_page and chunk.pdf_page > 0
+            and chunk.pdf_page and chunk.pdf_page > 0
             and chunk.pdf_page_end in (None, chunk.pdf_page)
             and re.fullmatch(rf"{re.escape(chunk.document_id)}#p{chunk.pdf_page}#\d+", chunk.chunk_id))
+
+
+def _driver_models(job, chunk):
+    """None for unrelated text, an empty set for an ambiguous or inapplicable option."""
+    section = chunk.section or ""
+    if (not _pdf_source(chunk, "MAN-") or job.owner not in chunk.applicable_models
+            or chunk.chunk_type != "procedure" or "스캔" not in section
+            or "TWAIN" not in section.upper() or "컴퓨터" not in section):
+        return None
+    lines = [line.strip() for line in chunk.text.splitlines()
+             if re.match(r"\s*(?:\d+\.\s*)?양면\s*스캔\s*\(", line)]
+    if not lines:
+        return None
+    option = _DUPLEX_OPTION.fullmatch(lines[0]) if len(lines) == 1 else None
+    owners = set(re.findall(_MODEL, option[1])) if option else set()
+    if job.owner in owners or not owners.intersection(chunk.applicable_models):
+        return set()
+    return owners
+
+
+def adf_specification(job, driver, corpus):
+    """Corroborate the driver's exclusion against its manual's closed hardware list."""
+    owners = _driver_models(job, driver)
+    if not owners:
+        return None
+    specs = [c for c in corpus if c.document_id == driver.document_id
+             and c.version == driver.version and c.source_url == driver.source_url
+             and c.chunk_type == "table_row" and (c.section or "").endswith("› 스캐너 사양")
+             and re.search(r"(?m)^자동\s*양면\s*스캔", c.text)]
+    if len(specs) != 1 or not _pdf_source(specs[0], "MAN-"):
+        return None
+    spec = specs[0]
+    row = _ADF_SPEC.fullmatch(spec.text.strip())
+    # The row metadata includes only the listed models tracked in this corpus.
+    # The complete printed list must independently match the driver's list.
+    if (row and set(re.findall(_MODEL, row[1])) == owners
+            and set(spec.applicable_models) == owners.intersection(driver.applicable_models)):
+        return spec
+    return None
 
 
 @dataclass(frozen=True)
@@ -167,7 +207,7 @@ class Plan:
         return not re.sub(r"스캔\s*속도|브로슈어|브로셔|카탈로그|흑백|컬러|단면|용지|기준|"
                           r"조건|에서는|에서|입니다|이다|으로|\s|[의은는일때에로:()]", "", bare)
 
-    def answer(self, prior="", rate_line=""):
+    def answer(self, prior="", rate_line="", *, adf_spec=None):
         j = self.job
         manual = f"[{self.manual_id}]"
         brochure = f"[{self.rate_id}]"
@@ -187,6 +227,10 @@ class Plan:
         else:
             capability = (f"매뉴얼의 PC용 TWAIN 자동 양면 스캔 옵션은 적용 모델이 한정되며 {j.owner}는 그 목록에 없습니다. "
                           f"이 PC 스캔 설정에서는 대상 모델의 ADF로 앞뒤를 한 번에 자동 스캔할 수 없습니다. {manual}")
+        if adf_spec is not None:
+            spec_ref = f"[{adf_spec.chunk_id}]"
+            capability += f" 스캐너 사양의 ADF 자동 양면 스캔 지원 모델 목록에도 이 모델은 없습니다. {spec_ref}"
+            manual = f"{manual} {spec_ref}"
         handling = f"앞면을 먼저 단면 스캔하고 원고를 뒤집어 다시 넣은 뒤 뒷면을 스캔하는 두 번의 작업이 필요합니다. {manual}"
         standard = f"({self.standard} 기준)" if self.standard else ""
         rated = rate_line or (f"{j.owner}의 브로슈어에 기재된 {self.paper} 기준 {j.mode} 스캔 속도{standard}는 "
@@ -206,7 +250,8 @@ def certify(job, chunks):
     rates, manuals = [], []
     for c in chunks:
         section = c.section or ""
-        if _source(c, job, "BRO-") and c.chunk_type == "table_row" and "스캔" in section:
+        if (_pdf_source(c, "BRO-") and job.owner in c.applicable_models
+                and c.chunk_type == "table_row" and "스캔" in section):
             lines = unicodedata.normalize("NFKC", c.text).strip().splitlines()
             if not lines or not re.match(r"스캔\s*속도\s*\(\s*(?:흑백|컬러)", lines[0]):
                 continue
@@ -221,16 +266,11 @@ def certify(job, chunks):
                 return None
             standard = re.sub(r"(ISO/IEC)\s*", r"\1 ", note[1]) if note else ""
             rates.append((cell[3], value, standard, c.chunk_id))
-        if (_source(c, job, "MAN-") and c.chunk_type == "procedure" and "스캔" in section
-                and "TWAIN" in section.upper() and "컴퓨터" in section):
-            for line in c.text.splitlines():
-                if not re.match(r"\s*(?:\d+\.\s*)?양면\s*스캔\s*\(", line):
-                    continue
-                option = _DUPLEX_OPTION.fullmatch(line.strip())
-                owners = set(re.findall(_MODEL, option[1], re.I)) if option else set()
-                if not owners.intersection(c.applicable_models) or job.owner in owners:
-                    return None
-                manuals.append(c.chunk_id)
+        owners = _driver_models(job, c)
+        if owners is not None:
+            if not owners:
+                return None
+            manuals.append(c.chunk_id)
     if len(rates) == len(manuals) == 1:
         return Plan(job, *rates[0], manuals[0])
     return None
