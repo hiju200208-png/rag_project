@@ -16,6 +16,12 @@ _COMMON_WORDS = re.compile(
     r"위로|아래로|또는|그리고|때|와|과|및|각|두|모델|의|은|는|이|가|을|를|으로|로|[\s,.?!·]+")
 _DIRECTION = re.compile(r"용지의\s*인쇄면이\s*(위|아래)로\s*향하도록\s*(?:용지를\s*)?"
                         rf"({_INPUT})에\s*(?:부드럽게\s*)?적재합니다\.")
+_DRAFT_DIRECTION = re.compile(
+    rf"\s*[-•]?\s*({_MODEL})(?:의|에서|는|은)?\s*({_INPUT})\s*(?:[:：]|에는|에|은|는)\s*"
+    r"(?:(일반\s*용지|사진\s*용지|인화지|용지)(?:는|은|의|를)?\s*)?"
+    r"인쇄\s*면[이을은]?\s*(위|아래)(?:쪽)?(?:로|를)\s*향하(?:도록|게)\s*"
+    r"(?:넣습니다|넣으세요|넣으십시오|놓습니다|놓으세요|적재합니다|적재하세요)\.?"
+    r"\s+\[(MAN-[^\[\]\s]+#p\d+#\d+)\]\s*")
 
 
 @dataclass(frozen=True)
@@ -49,6 +55,30 @@ class Instructions:
                 for line in lines) for f in self.facts):
             return draft
         return self.text
+
+    def lacks_general_direction(self, draft, context):
+        """Recognize an incomplete set of source-backed direction statements without discarding other claims."""
+        facts = {(f.model, f.path): f for f in self.facts}
+        sources = {c.chunk_id: c for c in context}
+        covered = set()
+        seen = set()
+        for line in draft.strip().splitlines():
+            claim = _DRAFT_DIRECTION.fullmatch(line)
+            if not claim:
+                return False
+            model, feed, medium, face, ref = claim.groups()
+            key = (model, _input_name(feed))
+            fact, source = facts.get(key), sources.get(ref)
+            if (not fact or key in seen or face != fact.face or not source or not _eligible(source, model)
+                    or source.chunk_type != "procedure" or "용지 적재" not in (source.section or "")
+                    or (source.document_id, source.version, source.source_url) !=
+                       (fact.source.document_id, fact.source.version, fact.source.source_url)
+                    or fact.path not in source.section or not re.search(rf"인쇄\s*면이\s*{face}로\s*향하도록", source.text)):
+                return False
+            seen.add(key)
+            if not re.search(r"사진|인화지", medium or "") and re.search(r"일반\s*용지|낱장\s*용지", source.section):
+                covered.add(key)
+        return bool(seen) and covered != facts.keys()
 
     def corroborate(self, question, draft, corpus):
         """For an unspecified paper type, also cite the slot procedure for thicker stock."""

@@ -2253,18 +2253,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     chunks = list(plan.chunks)
                     selection = integration.ContextSelection(tuple(chunks), policy, "model_specific_procedure")
         loading_face = None
-        if GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids:
+        loading_bindings = ()
+        if GENERATION.get("rev6_coverage_context") and len(requested_models) == 2:
             from src.generation import paper_loading_face
-            bindings = paper_loading_face.bindings(question, requested_models)
-            if bindings:
-                from src.retrieval import runtime
-                proof = paper_loading_face.certify(bindings, runtime.store().all(), ids[:20])
-                if (proof and len(proof.chunks) <= context_limit
-                        and len(render(proof.chunks).encode()) <= len(render(chunks).encode())
-                        and _claims_are_grounded(proof.text, requested_models, proof.chunks, question=question)):
-                    chunks = list(proof.chunks)
-                    selection = integration.ContextSelection(tuple(chunks), "paper_loading_face", "model_input_direction")
-                    loading_face = proof
+            loading_bindings = paper_loading_face.bindings(question, requested_models)
+        if loading_bindings and selection.policy == "baseline" and not selection.protected_ids:
+            from src.retrieval import runtime
+            proof = paper_loading_face.certify(loading_bindings, runtime.store().all(), ids[:20])
+            if (proof and len(proof.chunks) <= context_limit
+                    and len(render(proof.chunks).encode()) <= len(render(chunks).encode())
+                    and _claims_are_grounded(proof.text, requested_models, proof.chunks, question=question)):
+                chunks = list(proof.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "paper_loading_face", "model_input_direction")
+                loading_face = proof
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
@@ -2546,6 +2547,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return AgentResult(status=status, requested_models=requested_models, applied_models=sorted(applied),
                            answer=text, citations=[_citation(c, i) for i, c in enumerate(runner_chunks, 1)],
                            retrieved_chunk_ids=ids[:20], metrics=current_metrics())
+
+    if loading_bindings and not loading_face and not retry_count and not initial_quoted_refusal:
+        from src.retrieval import runtime
+        # Look up the manual after generation without changing the prompt or the retrieval trace.
+        proof = paper_loading_face.certify(loading_bindings, runtime.store().all(), ids[:20])
+        if (proof and (reply.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}
+                       or proof.lacks_general_direction(reply.text, chunks))
+                and _claims_are_grounded(proof.text, requested_models, proof.chunks, question=question)):
+            loading_face = proof
+            telemetry.record_claim_recovery({"phase": "after_generation", "reason": "paper_loading_face",
+                                             "source_ids": [c.chunk_id for c in proof.chunks]})
+            return result_with_citations(proof.text, proof.chunks, Status.ANSWERED)
 
     if scan_workload is not None and scan_prior is not None:
         # Preserve an authenticated existing capability statement. Independently
