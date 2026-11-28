@@ -188,12 +188,13 @@ class Plan:
             capability = (f"매뉴얼의 PC용 TWAIN 자동 양면 스캔 옵션은 적용 모델이 한정되며 {j.owner}는 그 목록에 없습니다. "
                           f"이 PC 스캔 설정에서는 대상 모델의 ADF로 앞뒤를 한 번에 자동 스캔할 수 없습니다. {manual}")
         handling = f"앞면을 먼저 단면 스캔하고 원고를 뒤집어 다시 넣은 뒤 뒷면을 스캔하는 두 번의 작업이 필요합니다. {manual}"
-        condition = "질문에 용지 크기가 명시되지 않아 " if j.paper is None else ""
-        rated = rate_line or (f"{condition}{j.owner}의 브로슈어에 기재된 {self.paper} 기준 {j.mode} 스캔 속도 "
-                             f"{self.rate:f} ipm을 적용합니다" + (f"({self.standard} 기준)" if self.standard else "") + f". {brochure}")
+        standard = f"({self.standard} 기준)" if self.standard else ""
+        rated = rate_line or (f"{j.owner}의 브로슈어에 기재된 {self.paper} 기준 {j.mode} 스캔 속도{standard}는 "
+                              f"{self.rate:f} ipm입니다. {brochure}")
         seconds = (j.sides * Decimal(60) / self.rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         seconds = format(seconds.normalize(), "f")
-        estimate = (f"용지가 {self.paper}이고 앞뒤를 각각 스캔하면 총 {j.sides}면 ÷ {self.rate:f}면/분 × 60초/분 "
+        assumption = "질문에 용지 크기가 명시되지 않았습니다. " if j.paper is None else ""
+        estimate = (f"{assumption}용지가 {self.paper}이고 앞뒤를 각각 스캔하면 총 {j.sides}면 ÷ {self.rate:f}면/분 × 60초/분 "
                     f"= 약 {seconds}초입니다. 사람이 원고를 뒤집고 다시 넣는 시간은 제외한 이론값입니다. {manual} {brochure}")
         return "\n".join((capability, handling, rated, estimate))
 
