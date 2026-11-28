@@ -18,6 +18,7 @@ from functools import lru_cache, partial
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
+from src.generation import rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -2617,10 +2618,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         chunks, requested_models, question)
     if finalized != reply.text and grounded(finalized, grounding_models, chunks):
         reply = LlmReply(finalized, reply.input_tokens, reply.output_tokens)
+    stated = rate_statements.as_sentences(reply.text, chunks, requested_models)
+    if stated != reply.text and grounded(stated, grounding_models, chunks):
+        reply = LlmReply(stated, reply.input_tokens, reply.output_tokens)
     duplex = duplex_limits.certify(question, requested_models, chunks)
     completed = duplex_limits.complete(duplex, reply.text)
     if completed != reply.text and grounded(completed, grounding_models, chunks):
         reply = LlmReply(completed, reply.input_tokens, reply.output_tokens)
+    bounded = setting_boundaries.complete(question, requested_models, chunks, reply.text)
+    if bounded != reply.text and grounded(bounded, grounding_models, chunks):
+        reply = LlmReply(bounded, reply.input_tokens, reply.output_tokens)
     if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
         return insufficient_result()
     evidence_chunks = _cited_chunks(reply.text, chunks)
