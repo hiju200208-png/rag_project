@@ -18,7 +18,7 @@ from functools import lru_cache, partial
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
-from src.generation import copy_rate_operands, duplex_scan_workload, rate_statements, setting_boundaries
+from src.generation import copy_rate_operands, duplex_scan_workload, fcot_comparison, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -2170,6 +2170,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
         scan_workload = None
+        first_copy = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids
                 and (recovery_plan is None or not recovery_plan.keys)):
             adf_sources = coverage_context.adf_copy_sources(question, requested_models, ranked, chunks,
@@ -2187,6 +2188,16 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         chunks = direct
                         scan_workload = proof
                         selection = integration.ContextSelection(tuple(chunks), "duplex_scan", "ranked_inputs_certified")
+            if selection.policy == "baseline":
+                comparison = fcot_comparison.certify(question, requested_models, ranked[:20])
+                if comparison is not None:
+                    required_ids = {c.chunk_id for c in comparison.cells}
+                    direct = [c for c in ranked[:20] if c.chunk_id in required_ids]
+                    if (len(direct) == 2 and context_limit >= len(direct)
+                            and len(render(direct).encode()) <= len(render(chunks).encode())):
+                        chunks = direct
+                        first_copy = comparison
+                        selection = integration.ContextSelection(tuple(chunks), "first_copy_comparison", "ranked_inputs_certified")
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
@@ -2234,6 +2245,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 target=GENERATION["day4_input_target_tokens"]))
 
         def repair_text(text: str, phase: str) -> str:
+            if first_copy is not None:
+                qualified = first_copy.repair(text)
+                if qualified != text:
+                    return qualified
             measured = _measured_quantity_answer(question, requested_models, chunks)
             if measured is not None:
                 telemetry.record_claim_recovery({"phase": phase, "reason": "source_quantity_calculation",
