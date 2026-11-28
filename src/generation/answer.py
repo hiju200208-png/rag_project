@@ -17,7 +17,7 @@ from functools import lru_cache, partial
 
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
-from src.generation import inventory_total, power_usage, scan_pixel_count, zoom_setting
+from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -2278,7 +2278,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 "final_reply_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
             return text
 
+        recovered_scan_time = None
+
         def generate(payload: str, phase: str) -> LlmReply:
+            nonlocal recovered_scan_time
             with usage_audit.phase(phase):
                 response = _invoke_llm(payload, phase=phase, context_text=context_text,
                                        chunks=chunks, policy=selection.policy)
@@ -2290,6 +2293,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if (integration.enabled() and GENERATION.get("day4_derived_reasoning")
                         and derived_reasoning.pure_unknown(normalized)):
                     normalized = INSUFFICIENT_MARKER
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and normalized == INSUFFICIENT_MARKER
+                        and (response.text.strip() == INSUFFICIENT_MARKER or derived_reasoning.pure_unknown(response.text))):
+                    recovered_scan_time = scan_time_evidence.certify(question, requested_models, chunks)
+                    if recovered_scan_time is not None:
+                        normalized = recovered_scan_time
+                        telemetry.record_claim_recovery({"phase": phase, "reason": "cited_flatbed_scan_time",
+                            "source_ids": INLINE_CITATION_RE.findall(normalized)})
                 return LlmReply(normalized, response.input_tokens, response.output_tokens)
         try:
             reply = generate(prompt, "initial")
@@ -2474,6 +2485,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     def grounded(text, models, evidence):
+        if recovered_scan_time is not None and text == recovered_scan_time:
+            return scan_time_evidence.certify(question, models, evidence) == text
         if composed_plan is not None and text == composed_plan.text and tuple(models)==tuple(requested_models):
             return composed_reasoning.verify_exact(composed_plan, question, requested_models, evidence, ranked_ids=ids)
         if source_plan is not None and text == source_plan.text and tuple(models)==tuple(requested_models):

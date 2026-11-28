@@ -25,6 +25,19 @@ def _printed_labels(line):
             yield from (_label_key(part) for part in bilingual.groups())
 
 
+def _excerpt_named_rows(chunk, labels):
+    """Project a complete, independently labelled error table onto its quoted display."""
+    lines = chunk.text.splitlines()
+    if (len(lines) < 3 or not lines[0].startswith("오류 메시지")
+            or not all(_PRINTED_HEAD.match(line) for line in lines[1:])):
+        return chunk
+    selected = [line for line in lines[1:] if labels.intersection(_printed_labels(line))]
+    if (not selected or len(selected) == len(lines) - 1
+            or any(re.search(r"위와 같|위의 (?:행|항목)|상동|앞의 (?:행|항목)", line) for line in selected)):
+        return chunk
+    return chunk.model_copy(update={"text": "\n".join([lines[0], *selected])})
+
+
 def _include_named_message(question, models, ranked, chunks, cap):
     """Retain a ranked table row when the user quotes its actual display label."""
     if (len(models) != 1 or len(chunks) >= cap
@@ -42,7 +55,7 @@ def _include_named_message(question, models, ranked, chunks, cap):
     }
     if len(matches) != 1 or any(c.chunk_id in matches for c in chunks):
         return chunks
-    return [*chunks, next(iter(matches.values()))]
+    return [*chunks, _excerpt_named_rows(next(iter(matches.values())), labels)]
 
 
 def _display_matches(display, header):
