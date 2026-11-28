@@ -2227,14 +2227,21 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         manual_procedure = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
                 and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
-            from src.generation import fax_group_menus, packing_procedure, toner_fixing
-            procedures = (("fax_group_menus", fax_group_menus), ("packing_procedure", packing_procedure),
-                          ("toner_fixing", toner_fixing))
+            from src.generation import fax_group_menus, label_feeding, packing_procedure, stored_fax_print, toner_fixing
+            procedures = (
+                ("fax_group_menus", fax_group_menus),
+                ("label_feeding", label_feeding),
+                ("packing_procedure", packing_procedure),
+                ("stored_fax_print", stored_fax_print),
+                ("toner_fixing", toner_fixing),
+            )
             matches = [(policy, module) for policy, module in procedures if module.requested(question, requested_models)]
             if len(matches) == 1:
                 from src.retrieval import runtime
                 policy, module = matches[0]
-                plan = module.certify(requested_models[0], ranked[:20], runtime.store().all())
+                # The PC-FAX diagnosis also needs the send/receive evidence.
+                options = {"question": question} if module is stored_fax_print else {}
+                plan = module.certify(requested_models[0], ranked[:20], runtime.store().all(), **options)
                 if (plan and len(plan.chunks) <= context_limit
                         and len(render(plan.chunks).encode()) <= len(render(chunks).encode())):
                     manual_procedure = plan
