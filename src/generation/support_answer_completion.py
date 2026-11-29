@@ -27,6 +27,14 @@ def _intent(q):
         return "noise"
     if "팩스" in q and "전송" in q and re.search(r"몇\s*초|시간|걸리", q):
         return "fax"
+    if (re.search(r"Wi[-‑ ]?Fi\s*Direct", q, re.I) and "보안" in q
+            and re.search(r"규격|표준|IEEE", q, re.I)):
+        return "wireless_standard"
+    if ("자동 전원 끄기" in q and re.search(r"전화선(?:에|을)?\s*연결(?:해|하여|했|된|한|되어)", q)
+            and re.search(r"Off|해제", q, re.I) and not re.search(r"분리|뽑|연결을 끊", q)):
+        return "phone_power"
+    if "스캔" in q and "PDF" in q.upper() and "PC" in q.upper() and re.search(r"파일\s*(?:형식|유형)", q):
+        return "scan_to_file"
     return None
 
 
@@ -40,6 +48,71 @@ def requested(question, models):
 def _only(rows):
     rows = list(rows)
     return rows[0] if len(rows) == 1 else None
+
+
+def _same_manual(row, anchor, model):
+    return (_eligible(row, model) and row.document_id == anchor.document_id
+            and row.source_url == anchor.source_url and row.version == anchor.version)
+
+
+def _wireless_standard(q, text, cited):
+    bands = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*GHz", q, re.I)
+    if len(bands) != 1 or re.search(r"인프라|제외|말고|아닌|미지원|지원(?:하지|되지)\s*않|지원\s*불가", q):
+        return None
+    # Only complete an affirmative, source-backed Direct security answer.
+    claim = _REF.sub("", text).replace("**", "")
+    if (not re.search(r"Wi[-‑ ]?Fi\s*Direct", claim, re.I)
+            or not re.search(r"WPA2-PSK\s*\(AES\)\s*만\s*(?:지원|사용)(?:합니다|됩니다|할 수 있)", claim, re.I)
+            or re.search(r"802\.11|IEEE|GHz|WPA3|WPA-PSK|WEP|TKIP|않|없|제외", claim, re.I)):
+        return None
+    spec = _only(c for c in cited if c.document_id.startswith("MAN-")
+                 and "지원되는 프로토콜 및 보안 기능" in (c.section or "")
+                 and "Wi-Fi Direct는 WPA2-PSK (AES)만 지원" in c.text)
+    if not spec:
+        return None
+    # Restrict the lookup to the requested band's row; infrastructure and
+    # the next band's Direct standard can both occur on the same PDF line.
+    rows = re.findall(r"무선 LAN\s*\(([\d.]+)GHz\)\s*IEEE 802\.11[a-z/]+\(인프라 모드\),\s*"
+                      r"(IEEE 802\.11[a-z/]+)\(Wi-Fi Direct\)", spec.text)
+    direct = _only(standard for band, standard in rows if band == bands[0])
+    if direct:
+        return f"{text}\n{bands[0]}GHz 대역에서 Wi-Fi Direct의 무선 규격은 {direct}입니다. [{spec.chunk_id}]"
+
+
+def _phone_power(text, model, cited, chunks):
+    description = _only(c for c in cited if c.document_id.startswith("MAN-") and c.chunk_type == "text"
+                        and "제품이 자동으로 꺼지도록 설정" in (c.section or "")
+                        and re.search(r"전화선에 연결된 경우[^.]*제품은 전원 Off 모드로 전환되지 않습니다", c.text))
+    if not description or "전화선" in text:
+        return None
+    setting = re.search(r"자동 전원 끄기[^.\n]*?Off로\s*(?:하면|설정하면|설정할 경우)[^.\n]*?"
+                        r"(?:해제(?:됩니다|되어)|비활성화됩니다|자동으로 꺼지지 않습니다)[^.\n]*\.\s*"
+                        + re.escape(f"[{description.chunk_id}]"), text.replace("**", ""), re.I)
+    if not setting or text.count(f"[{description.chunk_id}]") != 1:
+        return None
+    row = _only(c for c in chunks if _same_manual(c, description, model) and c.chunk_type == "table_row"
+                and re.search(r"\[자동 전원 끄기\]:[^\n]+Off로 설정할 경우 전원이 자동으로 꺼지지 않습니다", c.text))
+    if row is None:
+        return None
+    # Attribute the Off setting to its table and the connection exception to the description.
+    return (text.replace(f"[{description.chunk_id}]", f"[{row.chunk_id}]")
+            + f"\n전화선이 연결되어 있으면 지정한 대기 시간이 지나도 전원 Off 모드로 전환되지 않습니다. [{description.chunk_id}]")
+
+
+def _scan_to_file(text, model, cited, chunks, corpus):
+    overview = _only(c for c in cited if c.document_id.startswith("MAN-") and c.chunk_type == "text"
+                     and "문서를 단일 PDF 파일로 스캔" in (c.section or "") and "[PDF 다중 페이지]" in c.text)
+    # An inline reference outside the selected context is eligible only if the
+    # exact cited procedure proves both menu steps for this model and edition.
+    menu = re.search(r"(?:^|\n| / )\s*[-•]?\s*\[PC로\]를 선택한 다음 \[파일로\]를 선택(?:하세요|합니다)\.\s*"
+                     r"\[([^\[\]\s]+#p\d+#\d+)\]", text)
+    if not overview or not menu or text.count(f"[{menu[1]}]") != 1 or any(c.chunk_id == menu[1] for c in chunks):
+        return None
+    step = _only(c for c in corpus if c.chunk_id == menu[1] and _same_manual(c, overview, model)
+                 and c.chunk_type == "procedure" and (c.section or "").startswith(overview.section + " ›")
+                 and re.search(r"\[PC로\] 옵션을 선택한 다음 OK를 누릅니다\.\s*\d+\. [^\n]*"
+                               r"\[파일로\] 옵션을 선택한 다음 OK를 누릅니다\.", c.text))
+    return (text, [*chunks, step]) if step else None
 
 
 def _mac_print(q, model, text, cited, corpus):
@@ -180,13 +253,19 @@ def repair(question, models, text, chunks, corpus):
     if not cited:
         return None
     intent = _intent(question)
+    if intent == "scan_to_file":
+        return _scan_to_file(text, model, cited, chunks, corpus)
     if intent == "mac_print":
         result = _mac_print(question, model, text, cited, corpus)
         if not result:
             return None
         body, additional = result
         return body, list({c.chunk_id:c for c in [*chunks,*additional]}.values())
-    if intent == "curl":
+    if intent == "wireless_standard":
+        body = _wireless_standard(question, text, cited)
+    elif intent == "phone_power":
+        body = _phone_power(text, model, cited, chunks)
+    elif intent == "curl":
         body = _curl(text,cited)
     elif intent == "envelope":
         body = _envelope(text,cited)

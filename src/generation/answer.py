@@ -2597,7 +2597,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     def result_with_citations(text, evidence, status):
         if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
-            from src.generation import lock_settings, operator_guidance, support_answer_completion
+            from src.generation import lock_settings, operator_guidance, support_answer_completion, tad_setup
             from src.retrieval import runtime
 
             if loading_face:
@@ -2608,7 +2608,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     cited = _cited_chunks(revised, sources)
                     if len(cited) == len(_within_runner_pages(cited)):
                         text, evidence = revised, sources
-            for procedure in (lock_settings, operator_guidance, support_answer_completion):
+            for procedure in (lock_settings, operator_guidance, support_answer_completion, tad_setup):
                 if procedure.requested(question, requested_models):
                     proof = procedure.repair(question, requested_models, text, evidence, runtime.store().all())
                     if proof is not None:

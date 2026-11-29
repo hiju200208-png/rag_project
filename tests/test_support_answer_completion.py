@@ -14,6 +14,57 @@ def chunk(section, text, page=3, kind="table_row", doc="BRO-FIXTURE", model=MODE
                            applicable_models=[model], source_url="https://example.invalid/fixture", chunk_type=kind)
 
 
+def test_direct_standard_binds_to_the_requested_band_and_direct_column():
+    spec = chunk("사양 › 지원되는 프로토콜 및 보안 기능",
+                 "무선 LAN (2.4GHz) IEEE 802.11b/g/n(인프라 모드), IEEE 802.11g/n(Wi-Fi Direct) "
+                 "무선 LAN (5GHz) IEEE 802.11a/n(인프라 모드), IEEE 802.11a/n(Wi-Fi Direct) "
+                 "(Wi-Fi Direct는 WPA2-PSK (AES)만 지원)", doc="MAN-FIXTURE", kind="text")
+    question = f"{MODEL}의 Wi-Fi Direct 2.4GHz 표준과 보안 방식은?"
+    draft = f"Wi-Fi Direct는 WPA2-PSK (AES)만 지원합니다. [{spec.chunk_id}]"
+    answer, _ = repair(question, [MODEL], draft, [spec], [spec])
+    assert answer.startswith(draft) and "IEEE 802.11g/n" in answer
+    assert "802.11b" not in answer and "802.11a" not in answer
+    other_band, _ = repair(question.replace("2.4GHz", "5GHz"), [MODEL], draft, [spec], [spec])
+    assert "IEEE 802.11a/n" in other_band and "IEEE 802.11g/n" not in other_band
+    assert repair(question.replace("표준과", "지원하지 않는 표준과"), [MODEL], draft, [spec], [spec]) is None
+    assert repair(question, [MODEL], answer, [spec], [spec]) is None
+    assert repair(question.replace("2.4GHz", "6GHz"), [MODEL], draft, [spec], [spec]) is None
+    assert repair(question, [MODEL], draft.replace("AES", "TKIP"), [spec], [spec]) is None
+
+
+def test_phone_power_exception_and_off_setting_need_separate_matching_sources():
+    description = chunk("제품이 자동으로 꺼지도록 설정",
+                        "전화선에 연결된 경우 제품은 전원 Off 모드로 전환되지 않습니다.", kind="text", doc="MAN-FIXTURE")
+    setting = chunk("설정 테이블", "[자동 전원 끄기]: 시간을 선택합니다. Off로 설정할 경우 전원이 자동으로 꺼지지 않습니다.",
+                    page=6, doc="MAN-FIXTURE")
+    question = f"{MODEL}을 전화선에 연결한 상태에서 자동 전원 끄기와 Off 설정은 어떻게 동작하나요?"
+    draft = f"자동 전원 끄기를 Off로 설정하면 기능이 해제됩니다. [{description.chunk_id}]"
+    sources = [description, setting]
+    answer, _ = repair(question, [MODEL], draft, sources, sources)
+    off_line, connected_line = answer.splitlines()
+    assert setting.chunk_id in off_line and description.chunk_id in connected_line and "전화선" in connected_line
+    assert repair(question, [MODEL], answer, sources, sources) is None
+    assert repair(question, [MODEL], draft.replace("해제됩니다", "해제되지 않습니다"), sources, sources) is None
+    setting.version = "other"
+    assert repair(question, [MODEL], draft, sources, sources) is None
+
+
+def test_returned_scan_menu_evidence_must_prove_the_cited_sequence_for_the_model():
+    section = "스캔 > 문서를 단일 PDF 파일로 스캔"
+    overview = chunk(section, "파일 유형을 [PDF 다중 페이지]로 설정합니다.", kind="text", doc="MAN-FIXTURE")
+    step = chunk(section + " › " + MODEL,
+                 "3. [PC로] 옵션을 선택한 다음 OK를 누릅니다.\n4. [파일로] 옵션을 선택한 다음 OK를 누릅니다.",
+                 kind="procedure", page=7, doc="MAN-FIXTURE")
+    q = f"{MODEL}에서 PC로 스캔할 때 PDF 파일 형식과 메뉴를 알려 주세요."
+    draft = f"[PC로]를 선택한 다음 [파일로]를 선택합니다. [{step.chunk_id}]\n[PDF 다중 페이지]로 설정합니다. [{overview.chunk_id}]"
+    corpus = [step, overview]
+    assert repair(q, [MODEL], draft, [overview], corpus) == (draft, [overview, step])
+    assert repair(q, [MODEL], draft, corpus, corpus) is None
+    assert repair(q, [MODEL], draft.replace("선택합니다.", "선택하지 않습니다."), [overview], corpus) is None
+    step.applicable_models = [OTHER]
+    assert repair(q, [MODEL], draft, [overview], corpus) is None
+
+
 def test_computes_difference_from_cited_sound_pressure_pair():
     c = chunk("일반 › 소음 수준", "소음 수준 ( 인쇄 / 저소음 인쇄 ): LpAm = 53 dB(A) / 48 dB(A)")
     q = f"{MODEL}의 저소음 인쇄 소음은 일반 인쇄에 비해 얼마나 감소합니까?"
