@@ -60,6 +60,27 @@ def test_keep_cut_sheet_clause_and_rebind_its_citation(monkeypatch, prefix, sepa
     assert corrected.endswith(f"{NOTE.text} [{NOTE.chunk_id}]\n{SIMPLEX}")
 
 
+def test_keep_borderless_subject_when_duplex_clause_omits_it(monkeypatch):
+    first = "설명서는 여백 없이 인쇄의 조건을 낱장 용지에 대해 설명하며"
+    answer = run_answer(monkeypatch, f"{first}, 자동 양면 인쇄 지원 여부는 확인되지 않습니다. [{PAGE.chunk_id}]")
+    assert answer == f"{first} [{PAGE.chunk_id}], {NOTE.text} [{NOTE.chunk_id}]"
+
+
+def test_duplex_uncertainty_before_cited_cut_sheet_explanation(monkeypatch):
+    other = f"이 근거는 여백 없이 인쇄 기능을 낱장 용지에 대해 설명합니다. [{PAGE.chunk_id}]"
+    answer = run_answer(monkeypatch, f"양면 안내지도는 보더리스 인쇄 지원 여부를 확인할 수 없습니다. {other}")
+    assert answer == f"{NOTE.text} [{NOTE.chunk_id}] {other}"
+
+
+def test_add_printable_area_restriction_to_available_context_slot_only():
+    chunks = [PAGE]
+    store = ChunkStore([PAGE, NOTE])
+    assert borderless_limits.include_restriction(Q, [MODEL], chunks, store, 2) == [PAGE, NOTE]
+    assert borderless_limits.include_restriction(Q, [MODEL], chunks, store, 1) == chunks
+    assert borderless_limits.include_restriction(Q.replace("양면", "단면"), [MODEL], chunks, store, 2) == chunks
+    assert borderless_limits.include_restriction(Q, [MODEL], [PAGE, NOTE], store, 3) == [PAGE, NOTE]
+
+
 @pytest.mark.parametrize("change", [
     {"applicable_models": ["MFC-T930DW"]}, {"pdf_page": 18}, {"pdf_page_end": 20},
     {"version": "other"}, {"section": "용지 > 다른 절"}, {"source_url": "other"},

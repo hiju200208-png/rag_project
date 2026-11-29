@@ -1,9 +1,9 @@
 import pytest
 
+from src.common.config import metadata
 from src.common.schemas import Status
 from src.generation import answer, duplex_limits
 from tests.test_generation_answer import chunk, patch_retrieval
-
 
 MODEL = "MFC-L2885DW"
 OTHER = "DCP-L2605DW"
@@ -106,3 +106,53 @@ def test_normal_answer_entry_preserves_other_facts_and_requires_cited_range(monk
                         cited.replace("112.5", "115.5"), cited + " 112.6 g/m²가 허용됩니다."):
         assert duplex_limits.complete(proof, unqualified) == unqualified
     assert not answer._claims_are_grounded(proof.line + "\n999 mm입니다.", [MODEL], [row], question=QUESTION)
+
+
+def brochure_fixture():
+    docs = {d["document_id"]: d for d in metadata()["documents"]}
+    model = docs["BRO-LASER-L2805"]["target_models"][0]
+    def row(document, page, section, text):
+        doc = docs[document]
+        return source().model_copy(update={
+            "chunk_id": f"{document}#p{page}#01", "document_id": document, "pdf_page": page,
+            "section": section, "text": text, "applicable_models": [model],
+            "version": doc["version"], "source_url": doc["source_url"],
+        })
+    manual = row("MAN-LASER-CVL2508", 20, "부록 > 사양 › 인쇄 용지 사양", ROWS)
+    brochure = row("BRO-LASER-L2805", 7, "제품 브로슈어 사양표 > 양면 인쇄", "양면 인쇄: 자동 양면 인쇄 지원 (A4 전용 )")
+    return model, manual, brochure
+
+
+@pytest.mark.parametrize(("amount", "decision"), [
+    ("59.5", "사용할 수 있습니다"), ("112.5", "사용할 수 있습니다"),
+    ("59.49", "하한 59.5 g/m²에 미달"), ("112.6", "상한 112.5 g/m²를 초과"),
+])
+def test_brochure_and_manual_verdict_restores_both_sources_from_partial_drafts(monkeypatch, amount, decision):
+    model, manual, brochure = brochure_fixture()
+    question = QUESTION.replace(MODEL, model).replace("112.6", amount)
+    patch_retrieval(monkeypatch, [manual.chunk_id, brochure.chunk_id], [manual, brochure])
+    specs = f"표준 용지함은 60–163 g/m²이고 자동 양면 인쇄는 59.5–112.5 g/m²입니다. [{manual.chunk_id}]"
+    limit = f"자동 양면 인쇄 허용 평량은 59.5–112.5 g/m²입니다. [{manual.chunk_id}]"
+    for draft in (specs, limit):
+        monkeypatch.setattr(answer, "_call_llm", lambda payload, reply=draft: answer.LlmReply(reply, 10, 7))
+        result = answer.answer(question)
+        assert result.status == Status.ANSWERED and result.metrics.retry_count == 0
+        assert f"A4 전용입니다. [{brochure.chunk_id}]" in result.answer
+        assert f"59.5–112.5 g/m²입니다. [{manual.chunk_id}]" in result.answer
+        assert f"{amount} g/m²" in result.answer and decision in result.answer
+        assert {source.chunk_id for source in result.citations} == {manual.chunk_id, brochure.chunk_id}
+
+
+def test_brochure_verdict_needs_agreeing_printed_conditions_and_model_edition():
+    model, manual, brochure = brochure_fixture()
+    question = QUESTION.replace(MODEL, model)
+    for updates in (
+        {"text": brochure.text.replace("A4", "A5")}, {"text": "양면 인쇄: 수동 양면 인쇄 지원 (A4 전용)"},
+        {"applicable_models": [OTHER]}, {"version": "다른 판본"}, {"source_url": "https://example.invalid/"},
+        {"section": "제품 브로슈어 사양표 > 복사"}, {"pdf_page_end": brochure.pdf_page + 1},
+    ):
+        assert duplex_limits.brochure_answer(question, [model], [manual, brochure.model_copy(update=updates)]) is None
+    for updates in ({"text": ROWS.replace("크기: A4", "크기: A4, A5")}, {"version": "다른 판본"}):
+        assert duplex_limits.brochure_answer(question, [model], [manual.model_copy(update=updates), brochure]) is None
+    for extra in (" 팩스도 되나요?", " 수동 급지 슬롯으로 쓸 수 있나요?"):
+        assert duplex_limits.brochure_answer(question + extra, [model], [manual, brochure]) is None

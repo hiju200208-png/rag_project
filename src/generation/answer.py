@@ -609,7 +609,7 @@ def _measured_quantity_answer(question, models, chunks):
         proof = certifier.certify(question, models, chunks)
         if proof is not None:
             return "\n".join(proof.lines)
-    return None
+    return duplex_limits.brochure_answer(question, models, chunks)
 
 
 def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *, question=None) -> bool:

@@ -345,8 +345,9 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
     if add(request_chunks):
         added = [c for c in out if c.chunk_id not in have]
         add(fetch(structural_siblings(out, models, store, request_anchors=added)))
-    from src.generation import manual_footnotes
+    from src.generation import borderless_limits, manual_footnotes
     out = manual_footnotes.extend(question, models, out, store=store, cap=cap)
     out = _include_media_limit(question, models, ranked, out, store, cap)
     from src.generation import troubleshooting_links
-    return troubleshooting_links.extend(question, models, ranked, out, store, cap)
+    out = troubleshooting_links.extend(question, models, ranked, out, store, cap)
+    return borderless_limits.include_restriction(question, models, out, store, cap)
