@@ -10,6 +10,20 @@ from src.common.model_codes import recognition
 
 
 _MODEL = r"(?:DCP|MFC|HL)-[A-Z0-9]+"
+_ADF = re.compile(r"\bADF\b|자동\s*문서\s*공급기", re.I | re.ASCII)
+_FEEDER_EXCLUDED = re.compile(r"\s*(?:를|을|는|은|가|이)?\s*(?:없이|대신|말고|아닌|아니라|제외|"
+                              r"(?:사용|이용)하지\s*(?:않|말)|쓰지\s*(?:않|말))")
+_SHEETS = re.compile(r"(?<![\d.,+−-])([1-9]\d{0,4})\s*(?:장|매)")
+_SIDES = re.compile(r"(?<![\d.,+−-])([1-9]\d{0,5})\s*면")
+_BOTH_SIDES_OF_SHEETS = re.compile(
+    r"\s*(?:의|각각(?:의)?|모두(?:의)?)?\s*\(?\s*(?:앞뒤|앞뒷면|앞면\s*(?:과|및|·|/)\s*뒷면)"
+)
+_PARTIAL_WORKLOAD = re.compile(
+    r"일부|절반|반만|나머지|혼합|섞|(?:앞면|뒷면|뒤쪽|앞쪽|단면|한\s*(?:면|쪽)|한\s*장)(?:으로)?\s*만"
+    r"|(?:앞면|뒷면|앞뒤|양면|단면|빈\s*(?:면|쪽|페이지)|(?:첫|마지막|한)\s*장)(?:은|는|을|를|이|이거나)?\s*"
+    r"(?:제외|생략|빼고|빼면|건너|말고|대신|없이|스캔하지|단면)"
+    r"|(?:앞뒤|양면)\s*(?:중|가운데)|단면\s*(?:원고|문서|인쇄된)|(?:만|만을)\s*양면"
+)
 _SIZE = re.compile(r"(?<![A-Z0-9])(?:A[0-9]|B[0-9]|Letter|레터|Legal|리걸|LTR|Executive|엽서)(?![A-Z0-9])", re.I)
 _BROCHURE_RATE = re.compile(r"(?:브로슈어|브로셔|카탈로그)[^.!?]{0,35}?(?:흑백|컬러)?\s*스캔\s*속도")
 _EXTRA = re.compile(r"실측|보장|실제\s*(?:소요|시간)|비용|전력|가격|해상도|네트워크|FTP|USB|OCR|평판|유리|수동\s*급지대|"
@@ -97,15 +111,44 @@ class Job:
     sides: int
 
 
+def _workload_sides(q):
+    # Remove model and paper identifiers before counting. Every other numeric
+    # input must be accounted for; otherwise it could change the workload.
+    workload = re.sub(_MODEL, " ", _SIZE.sub(" ", q), flags=re.I)
+    sheets = list(_SHEETS.finditer(workload))
+    sides = _SIDES.findall(workload)
+    if len(sheets) != 1 or len(sides) > 1 or _PARTIAL_WORKLOAD.search(workload):
+        return None
+    batch = sheets[0]
+    if (re.search(r"(?:최대|최소|적어도|많아야|대략|약|[<>≤≥≈])\s*$", workload[:batch.start()])
+            or re.match(r"\s*(?:이하|이상|초과|미만|이내|가량|정도|내외|남짓|쯤)", workload[batch.end():])):
+        return None
+    if (re.search(r"\d", _SIDES.sub(" ", _SHEETS.sub(" ", workload)))
+            or re.search(r"[+−-]\s*\d+\s*(?:장|매|면)", workload)):
+        return None
+    expected = 2 * int(batch[1])
+    if sides:
+        return expected if int(sides[0]) == expected else None
+    # When the number of images was omitted, both faces must belong to this
+    # very batch. A duplex capability question elsewhere is not proof.
+    if (_BOTH_SIDES_OF_SHEETS.match(workload, batch.end())
+            and not re.search(r"(?:총|합계|도합)\s*[가-힣]+\s*(?:면|쪽|페이지)", workload)):
+        return expected
+    return None
+
+
 def request(question, models):
-    if len(models or ()) != 1 or "스캔" not in question or "ADF" not in question.upper():
+    if not question or len(models or ()) != 1:
         return None
     q = unicodedata.normalize("NFKC", question)
+    feeders = list(_ADF.finditer(q))
+    if "스캔" not in q or not feeders or any(_FEEDER_EXCLUDED.match(q, m.end()) for m in feeders):
+        return None
     info = recognition(q)
     if (not info.safe_to_apply or info.targets != tuple(models) or _EXTRA.search(q)
             or not re.search(r"매뉴얼|설명서", q) or not _BROCHURE_RATE.search(q)
             or not re.search(r"자동\s*양면\s*스캔", q) or not re.search(r"PC|컴퓨터", q, re.I)
-            or not re.search(r"앞뒤|앞면.{0,16}뒷면", q) or not re.search(r"계산|환산", q)
+            or not re.search(r"앞뒤|앞뒷면|앞면.{0,16}뒷면", q) or not re.search(r"계산|환산", q)
             or not re.search(r"(?:시간|걸리|걸립|걸릴)", q) or q.count("?") > 2):
         return None
     modes = set(re.findall(r"흑백|컬러", q))
@@ -115,15 +158,10 @@ def request(question, models):
             or any(re.search(r"(?:제외|아닌|아니|이외|대신|말고|빼고|다른)", q[m.end():m.end()+12])
                    for m in sizes)):
         return None
-    sheets = re.findall(r"(?<![\d.,+-])([1-9]\d{0,4})\s*(?:장|매)", q)
-    sides = re.findall(r"(?<![\d.,+-])([1-9]\d{0,5})\s*면", q)
-    if (len(modes) != 1 or len(papers) > 1 or len(sheets) != 1 or len(sides) != 1
-            or int(sheets[0]) * 2 != int(sides[0])):
+    sides = _workload_sides(q)
+    if len(modes) != 1 or len(papers) > 1 or sides is None:
         return None
-    other = re.sub(_MODEL, " ", _SIZE.sub(" ", q), flags=re.I)
-    if re.search(r"\d", re.sub(r"\d+\s*(?:장|매|면)", "", other)):
-        return None
-    return Job(models[0], modes.pop(), next(iter(papers), None), int(sides[0]))
+    return Job(models[0], modes.pop(), next(iter(papers), None), sides)
 
 
 def _pdf_source(chunk, family):
@@ -243,7 +281,7 @@ class Plan:
         return "\n".join((capability, handling, rated, estimate))
 
 
-def certify(job, chunks):
+def certify(job, chunks, *, manual_fallback=None):
     """Require a unique rate cell and an explicit, restricted duplex *scan* option."""
     if job is None:
         return None
@@ -271,6 +309,14 @@ def certify(job, chunks):
             if not owners:
                 return None
             manuals.append(c.chunk_id)
+    # If retrieval found the unique brochure cell but missed the driver
+    # option, use the manual only if its sole candidate also agrees with the
+    # same edition's hardware specification. Never manufacture a missing rate.
+    if len(rates) == 1 and not manuals and manual_fallback is not None:
+        corpus = manual_fallback()
+        candidates = [c for c in corpus if _driver_models(job, c) is not None]
+        if len(candidates) == 1 and adf_specification(job, candidates[0], corpus) is not None:
+            manuals.append(candidates[0].chunk_id)
     if len(rates) == len(manuals) == 1:
         return Plan(job, *rates[0], manuals[0])
     return None

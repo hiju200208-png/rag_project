@@ -2256,6 +2256,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     chunks = candidate.chunks
                     selection = integration.ContextSelection(tuple(chunks), "repeated_mark_procedure", "model_section")
         scan_workload = None
+        scan_sources = ()
         first_copy = None
         if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids
                 and (recovery_plan is None or not recovery_plan.keys)):
@@ -2265,15 +2266,23 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 chunks = adf_sources
                 selection = integration.ContextSelection(tuple(chunks), "adf_copy", "all_inputs_certified")
             else:
+                from src.retrieval import runtime
+
                 job = duplex_scan_workload.request(question, requested_models)
-                proof = duplex_scan_workload.certify(job, ranked[:20])
+                proof = duplex_scan_workload.certify(job, ranked[:20], manual_fallback=lambda: runtime.store().all())
                 if proof is not None:
                     needed = {proof.rate_id, proof.manual_id}
                     direct = [c for c in ranked[:20] if c.chunk_id in needed]
-                    if len(direct) == 2 and len(render(direct).encode()) <= len(render(chunks).encode()):
-                        chunks = direct
+                    reason = "ranked_inputs_certified"
+                    if not any(c.chunk_id == proof.manual_id for c in direct):
+                        direct += runtime.store().get_many([proof.manual_id])
+                        reason = "manual_option_corroborated"
+                    if len(direct) == 2:
                         scan_workload = proof
-                        selection = integration.ContextSelection(tuple(chunks), "duplex_scan", "ranked_inputs_certified")
+                        scan_sources = direct
+                        if len(render(direct).encode()) <= len(render(chunks).encode()):
+                            chunks = direct
+                            selection = integration.ContextSelection(tuple(chunks), "duplex_scan", reason)
             if selection.policy == "baseline":
                 comparison = fcot_comparison.certify(question, requested_models, ranked[:20])
                 if comparison is not None:
@@ -2488,7 +2497,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     initial_quoted_refusal = ((INSUFFICIENT_REPLY in response.text and response.text != INSUFFICIENT_REPLY)
                                               or (INSUFFICIENT_MARKER in response.text and response.text.strip() != INSUFFICIENT_MARKER))
                 normalized = _normalize_citation_layout(response.text, chunks, requested_models)
-                if phase == "initial" and scan_workload is not None:
+                if phase == "initial" and scan_workload is not None and selection.policy in ("duplex_scan", "baseline"):
                     if response.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
                         scan_prior = ""
                     elif not initial_quoted_refusal and normalized.strip():
@@ -2632,20 +2641,23 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             return result_with_citations(proof.text, proof.chunks, Status.ANSWERED)
 
     if scan_workload is not None and scan_prior is not None:
-        # Preserve an authenticated existing capability statement. Independently
-        # re-bind the exact conditional calculation to the final rendered sources.
-        if duplex_scan_workload.certify(scan_workload.job, chunks) == scan_workload:
+        # If the two proof rows exceeded the original prompt budget, keep that
+        # prompt intact and verify the calculation against those rows locally.
+        if duplex_scan_workload.certify(scan_workload.job, scan_sources) == scan_workload:
             from src.retrieval import runtime
-            driver = next(c for c in chunks if c.chunk_id == scan_workload.manual_id)
+            driver = next(c for c in scan_sources if c.chunk_id == scan_workload.manual_id)
             adf_spec = duplex_scan_workload.adf_specification(scan_workload.job, driver, runtime.store().all())
-            grounded_prior = not scan_prior or _claims_are_grounded(scan_prior, requested_models, chunks, question=question)
+            grounded_prior = not scan_prior or _claims_are_grounded(scan_prior, requested_models, scan_sources, question=question)
             if scan_workload.rate_only(scan_prior):
                 completed_scan = scan_workload.answer(rate_line=scan_prior if grounded_prior else "", adf_spec=adf_spec)
             else:
                 completed_scan = scan_workload.answer(scan_prior, adf_spec=adf_spec) if grounded_prior else None
-            if completed_scan:
+            if completed_scan and (selection.policy == "duplex_scan" or adf_spec is not None):
                 status = Status.ANSWERED if scan_workload.job.paper else Status.PARTIAL
-                evidence = [*chunks, adf_spec] if adf_spec is not None else chunks
+                evidence = [*scan_sources, adf_spec] if adf_spec is not None else scan_sources
+                if selection.policy != "duplex_scan":
+                    telemetry.record_claim_recovery({"phase": "after_generation", "reason": "duplex_scan_workload",
+                                                     "source_ids": [c.chunk_id for c in evidence]})
                 return result_with_citations(completed_scan, evidence, status)
 
     def copy_rate_result(prior, evidence):
