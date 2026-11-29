@@ -17,7 +17,7 @@ from functools import lru_cache, partial
 
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
-from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
+from src.generation import color_nozzles, inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
 from src.generation import handset_action, repeated_mark_procedure
 from src.generation import copy_rate_operands, duplex_scan_workload, fax_reduction, fcot_comparison, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
@@ -605,7 +605,7 @@ def _measured_quantity_answer(question, models, chunks):
     """Compute a complete answer only for a fully parsed request and cited source rows."""
     if not question or not models or not GENERATION.get("rev6_coverage_context"):
         return None
-    for certifier in (inventory_total, power_usage, scan_pixel_count, zoom_setting):
+    for certifier in (color_nozzles, inventory_total, power_usage, scan_pixel_count, zoom_setting):
         proof = certifier.certify(question, models, chunks)
         if proof is not None:
             return "\n".join(proof.lines)
@@ -2802,6 +2802,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if not cited or len(_within_runner_pages(cited)) != len(cited):
             return None
         return result_with_citations(text, evidence, Status.ANSWERED)
+
+    if GENERATION.get("rev6_coverage_context"):
+        from src.generation import print_history
+        if print_history.unobserved_count(question):
+            return insufficient_result()
 
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
