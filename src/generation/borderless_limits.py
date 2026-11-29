@@ -46,6 +46,42 @@ def _source(model, text, evidence, store):
     return None
 
 
+def _duplex_claim(text, model):
+    claim = _CITATION.sub("", text).replace(model, "")
+    return bool(_DUPLEX.search(claim) and _BORDERLESS.search(claim) and not _CLAIM_WORDS.sub("", claim))
+
+
+def _mixed_line(line, model, note, evidence, corrected):
+    # A draft may cite one paragraph at the end for both a cut-sheet statement
+    # and an unsupported conclusion about duplex. Attach that citation to the
+    # original cut-sheet clause before replacing the duplex clause.
+    for boundary in re.finditer(r"[,，;；。]|\.(?=\s)|(?<=지만)(?=\s)", line):
+        prefix = line[:boundary.start()].rstrip()
+        tail = line[boundary.end():].strip()
+        if "낱장" not in prefix or not _duplex_claim(tail, model):
+            continue
+        refs = set(_CITATION.findall(line))
+        anchors = [c for c in evidence if f"[{c.chunk_id}]" in refs and _eligible(c, model)
+                   and (c.document_id, c.pdf_page, c.section, c.version, c.source_url)
+                   == (note.document_id, note.pdf_page, note.section, note.version, note.source_url)
+                   and "낱장" in c.text.replace(" ", "") and _BORDERLESS.search(c.text)]
+        if len(refs) != 1 or len(anchors) != 1:
+            continue
+        # Ignore a leading Markdown subject label such as “양면 인쇄:”. A second
+        # duplex assertion in the surviving clause would still be contradictory.
+        plain_prefix = re.sub(r"^\s*[-* ]*(?:양면|앞뒤)\s*[가-힣 ]{0,15}:\**\s*", "", prefix)
+        if _DUPLEX.search(plain_prefix):
+            continue
+        ref = f"[{anchors[0].chunk_id}]"
+        sep = boundary.group()
+        if ref in prefix:
+            return f"{prefix}{sep} {corrected}"
+        if sep in {".", "。"}:
+            return f"{prefix}{sep} {ref} {corrected}"
+        return f"{prefix} {ref}{sep} {corrected}"
+    return None
+
+
 def repair(question, models, text, evidence, store):
     if not requested(question, models):
         return None
@@ -64,8 +100,11 @@ def repair(question, models, text, evidence, store):
     if (f"[{note.chunk_id}]" in lines[i] and re.search(r"사용할 수 없|인쇄할 수 없|불가", claim)
             and not re.search(r"확인|불명|미확인|근거|명시|여부", claim)):
         return None
-    # Replace only a standalone duplex borderless claim. Keep mixed claims intact.
-    if not _BORDERLESS.search(claim) or _CLAIM_WORDS.sub("", claim):
-        return None
-    lines[i] = ("- " if lines[i].startswith("- ") else "") + corrected
+    if _duplex_claim(lines[i], models[0]):
+        lines[i] = ("- " if lines[i].startswith("- ") else "") + corrected
+    else:
+        replacement = _mixed_line(lines[i], models[0], note, evidence, corrected)
+        if replacement is None:
+            return None
+        lines[i] = replacement
     return "\n".join(lines), [*evidence, note]

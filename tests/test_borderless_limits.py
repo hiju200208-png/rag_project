@@ -20,12 +20,7 @@ NOTE = PAGE.model_copy(update={"chunk_id": GUIDE["document_id"] + "#p19#05",
 SIMPLEX = f"낱장 용지는 여백 없이 인쇄 기능을 켜서 인쇄합니다. [{PAGE.chunk_id}]"
 
 
-@pytest.mark.parametrize("draft", [
-    SIMPLEX,
-    SIMPLEX + f"\n양면 보더리스 지원 여부는 근거에서 확인되지 않습니다. [{PAGE.chunk_id}]",
-    SIMPLEX + f"\n양면 보더리스 인쇄는 가능합니다. [{PAGE.chunk_id}]",
-])
-def test_complete_from_same_page_without_changing_other_claims_or_another_generation(monkeypatch, draft):
+def run_answer(monkeypatch, draft):
     patch_chunk_index(monkeypatch, [PAGE, NOTE])
     monkeypatch.setattr(base, "retrieve", lambda *a, **kw: RetrievalResult(
         method="B_hybrid", query=Q, filter_models=[MODEL],
@@ -34,10 +29,35 @@ def test_complete_from_same_page_without_changing_other_claims_or_another_genera
     calls = scripted(monkeypatch, answer.LlmReply(draft, 10, 6))
     result = answer.answer(Q)
     assert len(calls) == 1 and result.metrics.retry_count == 0 and result.status == Status.ANSWERED
-    assert result.answer.splitlines() == [SIMPLEX, f"{NOTE.text} [{NOTE.chunk_id}]"]
     wire = to_runner(result)
     assert not wire.abstained
     assert [(c.document_id, c.pdf_page) for c in wire.evidence] == [(PAGE.document_id, PAGE.pdf_page)]
+    return wire.answer
+
+
+@pytest.mark.parametrize("draft", [
+    SIMPLEX,
+    SIMPLEX + f"\n양면 보더리스 지원 여부는 근거에서 확인되지 않습니다. [{PAGE.chunk_id}]",
+    SIMPLEX + f"\n양면 보더리스 인쇄는 가능합니다. [{PAGE.chunk_id}]",
+])
+def test_complete_from_same_page_without_changing_other_claims_or_another_generation(monkeypatch, draft):
+    assert run_answer(monkeypatch, draft).splitlines() == [SIMPLEX, f"{NOTE.text} [{NOTE.chunk_id}]"]
+
+
+@pytest.mark.parametrize(("prefix", "separator", "tail"), [
+    ("- **양면 안내지도:** 안내는 여백 없이 인쇄 가능한 영역을 낱장 용지로 설명하지만", ",",
+     "양면 인쇄의 보더리스 지원 여부는 명시하지 않습니다."),
+    ("낱장은 여백 없이 인쇄할 수 있습니다", ".", "양면 보더리스 인쇄는 가능합니다."),
+    ("낱장 용지의 여백 없이 인쇄 기능을 설명하지만", "", "양면 보더리스 지원 여부는 확인되지 않습니다."),
+    ("낱장 용지의 여백 없이 인쇄", "；", "양면 보더리스 인쇄는 가능합니다."),
+])
+def test_keep_cut_sheet_clause_and_rebind_its_citation(monkeypatch, prefix, separator, tail):
+    draft = f"{prefix}{separator} {tail} [{PAGE.chunk_id}]\n{SIMPLEX}"
+    corrected = run_answer(monkeypatch, draft)
+    assert prefix in corrected and tail not in corrected
+    assert (f"{prefix}. [{PAGE.chunk_id}]" if separator == "." else
+            f"{prefix} [{PAGE.chunk_id}]{separator}") in corrected
+    assert corrected.endswith(f"{NOTE.text} [{NOTE.chunk_id}]\n{SIMPLEX}")
 
 
 @pytest.mark.parametrize("change", [
@@ -57,6 +77,9 @@ def test_ambiguous_missing_anchor_complete_claim_and_unrelated_clause_are_preser
         (Q, SIMPLEX.replace(PAGE.chunk_id, "MAN-OTHER#p4#02")),
         (Q, SIMPLEX + f"\n양면 보더리스 인쇄는 불가능합니다. [{NOTE.chunk_id}]"),
         (Q, SIMPLEX + f"\n양면 보더리스는 불가능하며 스캔은 지원합니다. [{PAGE.chunk_id}]"),
+        (Q, f"자동 급지는 지원하지만, 양면 보더리스는 가능합니다. [{PAGE.chunk_id}]"),
+        (Q, f"낱장과 양면 모두 보더리스가 가능하지만, 양면 보더리스 지원 여부는 명시하지 않습니다. [{PAGE.chunk_id}]"),
+        (Q, f"낱장에서는 여백 없이 인쇄할 수 있지만, 양면 보더리스와 스캔은 가능합니다. [{PAGE.chunk_id}]"),
     ):
         assert borderless_limits.repair(q, [MODEL], text, [PAGE, NOTE], store) is None
     conflict = NOTE.model_copy(update={"chunk_id": GUIDE["document_id"] + "#p19#06",
