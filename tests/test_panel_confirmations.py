@@ -1,8 +1,10 @@
 """LCD control confirmations and the touch-panel alternative in the public manuals."""
 import pytest
 
-from src.common.schemas import Chunk
+from src.common.schemas import Chunk, Status
+from src.generation import answer
 from src.generation.panel_confirmations import repair
+from tests.test_generation_number_forms import patch_search, scripted
 
 
 def procedure(model, section, text):
@@ -78,3 +80,49 @@ def test_ring_count_itself_needs_a_cited_ok():
     before = RING_ROUTE + REF
     changed = RINGS.model_copy(update={"text":RINGS.text.replace("횟수를 누릅니다. OK를 누릅니다.", "횟수를 누릅니다.")})
     assert repair(before, RING_QUERY, [INK], [changed]) == before
+
+
+LANGUAGE = procedure(LASER, "빠른 설정 가이드 > 언어를 선택합니다 › LCD 모델의 경우",
+    "1. 메뉴 (Menu)를 누릅니다.\n2. ▼ 또는 ▲를 눌러 [기본 설정]을 표시한 다음 OK를 누릅니다.\n"
+    "3. ▼ 또는 ▲를 눌러 [표시 언어]를 표시한 다음 OK를 누릅니다.\n"
+    "4. ▼ 또는 ▲를 눌러 언어를 선택한 다음 OK를 누릅니다.\n5. 중지/나가기 (Stop/Exit)를 누릅니다.").model_copy(
+        update={"document_id": "QSG-TEST", "chunk_id": "QSG-TEST#p8#01"})
+LANG_QUERY = f"{LASER} LCD 표시 언어를 바꾸는 메뉴 경로는 무엇인가요?"
+LANG_REF = f" [{LANGUAGE.chunk_id}]"
+LANG_ROUTE = "메뉴(Menu) → [기본 설정] → [표시 언어]에서 원하는 언어를 선택하고 OK를 누른 뒤 중지/나가기를 누릅니다."
+
+
+def test_lcd_language_restores_only_intermediate_oks_without_rewriting_the_route():
+    for route, missing in ((LANG_ROUTE, "[기본 설정] 선택 후 OK, [표시 언어] 선택 후 OK"),
+                           (LANG_ROUTE.replace("[기본 설정] →", "[기본 설정] → OK →"), "[표시 언어] 선택 후 OK"),
+                           ("메뉴 > 기본 설정 > 표시 언어 > 원하는 언어 > OK > 중지/나가기", "[기본 설정] 선택 후 OK, [표시 언어] 선택 후 OK")):
+        draft = route + LANG_REF
+        complete = repair(draft, LANG_QUERY, [LASER], [LANGUAGE])
+        assert complete == f"{draft}\n중간 메뉴에서는 {missing}를 누릅니다.{LANG_REF}"
+        assert repair(complete, LANG_QUERY, [LASER], [LANGUAGE]) == complete
+
+
+def test_lcd_language_preserves_full_or_contradictory_drafts_and_requires_applicable_source():
+    full = ("메뉴를 누릅니다." + LANG_REF + "\n[기본 설정]을 선택한 후 OK를 누릅니다." + LANG_REF
+            + "\n[표시 언어]를 선택한 후 OK를 누릅니다." + LANG_REF + "\n원하는 언어를 선택하고 OK를 누릅니다." + LANG_REF)
+    for draft in (full, LANG_ROUTE, LANG_ROUTE + LANG_REF + " [MAN-OTHER#p4#01]",
+                  LANG_ROUTE.replace("→", "→ [뒤로] →", 2) + LANG_REF,
+                  "각 단계에서 OK를 누릅니다. " + LANG_ROUTE + LANG_REF,
+                  "OK는 누르지 않습니다. " + LANG_ROUTE + LANG_REF):
+        assert repair(draft, LANG_QUERY, [LASER], [LANGUAGE]) == draft
+    before = LANG_ROUTE + LANG_REF
+    for row in (LANGUAGE.model_copy(update={"section": "빠른 설정 가이드 > 언어 선택 › 터치스크린 모델의 경우"}),
+                LANGUAGE.model_copy(update={"applicable_models": ["MFC-L2885DW"]}),
+                LANGUAGE.model_copy(update={"text": LANGUAGE.text.replace("다음 OK를 누릅니다.", "다음 메뉴를 누릅니다.", 1)})):
+        assert repair(before, LANG_QUERY, [LASER], [row]) == before
+    assert repair(before, LANG_QUERY.replace("LCD", "터치스크린"), [LASER], [LANGUAGE]) == before
+
+
+def test_cited_lcd_route_is_completed_without_requesting_another_draft(monkeypatch):
+    patch_search(monkeypatch, LANGUAGE)
+    calls = scripted(monkeypatch, answer.LlmReply(LANG_ROUTE + LANG_REF, 10, 2))
+    result = answer.answer(LANG_QUERY)
+    assert result.status == Status.ANSWERED and result.metrics.retry_count == 0 and len(calls) == 1
+    assert result.answer.startswith(LANG_ROUTE + LANG_REF)
+    assert "[기본 설정] 선택 후 OK, [표시 언어] 선택 후 OK" in result.answer
+    assert [c.chunk_id for c in result.citations] == [LANGUAGE.chunk_id]

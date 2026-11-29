@@ -2407,10 +2407,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
                     return completed
             if GENERATION.get("rev6_coverage_context"):
-                from src.generation import panel_confirmations
+                from src.generation import panel_confirmations, timing_comparison
                 completed = panel_confirmations.repair(text, question, requested_models, chunks)
                 if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
                     return completed
+                comparison = timing_comparison.repair(question, requested_models, text, chunks)
+                if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
+                    return comparison
             if loading_face:
                 return loading_face.repair(text)
             if mark_procedure and _claims_are_grounded(text, requested_models, chunks, question=question):
@@ -2607,11 +2610,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 lock_settings,
                 manual_limits,
                 operator_guidance,
+                receive_capacity,
                 support_answer_completion,
                 tad_setup,
+                timing_comparison,
             )
             from src.retrieval import runtime
 
+            # Grounding may retain the shared conditions but drop a rating from a complete draft.
+            comparison = timing_comparison.repair(question, requested_models, text, chunks)
+            if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
+                text, evidence = comparison, chunks
             if loading_face:
                 corroborated = loading_face.corroborate(question, text, runtime.store().all())
                 if corroborated:
@@ -2620,6 +2629,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     cited = _cited_chunks(revised, sources)
                     if len(cited) == len(_within_runner_pages(cited)):
                         text, evidence = revised, sources
+            if receive_capacity.requested(question, requested_models):
+                proof = receive_capacity.repair(question, requested_models, text, evidence, runtime.store())
+                if proof is not None:
+                    repaired, sources = proof
+                    proved = _cited_chunks(repaired, sources)
+                    if (proved and len(_within_runner_pages(proved)) == len(proved)
+                            and _claims_are_grounded(repaired, requested_models, sources, question=question)):
+                        text, evidence = repaired, sources
             for procedure in (lock_settings, operator_guidance, support_answer_completion, tad_setup, manual_limits):
                 if procedure.requested(question, requested_models):
                     proof = procedure.repair(question, requested_models, text, evidence, runtime.store().all())

@@ -19,7 +19,7 @@ _UPPER = re.compile(r"최대\s*$|상한(?:은|이|이\s*|\s*[:,：])?\s*$")
 _UPPER_TAIL = re.compile(r"\s*(?:이내|이하)")
 _ASK = re.compile(r"브로슈어|브로셔|카탈로그|사양표?|공시|기재된|기준|복사본|복사|FCOT|첫\s*장|첫\s*페이지|"
                   r"컬러|흑백|시간|속도|빠르|빠른지|빠른|빠를|빨리|먼저|짧은|나오는|나오|걸리는|걸리|출력되는|출력|"
-                  r"차이|얼마나|얼마|어느|어떤|쪽|모델|제품|기종|몇|초|비교|두|각각|최대|"
+                  r"차이|얼마나|얼마|어느|어떤|쪽|모델|제품|기종|몇|초|비교|두|각각|최대|서로|같은지|같나요|같은가요|동일한지|"
                   r"인가요|입니까|인가|나나요|나는지|알려\s*주세요|알려줘|해\s*주세요|이고|이며|하고|중에서|에서|"
                   r"으로|로는|과|와|중|더|은|는|이|가|의|를|을|로|고|요|[\s,.:?·()]+", re.I)
 
@@ -31,8 +31,9 @@ def requested_mode(question, models):
     modes = set(re.findall(r"흑백|컬러", q))
     if (len(modes) != 1 or not re.search(r"FCOT|첫\s*(?:장|페이지)", q, re.I)
             or not re.search(r"브로슈어|브로셔|카탈로그", q)
-            or not re.search(r"복사|FCOT", q, re.I) or "차이" not in q
-            or not re.search(r"빠|빨리|먼저|짧", q) or _ASK.sub("", re.sub(_MODEL, "", q, flags=re.I))):
+            or not re.search(r"복사|FCOT", q, re.I)
+            or not re.search(r"차이|비교|같은지|같나요|같은가요|동일한지", q)
+            or _ASK.sub("", re.sub(_MODEL, "", q, flags=re.I))):
         return None
     scope = recognition(q)
     return modes.pop() if scope.safe_to_apply and scope.targets == tuple(models) else None
@@ -50,8 +51,39 @@ class Comparison:
     mode: str
     cells: tuple[Cell, Cell]
 
+    def _complete_ratings_only(self, text):
+        """Complete a fully recognized list of cited ratings with any missing model and the comparison."""
+        present = set()
+        for line in text.splitlines():
+            line = line.strip().removeprefix("- ").replace("**", "")
+            if not line:
+                continue
+            cell = next((c for c in self.cells if c.owner in line), None)
+            if cell is None or cell.owner in present:
+                return None
+            rating = re.fullmatch(
+                rf"{re.escape(cell.owner)}(?:의)?\s+{self.mode}\s+(?:첫\s*(?:장|페이지)\s*복사\s*시간(?:\(FCOT\))?|FCOT)"
+                rf"(?:\s*상한)?(?:은|는|이)?\s*(?:최대\s*)?({_NUMBER})\s*초(?:입니다)?\.?\s*"
+                + re.escape(f"[{cell.chunk_id}]"), line, re.IGNORECASE)
+            if not rating or Decimal(rating[1]) != cell.value:
+                return None
+            present.add(cell.owner)
+        if present:
+            return self._rated_comparison()
+
+    def _rated_comparison(self):
+        lines = [f"{c.owner}의 {self.mode} 첫 장 복사 시간(FCOT)은 최대 {c.value:f}초입니다. [{c.chunk_id}]"
+                 for c in self.cells]
+        faster, slower = sorted(self.cells, key=lambda c: c.value)
+        diff = slower.value - faster.value
+        conclusion = (f"공시 최대 시간은 {faster.owner}가 {slower.owner}보다 {diff.normalize():f}초 짧습니다."
+                      if diff else "두 모델의 공시 최대 시간은 같습니다.")
+        return "\n".join([*lines, conclusion + f" [{faster.chunk_id}] [{slower.chunk_id}]"])
+
     def repair(self, text):
         """Only review a numeric draft for this measurement; preserve an attested comparison."""
+        if partial := self._complete_ratings_only(text):
+            return partial
         if (not _SECONDS.search(text) or not re.search(r"FCOT|첫\s*(?:장|페이지)", text, re.I)
                 or not _REF.search(text)):
             return text
@@ -102,10 +134,7 @@ class Comparison:
             return text
         # These are explicit contradictions in a fully recognized comparison.
         # Every replacement still goes through the service's grounding verifier.
-        lines = [f"{c.owner}의 {self.mode} 첫 장 복사 시간(FCOT)은 최대 {c.value:f}초입니다. [{c.chunk_id}]"
-                 for c in self.cells]
-        conclusion = f"공시 최대 시간은 {faster.owner}가 {slower.owner}보다 {diff.normalize():f}초 짧습니다."
-        return "\n".join([*lines, conclusion + f" [{faster.chunk_id}] [{slower.chunk_id}]"])
+        return self._rated_comparison()
 
 
 def certify(question, models, chunks):

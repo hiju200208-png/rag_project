@@ -51,10 +51,20 @@ def _pairs(store, path):
             label = path_parts[-1]
             terms = frozenset(t for t in tokenize(label) if _valid(t))
             if len(terms) >= 2:
-                pairs.append((row, note, owners, terms))
+                pairs.append((row, note, owners, terms, line, body))
         return tuple(pairs)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError):
         return ()
+
+
+def note_for_line(store, model, row, line):
+    """Return the verified printed note for this exact model, edition and table line."""
+    if not isinstance(store, ChunkStore):
+        return None
+    matches = [(note, body) for source, note, owners, _, source_line, body in _pairs(store, _PATH)
+               if source == row and model in owners and line == source_line
+               and (note.version, note.source_url) == (row.version, row.source_url)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def extend(question, models, chunks, *, store, cap):
@@ -65,7 +75,7 @@ def extend(question, models, chunks, *, store, cap):
     present = {c.chunk_id for c in chunks}
     wanted = set(models)
     additions = {}
-    for row, note, owners, label in _pairs(store, _PATH):
+    for row, note, owners, label, _, _ in _pairs(store, _PATH):
         if wanted <= owners and label <= terms and (row.chunk_id in present or note.chunk_id in present):
             for other in (row, note):
                 if other.chunk_id not in present:

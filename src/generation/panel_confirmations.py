@@ -4,7 +4,6 @@ import re
 from src.common.model_codes import recognition
 from src.generation.derived_reasoning import _eligible
 
-
 # The menu items and their confirmations must belong to one complete numbered
 # procedure. Other control-panel variants on the same page can use touch input.
 _RINGS = re.compile(
@@ -23,11 +22,55 @@ _TONER = re.compile(
     r"4\. a 또는 b를 눌러 \[(계속)\] 또는 \[중지\] 옵션을 표시한 다음 OK를 누릅니다\.\n"
     r"5\. (중지/나가기)[을를] 누릅니다\.$"
 )
+_LANGUAGE = re.compile(
+    r"1\. 메뉴\s*\(Menu\)를 누릅니다\.\s*"
+    r"2\. ▼ 또는 ▲를 눌러 \[([^\[\]\n]+)\][을를] 표시한 다음 OK를 누릅니다\.\s*"
+    r"3\. ▼ 또는 ▲를 눌러 \[([^\[\]\n]+)\][을를] 표시한 다음 OK를 누릅니다\.\s*"
+    r"4\. ▼ 또는 ▲를 눌러 언어를 선택한 다음 OK를 누릅니다\.\s*"
+    r"5\. 중지/나가기\s*\(Stop/Exit\)를 누릅니다\."
+)
 _TOKEN = re.compile(r"\[([^\[\]]+)\]|(OK)(?![A-Za-z])|"
                     r"((?:응답\s*(?:전|하기\s*전(?:에)?)\s*)?(?:(?:벨울림|벨소리(?:를?\s*울릴)?)\s*)?횟수(?:를?\s*선택)?)")
 _CONNECTORS = re.compile(r"(?:\s|[>›→,.*`]|[을를]|로|에서|선택(?:하고|하여|해|한\s*(?:뒤|후)|합니다)?|"
                          r"누른\s*(?:후|뒤)|누르(?:고|면)|눌러|다음|마지막으로)*")
 _CITE = re.compile(r"\[(?:MAN|BRO|QSG)-[^\]]+\]")
+
+
+def _language_confirmations(draft, model, chunks):
+    candidates = [(c, route.groups()) for c in chunks
+                  if c.document_id.startswith("QSG-") and c.chunk_type == "procedure" and _eligible(c, model)
+                  and "언어" in (c.section or "") and c.section.endswith(" › LCD 모델의 경우")
+                  and (route := _LANGUAGE.fullmatch(c.text.strip()))]
+    if len(candidates) != 1:
+        return draft
+    row, labels = candidates[0]
+    ref = f"[{row.chunk_id}]"
+    if set(_CITE.findall(draft)) != {ref}:
+        return draft
+    plain = _CITE.sub("", draft)
+    if (re.search(r"않|취소|누르지|필요\s*없|생략|대신|말고|아니|터치|건너뛰|안\s*누", plain)
+            or re.search(r"(?:각\s*단계|단계마다|항목마다|각각).{0,18}(?:OK|확인\s*(?:버튼|키))", plain)):
+        return draft
+    # An OK after choosing a language does not confirm either preceding menu.
+    # Compare the text between successive choices to retain any OK already present.
+    if any(plain.count(label) != 1 for label in labels):
+        return draft
+    first, second = (plain.index(label) for label in labels)
+    last = re.search(r"(?:원하는|사용할|사용하는)\s*언어|언어(?:를)?\s*(?:선택|고르|고른)",
+                     plain[second + len(labels[1]):])
+    if not last or first >= second or not re.search(r"메뉴|Menu", plain[:first]):
+        return draft
+    end = second + len(labels[1]) + last.start()
+    route = plain[first:end]
+    if any(item not in (*labels, "OK") for item in re.findall(r"\[([^\]]+)\]", route)):
+        return draft
+    missing = [label for label, gap in zip(labels, (plain[first:second], plain[second:end]), strict=True)
+               if not re.search(r"\bOK(?![A-Za-z])|확인\s*(?:버튼|키)", gap, re.IGNORECASE)]
+    if not missing:
+        return draft
+    note = ", ".join(f"[{label}] 선택 후 OK" for label in missing)
+    newline = "" if draft.endswith("\n") else "\n"
+    return f"{draft}{newline}중간 메뉴에서는 {note}를 누릅니다. {ref}"
 
 
 def _confirm(line, expected):
@@ -73,9 +116,9 @@ def _confirm(line, expected):
 
 
 def repair(draft, question, models, chunks):
-    if not question or len(models) != 1 or not ("벨" in question or "토너" in question):
+    if not question or len(models) != 1 or not any(word in question for word in ("벨", "토너", "언어")):
         return draft
-    if not re.search(r"경로|메뉴|조작|절차|어떻게.{0,10}(?:설정|켜)|켜는\s*방법", question):
+    if not re.search(r"경로|메뉴|조작|절차|어떻게.{0,10}(?:설정|켜|바꾸|변경)|켜는\s*방법", question):
         return draft
     scope = recognition(question)
     if not scope.safe_to_apply or scope.targets != tuple(models):
@@ -83,6 +126,8 @@ def repair(draft, question, models, chunks):
     draft_scope = recognition(draft)
     if draft_scope.status != "unspecified" and not (draft_scope.safe_to_apply and draft_scope.targets == tuple(models)):
         return draft
+    if ("언어" in question and not re.search(r"터치|드라이버|앱|웹|PC|Windows|macOS|벨|토너", question, re.IGNORECASE)):
+        return _language_confirmations(draft, models[0], chunks)
     ring = bool(re.search(r"벨(?:울림|소리)\s*지연", question))
     toner = "토너" in question and "계속" in question
     if ring == toner:

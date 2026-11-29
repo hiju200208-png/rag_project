@@ -3,9 +3,12 @@ from decimal import Decimal
 
 import pytest
 
-from src.common.schemas import Chunk
+from src.common.schemas import Candidate, Chunk, RetrievalResult, Status
+from src.generation import answer
 from src.generation.fcot_comparison import from_rows
-
+from src.retrieval import base
+from tests.chunk_index import patch_chunk_index
+from tests.test_generation_number_forms import scripted
 
 MODELS = ["DCP-T730DW", "DCP-T830DW"]
 DOC = "BRO-INKJET-T830"
@@ -45,8 +48,35 @@ def test_wrong_or_ambiguous_qualifications_not_certified(changes):
 
 def test_unknown_paraphrase_remains_available_to_normal_verifier():
     plan = from_rows(MODELS, "컬러", ROWS)
-    draft = "\n".join(f"{c.owner}의 컬러 FCOT 상한은 {c.value}초입니다. [{c.chunk_id}]" for c in plan.cells)
+    draft = "\n".join(f"실제 {c.owner}의 컬러 FCOT는 {c.value}초입니다. [{c.chunk_id}]" for c in plan.cells)
     assert plan.repair(draft) == draft
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_model_scoped_rating_list_gets_both_times_and_their_comparison(count):
+    plan = from_rows(MODELS, "컬러", ROWS)
+    draft = "\n".join(f"{c.owner}의 컬러 FCOT 상한은 {c.value}초입니다. [{c.chunk_id}]" for c in plan.cells[:count])
+    result = plan.repair(draft)
+    assert f"{MODELS[0]}의 컬러 첫 장 복사 시간(FCOT)은 최대 25.0초" in result
+    assert f"{MODELS[1]}의 컬러 첫 장 복사 시간(FCOT)은 최대 21.0초" in result
+    assert f"{MODELS[1]}가 {MODELS[0]}보다 4초 짧습니다" in result
+    swapped = draft.replace(FIRST.chunk_id, SECOND.chunk_id)
+    assert plan.repair(swapped) == swapped
+
+
+def test_partial_model_comparison_is_completed_on_answer_path(monkeypatch):
+    question = f"{MODELS[0]}와 {MODELS[1]}의 브로슈어 기준 컬러 FCOT 시간을 비교해 주세요."
+    patch_chunk_index(monkeypatch, ROWS)
+    monkeypatch.setattr(base, "retrieve", lambda *a, **kw: RetrievalResult(
+        method="B_hybrid", query=question, filter_models=MODELS,
+        candidates=[Candidate(chunk_id=c.chunk_id,rank=i,score=1/i) for i,c in enumerate(ROWS,1)]))
+    monkeypatch.setattr(base, "get_chunks", lambda ids: [c for c in ROWS if c.chunk_id in ids])
+    draft = f"{MODELS[1]}의 컬러 FCOT 상한은 21.0초입니다. [{SECOND.chunk_id}]"
+    calls = scripted(monkeypatch, answer.LlmReply(draft, 10, 4))
+    result = answer.answer(question)
+    assert result.status == Status.ANSWERED and f"{MODELS[1]}가 {MODELS[0]}보다 4초 짧습니다" in result.answer
+    assert {c.chunk_id for c in result.citations} == {FIRST.chunk_id, SECOND.chunk_id}
+    assert len(calls) == 1 and result.metrics.retry_count == 0
 
 
 @pytest.mark.parametrize("subject, predicate, unchanged", [
