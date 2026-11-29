@@ -2407,7 +2407,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
                     return completed
             if GENERATION.get("rev6_coverage_context"):
-                from src.generation import panel_confirmations, timing_comparison
+                from src.generation import panel_confirmations, setup_alert, timing_comparison
+                alert = setup_alert.certify(question, requested_models, chunks)
+                if alert and not (alert.complete(text)
+                                  and _claims_are_grounded(text, requested_models, chunks, question=question)):
+                    resolved = alert.render()
+                    if _claims_are_grounded(resolved, requested_models, chunks, question=question):
+                        return resolved
                 completed = panel_confirmations.repair(text, question, requested_models, chunks)
                 if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
                     return completed
