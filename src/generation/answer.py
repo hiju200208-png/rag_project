@@ -2420,6 +2420,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 comparison = timing_comparison.repair(question, requested_models, text, chunks)
                 if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
                     return comparison
+                from src.generation import usb_cable_package
+                package = usb_cable_package.certify(question, requested_models, chunks)
+                if package and _claims_are_grounded(package, requested_models, chunks, question=question):
+                    return package
             if loading_face:
                 return loading_face.repair(text)
             if mark_procedure and _claims_are_grounded(text, requested_models, chunks, question=question):
@@ -2613,6 +2617,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     def result_with_citations(text, evidence, status):
         if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
             from src.generation import (
+                borderless_limits,
                 lock_settings,
                 manual_limits,
                 operator_guidance,
@@ -2635,8 +2640,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     cited = _cited_chunks(revised, sources)
                     if len(cited) == len(_within_runner_pages(cited)):
                         text, evidence = revised, sources
-            if receive_capacity.requested(question, requested_models):
-                proof = receive_capacity.repair(question, requested_models, text, evidence, runtime.store())
+            for procedure in (borderless_limits, receive_capacity):
+                if not procedure.requested(question, requested_models):
+                    continue
+                proof = procedure.repair(question, requested_models, text, evidence, runtime.store())
                 if proof is not None:
                     repaired, sources = proof
                     proved = _cited_chunks(repaired, sources)
@@ -2804,7 +2811,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return result_with_citations(text, evidence, Status.ANSWERED)
 
     if GENERATION.get("rev6_coverage_context"):
-        from src.generation import print_history
+        from src.generation import print_history, wlan_report
+        wireless = wlan_report.touchscreen_setup(question, requested_models, ranked)
+        if wireless is not None:
+            body, sources, unknown = wireless
+            if _claims_are_grounded(body, requested_models, sources, question=question):
+                return result_with_citations(body, sources, Status.PARTIAL if unknown else Status.ANSWERED)
         if print_history.unobserved_count(question):
             return insufficient_result()
 

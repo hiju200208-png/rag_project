@@ -1,0 +1,71 @@
+"""Complete a duplex borderless claim from the restriction on the cited printable-area page."""
+
+import re
+
+from src.common.config import metadata
+from src.common.model_codes import recognition
+from src.generation.derived_reasoning import _eligible
+
+_BORDERLESS = re.compile(r"보더리스|여백\s*(?:없이|없는)|가장자리까지")
+_DUPLEX = re.compile(r"양면|앞뒤")
+_CITATION = re.compile(r"\[(?:BRO|MAN|QSG)-[^\]\s]+#p\d+#\d+\]")
+_LIMIT = re.compile(r"여백 없이 인쇄 기능은 (?:봉투용지 및 )?양면 인쇄에 사용할 수 없습니다\.")
+_CLAIM_WORDS = re.compile(
+    r"양면|앞뒤|안내지도|안내지|지도|용지|보더리스|여백\s*(?:없이|없는)|가장자리까지|"
+    r"인쇄|지원|가능|불가|기능|사용|함께|여부|제공된|설명서|공식|근거|문서|자료|"
+    r"확인|명시|기재|판단|단정|적용|되지|되어|되|할|하|있|없|않|습니다|합니다|됩니다|입니다|"
+    r"수|인지|는지|한지|적인|지|았|에서|에는|에도|만으로|으로|에|의|이|가|은|는|을|를|와|과|로|"
+    r"[\s*‘’“”\[\]「」:.,\-]"
+)
+
+
+def requested(question, models):
+    if len(models) != 1 or not _DUPLEX.search(question) or not _BORDERLESS.search(question):
+        return False
+    scope = recognition(question)
+    return scope.safe_to_apply and scope.targets == tuple(models)
+
+
+def _source(model, text, evidence, store):
+    guides = {d["document_id"]: d for d in metadata()["documents"]
+              if d["document_id"].startswith("MAN-") and model in d["target_models"]}
+    pages = set()
+    for c in evidence:
+        guide = guides.get(c.document_id)
+        if (guide and _eligible(c, model) and (c.section or "").endswith(" > 인쇄 불가능 영역")
+                and (c.version, c.source_url) == (guide["version"], guide["source_url"])
+                and f"[{c.chunk_id}]" in text):
+            pages.add((c.document_id, c.pdf_page, c.section, c.version, c.source_url))
+    if len(pages) != 1:
+        return None
+    candidates = [c for c in store.all() if _eligible(c, model)
+                  and (c.document_id, c.pdf_page, c.section, c.version, c.source_url) in pages
+                  and _DUPLEX.search(c.text) and _BORDERLESS.search(c.text)]
+    if len(candidates) == 1 and candidates[0].chunk_type == "text" and _LIMIT.fullmatch(candidates[0].text):
+        return candidates[0]
+    return None
+
+
+def repair(question, models, text, evidence, store):
+    if not requested(question, models):
+        return None
+    note = _source(models[0], text, evidence, store)
+    if note is None:
+        return None
+    lines = text.splitlines()
+    corrected = f"{note.text} [{note.chunk_id}]"
+    affected = [i for i, line in enumerate(lines) if _DUPLEX.search(line)]
+    if not affected:
+        return "\n".join([*lines, corrected]), [*evidence, note]
+    if len(affected) != 1:
+        return None
+    i = affected[0]
+    claim = _CITATION.sub("", lines[i]).replace(models[0], "")
+    if (f"[{note.chunk_id}]" in lines[i] and re.search(r"사용할 수 없|인쇄할 수 없|불가", claim)
+            and not re.search(r"확인|불명|미확인|근거|명시|여부", claim)):
+        return None
+    # Replace only a standalone duplex borderless claim. Keep mixed claims intact.
+    if not _BORDERLESS.search(claim) or _CLAIM_WORDS.sub("", claim):
+        return None
+    lines[i] = ("- " if lines[i].startswith("- ") else "") + corrected
+    return "\n".join(lines), [*evidence, note]

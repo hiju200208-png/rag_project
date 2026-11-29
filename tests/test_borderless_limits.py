@@ -1,0 +1,64 @@
+import pytest
+
+from src.api import to_runner
+from src.common.config import metadata
+from src.common.schemas import Candidate, RetrievalResult, Status
+from src.generation import answer, borderless_limits
+from src.retrieval import base
+from src.retrieval.corpus import ChunkStore
+from tests.chunk_index import patch_chunk_index
+from tests.test_generation_number_forms import chunk, scripted
+
+MODEL = "DCP-T835DW"
+Q = f"{MODEL}에서 양면 출력은 보더리스로 할 수 있나요? 낱장 단면 설정도 알려 주세요."
+GUIDE = next(d for d in metadata()["documents"] if d["document_id"] == "MAN-INKJET-CVT830")
+PAGE = chunk(GUIDE["document_id"] + "#p19#02", "낱장 용지는 여백 없이 인쇄 기능을 켜서 인쇄합니다.",
+             [MODEL]).model_copy(update={"section": "용지 > 인쇄 불가능 영역", "version": GUIDE["version"],
+                                         "source_url": GUIDE["source_url"]})
+NOTE = PAGE.model_copy(update={"chunk_id": GUIDE["document_id"] + "#p19#05",
+                               "text": "여백 없이 인쇄 기능은 양면 인쇄에 사용할 수 없습니다."})
+SIMPLEX = f"낱장 용지는 여백 없이 인쇄 기능을 켜서 인쇄합니다. [{PAGE.chunk_id}]"
+
+
+@pytest.mark.parametrize("draft", [
+    SIMPLEX,
+    SIMPLEX + f"\n양면 보더리스 지원 여부는 근거에서 확인되지 않습니다. [{PAGE.chunk_id}]",
+    SIMPLEX + f"\n양면 보더리스 인쇄는 가능합니다. [{PAGE.chunk_id}]",
+])
+def test_complete_from_same_page_without_changing_other_claims_or_another_generation(monkeypatch, draft):
+    patch_chunk_index(monkeypatch, [PAGE, NOTE])
+    monkeypatch.setattr(base, "retrieve", lambda *a, **kw: RetrievalResult(
+        method="B_hybrid", query=Q, filter_models=[MODEL],
+        candidates=[Candidate(chunk_id=PAGE.chunk_id, rank=1, score=1)]))
+    monkeypatch.setattr(base, "get_chunks", lambda ids: [PAGE] if PAGE.chunk_id in ids else [])
+    calls = scripted(monkeypatch, answer.LlmReply(draft, 10, 6))
+    result = answer.answer(Q)
+    assert len(calls) == 1 and result.metrics.retry_count == 0 and result.status == Status.ANSWERED
+    assert result.answer.splitlines() == [SIMPLEX, f"{NOTE.text} [{NOTE.chunk_id}]"]
+    wire = to_runner(result)
+    assert not wire.abstained
+    assert [(c.document_id, c.pdf_page) for c in wire.evidence] == [(PAGE.document_id, PAGE.pdf_page)]
+
+
+@pytest.mark.parametrize("change", [
+    {"applicable_models": ["MFC-T930DW"]}, {"pdf_page": 18}, {"pdf_page_end": 20},
+    {"version": "other"}, {"section": "용지 > 다른 절"}, {"source_url": "other"},
+    {"text": "여백 없이 인쇄 기능은 봉투용지에 사용할 수 없습니다."},
+    {"text": "여백 없이 인쇄 기능은 양면 인쇄에 사용할 수 있습니다."},
+])
+def test_restriction_requires_an_explicit_in_scope_note_on_the_cited_page(change):
+    assert borderless_limits.repair(Q, [MODEL], SIMPLEX, [PAGE], ChunkStore([PAGE, NOTE.model_copy(update=change)])) is None
+
+
+def test_ambiguous_missing_anchor_complete_claim_and_unrelated_clause_are_preserved():
+    store = ChunkStore([PAGE, NOTE])
+    for q, text in (
+        (Q.replace("양면", "단면"), SIMPLEX),
+        (Q, SIMPLEX.replace(PAGE.chunk_id, "MAN-OTHER#p4#02")),
+        (Q, SIMPLEX + f"\n양면 보더리스 인쇄는 불가능합니다. [{NOTE.chunk_id}]"),
+        (Q, SIMPLEX + f"\n양면 보더리스는 불가능하며 스캔은 지원합니다. [{PAGE.chunk_id}]"),
+    ):
+        assert borderless_limits.repair(q, [MODEL], text, [PAGE, NOTE], store) is None
+    conflict = NOTE.model_copy(update={"chunk_id": GUIDE["document_id"] + "#p19#06",
+                                       "text": "양면에서도 보더리스 인쇄가 가능합니다."})
+    assert borderless_limits.repair(Q, [MODEL], SIMPLEX, [PAGE], ChunkStore([PAGE, NOTE, conflict])) is None
