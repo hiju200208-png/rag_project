@@ -2748,9 +2748,17 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         text, evidence = proof
                         break
         if not text and reply.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
-            reception = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
-            if reception is not None:
-                body, sources = reception
+            from src.generation import manual_panel_answers, wlan_report
+
+            proof = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
+            if proof is None:
+                for procedure in (manual_panel_answers, wlan_report):
+                    if procedure.requested(question, requested_models):
+                        proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
+                        if proof is not None:
+                            break
+            if proof is not None:
+                body, sources = proof
                 if _claims_are_grounded(body, requested_models, sources, question=question):
                     text, evidence = body, sources
         if not text:
@@ -2862,17 +2870,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     if first_failed and GENERATION.get("rev6_coverage_context"):
         from src.generation import support_answer_completion
 
-        # A cited procedure can be present in the retrieval results but omitted from the prompt.
-        menu_source = support_answer_completion.scan_menu_source(
-            question, grounding_models, reply.text, chunks, ranked[:20]
-        )
-        if menu_source is not None:
-            sources = [*chunks, menu_source]
+        # Verify an omitted citation against its ranked source before discarding any draft claims.
+        for reason, resolve in (("scan_menu_evidence", support_answer_completion.scan_menu_source),
+                                ("copy_count_evidence", support_answer_completion.copy_count_source)):
+            extra = resolve(question, grounding_models, reply.text, chunks, ranked[:20])
+            if extra is None:
+                continue
+            sources = [*chunks, extra]
             if grounded(reply.text, grounding_models, sources):
                 chunks = sources
                 first_failed = False
-                telemetry.record_claim_recovery({"phase": "after_generation", "reason": "scan_menu_evidence",
-                                                 "source_ids": [menu_source.chunk_id]})
+                telemetry.record_claim_recovery({"phase": "after_generation", "reason": reason,
+                                                 "source_ids": [extra.chunk_id]})
+                break
     if first_failed:
         # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_FAST, question=question)

@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.generation.support_answer_completion import repair, scan_menu_source
+from src.generation.support_answer_completion import copy_count_source, repair, scan_menu_source
 
 MODEL = "MFC-L2805DW"
 OTHER = "DCP-L2640DW"
@@ -102,6 +102,59 @@ def test_multiline_menu_draft_grounds_each_line_with_one_generation(monkeypatch,
     assert result.status == Status.ANSWERED and result.metrics.retry_count == 0
     assert result.answer == draft
     assert [c.chunk_id for c in result.citations] == [step.chunk_id, overview.chunk_id]
+
+
+def copy_count_rows():
+    panel = chunk("복사 > 문서 복사 › " + MODEL, "1. 문서를 로드합니다.\n2. (복사)를 누릅니다.\n"
+                  "3. 다이얼 패드를 사용하여 매수를 입력합니다.", kind="procedure", doc="MAN-FIXTURE")
+    spec = chunk("부록 > 사양 › 복사 사양", "컬러/흑백: 예/예\n다중 복사: 최대 76매 스택/정렬",
+                 page=8, doc="MAN-FIXTURE")
+    return panel, spec
+
+
+@pytest.mark.parametrize("group_refs", [False, True])
+def test_copy_count_uses_ranked_specification_without_retry_or_rewriting(monkeypatch, group_refs):
+    from src.common.schemas import Chunk, Status
+    from src.generation import answer
+    from tests.test_generation_answer import patch_retrieval
+
+    rows = [Chunk(**vars(row), title="설명서", collected_at="2026-01-01") for row in copy_count_rows()]
+    panel, spec = rows
+    patch_retrieval(monkeypatch, [c.chunk_id for c in rows], rows)
+    monkeypatch.setattr(answer, "_context_limit", lambda models: 1)
+    select = "문서를 넣고 (복사)를 누른 후, 다이얼 패드로 복사 매수를 입력하세요."
+    detail = f"{MODEL}는 최대 76매까지 다중 복사를 지원합니다."
+    draft = (f"{select} {detail} [{panel.chunk_id}] [{spec.chunk_id}]" if group_refs
+             else f"{select} [{panel.chunk_id}]\n다중 복사는 최대 76매까지 스택/정렬할 수 있습니다. [{spec.chunk_id}]")
+
+    def archived(prompt, *, phase, chunks, **kwargs):
+        assert phase == "initial" and [c.chunk_id for c in chunks] == [panel.chunk_id]
+        return answer.LlmReply(draft, 20, 5)
+
+    monkeypatch.setattr(answer, "_invoke_llm", archived)
+    result = answer.answer(f"{MODEL}의 복사 매수를 어떻게 입력하나요?", config="B_hybrid")
+    assert result.status == Status.ANSWERED and result.metrics.retry_count == 0
+    assert result.answer == draft and [c.chunk_id for c in result.citations] == [c.chunk_id for c in rows]
+
+
+def test_copy_count_requires_the_exact_scoped_limit_and_its_affirmative_procedure():
+    panel, spec = copy_count_rows()
+    q = f"{MODEL}의 복사 부수는 어떻게 설정하나요?"
+    draft = (f"(복사)를 누른 후, 다이얼 패드를 사용하여 매수를 입력합니다. [{panel.chunk_id}]\n"
+             f"다중 복사는 최대 76매까지 스택/정렬할 수 있습니다. [{spec.chunk_id}]")
+    candidates = [panel, spec]
+    assert copy_count_source(q, [MODEL], draft, [panel], candidates) is spec
+    for old, new in (("76매", "77매"), ("76매", "76초"), ("입력합니다", "입력하지 않습니다"),
+                     ("스택/정렬", "양면 복사"), ("다중 복사는", OTHER + "는")):
+        assert copy_count_source(q, [MODEL], draft.replace(old, new), [panel], candidates) is None
+    assert copy_count_source(q, [MODEL], draft + " 청소를 시작합니다.", [panel], candidates) is None
+    assert copy_count_source(q, [MODEL], draft, [panel], [panel]) is None
+    assert copy_count_source(q, [MODEL], draft, candidates, candidates) is None
+    spec.version = "other"
+    assert copy_count_source(q, [MODEL], draft, [panel], candidates) is None
+    spec.version = panel.version
+    spec.applicable_models = [OTHER]
+    assert copy_count_source(q, [MODEL], draft, [panel], candidates) is None
 
 
 def test_computes_difference_from_cited_sound_pressure_pair():

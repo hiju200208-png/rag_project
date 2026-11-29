@@ -11,6 +11,15 @@ _SCAN_MENU = re.compile(r"[-•]?\s*\[PC로\]를 선택한 다음 \[파일로\]�
 _SCAN_FORMAT = re.compile(r"[-•]?\s*(?:여러\s*페이지를\s*(?:하나의|한|단일)\s*PDF\s*파일로\s*"
                           r"(?:저장하려면|묶으려면)\s*)?(?:파일\s*(?:형식|유형)을\s*)?"
                           r"\[PDF 다중 페이지\]로 설정(?:하세요|합니다)\.\s*\[(MAN-[^\[\]\s]+#p\d+#\d+)\]")
+_MANUAL_REF = r"\[MAN-[^\[\]\s]+#p\d+#\d+\]"
+_COPY_COUNT_ANSWER = re.compile(
+    r"(?:문서를 (?:넣고|로드하고) )?\(복사\)를 (?:누른 (?:다음|후)|누르고),? "
+    r"다이얼 패드(?:로|를 사용하여) (?:원하는 )?(?:복사 )?매수를 입력(?:하세요|합니다)\."
+    rf"(?: (?P<step>{_MANUAL_REF}))? "
+    r"(?:(?P<model>[A-Z]+-[A-Z0-9]+)[은는] |다중 복사는 )?최대 (?P<copies>[1-9]\d*)매까지 "
+    r"(?:스택/정렬할 수 있습니다|다중 복사를 지원합니다)\."
+    rf"(?P<refs>(?: {_MANUAL_REF}){{1,2}})"
+)
 _NOISE = re.compile(r"소음 수준\s*\(\s*인쇄\s*/\s*저소음 인쇄\s*\):\s*LpAm\s*=\s*"
                     r"(\d{1,3}(?:\.\d+)?) dB\(A\)\s*/\s*(\d{1,3}(?:\.\d+)?) dB\(A\)")
 _FAX = re.compile(r"전송 속도:\s*약\s*(\d{1,3}(?:\.\d+)?)\s*초\s*\(\s*ITU-T 테스트 차트\s*,\s*표준 해상도\s*,\s*JBIG\s*\)")
@@ -135,6 +144,37 @@ def scan_menu_source(question, models, text, chunks, candidates):
     if _intent(question) != "scan_to_file" or not requested(question, models):
         return None
     return _scan_menu_step(text, models[0], chunks, candidates, verify_draft=True)
+
+
+def copy_count_source(question, models, text, chunks, candidates):
+    """Verify an omitted, already cited multiple-copy specification against the panel procedure."""
+    if (len(models) != 1 or re.search(r"[?？]\s*\S", question)
+            or not re.search(r"복사\s*(?:매수|부수)(?:는|를)?\s*(?:어떻게\s*)?(?:지정|설정|입력)"
+                             r"(?:하나요|합니까|하죠|할까요|해야\s*하나요)[?？.]?\s*$", question)):
+        return None
+    scope = recognition(question)
+    if not scope.safe_to_apply or scope.targets != tuple(models):
+        return None
+    model = models[0]
+    claim = _COPY_COUNT_ANSWER.fullmatch(" ".join(text.replace("**", "").split()))
+    if not claim or claim["model"] not in (None, model):
+        return None
+    # Preserve both per-sentence and paragraph-end citation layouts.
+    refs = _REF.findall(claim[0])
+    if len(refs) != 2 or len(set(refs)) != 2:
+        return None
+    step = _only(c for c in chunks if f"[{c.chunk_id}]" in refs and _eligible(c, model)
+                 and c.chunk_type == "procedure" and (c.section or "").startswith("복사 > ")
+                 and re.search(r"\d+\. 문서를 로드합니다\.\s+\d+\. \(복사\)를 누릅니다\."
+                               r"(?: LCD에 다음이 표시됩니다\.)?\s+\d+\. 다이얼 패드를 사용하여 매수를 입력합니다\.", c.text))
+    if not step or claim["step"] not in (None, f"[{step.chunk_id}]"):
+        return None
+    spec_ref = next(ref for ref in refs if ref != f"[{step.chunk_id}]")
+    if any(spec_ref == f"[{c.chunk_id}]" for c in chunks):
+        return None
+    return _only(c for c in candidates if f"[{c.chunk_id}]" == spec_ref and _same_manual(c, step, model)
+                 and c.chunk_type == "table_row" and (c.section or "").endswith("› 복사 사양")
+                 and re.search(rf"^다중 복사:\s*최대 {claim['copies']}매 스택/정렬$", c.text, re.M))
 
 
 def _mac_print(q, model, text, cited, corpus):
