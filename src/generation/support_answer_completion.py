@@ -12,6 +12,16 @@ _SCAN_FORMAT = re.compile(r"[-•]?\s*(?:여러\s*페이지를\s*(?:하나의|�
                           r"(?:저장하려면|묶으려면)\s*)?(?:파일\s*(?:형식|유형)을\s*)?"
                           r"\[PDF 다중 페이지\]로 설정(?:하세요|합니다)\.\s*\[(MAN-[^\[\]\s]+#p\d+#\d+)\]")
 _MANUAL_REF = r"\[MAN-[^\[\]\s]+#p\d+#\d+\]"
+_REDIAL_LIMIT = r"(?P<minutes>[1-9]\d*)분 간격으로 최대 (?P<attempts>[1-9]\d*)회"
+_REDIAL_DRAFT = re.compile(
+    r"(?:네\. )?팩스 자동 재다이얼이 \[설정\]이면 (?:상대방 )?회선이 (?:사용|통화) 중일 때 "
+    + _REDIAL_LIMIT + r" (?:다시 겁니다|재다이얼합니다)\."
+    r"(?: 기본 설정은 (?P<default>\[설정\]|\[해제\])입니다\.)? " + rf"(?P<ref>{_MANUAL_REF})"
+)
+_REDIAL_PROCEDURE = re.compile(
+    r"자동으로 팩스 송신 시 회선이 사용 중이고 팩스 자동 재다이얼이 \[설정\]으로 설정된 경우 제품이 "
+    + _REDIAL_LIMIT + r" 재다이얼됩니다\. 팩스 자동 재다이얼의 기본 설정은 (?P<default>\[설정\]|\[해제\])입니다\."
+)
 _COPY_COUNT_ANSWER = re.compile(
     r"(?:문서를 (?:넣고|로드하고) )?\(복사\)를 (?:누른 (?:다음|후)|누르고),? "
     r"다이얼 패드(?:로|를 사용하여) (?:원하는 )?(?:복사 )?매수를 입력(?:하세요|합니다)\."
@@ -175,6 +185,32 @@ def copy_count_source(question, models, text, chunks, candidates):
     return _only(c for c in candidates if f"[{c.chunk_id}]" == spec_ref and _same_manual(c, step, model)
                  and c.chunk_type == "table_row" and (c.section or "").endswith("› 복사 사양")
                  and re.search(rf"^다중 복사:\s*최대 {claim['copies']}매 스택/정렬$", c.text, re.M))
+
+
+def redial_source(question, models, text, chunks, candidates):
+    """Recover a cited busy-line redial procedure after comparing all claimed settings."""
+    if (len(models) != 1 or "팩스" not in question or "자동" not in question
+            or not re.search(r"(?:사용|통화)\s*중", question)
+            or not re.search(r"재다이얼|다시\s*(?:거|걸|건)", question)
+            or re.search(r"수동|수신|해제|비활성|꺼진|끄면|(?:사용|통화)\s*중(?:이|은)?\s*(?:아니|아닌|아닐)", question)):
+        return None
+    scope = recognition(question)
+    claim = _REDIAL_DRAFT.fullmatch(" ".join(text.replace("**", "").split()))
+    if not claim or not scope.safe_to_apply or scope.targets != tuple(models):
+        return None
+    ref = claim["ref"][1:-1]
+    if any(c.chunk_id == ref for c in chunks):
+        return None
+    procedure = _only(c for c in candidates if c.chunk_id == ref and c.document_id.startswith("MAN-")
+                      and _eligible(c, models[0]) and c.chunk_type == "procedure"
+                      and (c.section or "").endswith("팩스 송신 > 팩스 자동 재다이얼 설정 변경"))
+    if not procedure or not any(_same_manual(c, procedure, models[0]) for c in chunks):
+        return None
+    rule = _REDIAL_PROCEDURE.match(" ".join(procedure.text.split()))
+    if (rule and claim["minutes"] == rule["minutes"] and claim["attempts"] == rule["attempts"]
+            and claim["default"] in (None, rule["default"])):
+        return procedure
+    return None
 
 
 def _mac_print(q, model, text, cited, corpus):

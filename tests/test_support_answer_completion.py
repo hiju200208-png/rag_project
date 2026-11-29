@@ -2,7 +2,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.generation.support_answer_completion import copy_count_source, repair, scan_menu_source
+from src.generation.support_answer_completion import (
+    copy_count_source,
+    redial_source,
+    repair,
+    scan_menu_source,
+)
 
 MODEL = "MFC-L2805DW"
 OTHER = "DCP-L2640DW"
@@ -155,6 +160,55 @@ def test_copy_count_requires_the_exact_scoped_limit_and_its_affirmative_procedur
     spec.version = panel.version
     spec.applicable_models = [OTHER]
     assert copy_count_source(q, [MODEL], draft, [panel], candidates) is None
+
+
+def redial_case():
+    fax = chunk("팩스 > 팩스 송신", "팩스를 자동으로 송신합니다.", kind="text", doc="MAN-FIXTURE")
+    procedure = chunk("팩스 > 팩스 송신 > 팩스 자동 재다이얼 설정 변경",
+                      "자동으로 팩스 송신 시 회선이 사용 중이고 팩스 자동 재다이얼이 [설정]으로 설정된 경우 "
+                      "제품이 7분 간격으로 최대 2회 재다이얼됩니다. 팩스 자동 재다이얼의 기본 설정은 [해제]입니다.",
+                      page=8, kind="procedure", doc="MAN-FIXTURE")
+    question = f"{MODEL} 자동 팩스 송신 중 회선이 통화 중이면 몇 분 간격으로 몇 번 다시 거나요?"
+    draft = (f"팩스 자동 재다이얼이 [설정]이면 상대방 회선이 사용 중일 때 7분 간격으로 최대 2회 다시 겁니다. "
+             f"기본 설정은 [해제]입니다. [{procedure.chunk_id}]")
+    return question, draft, fax, procedure
+
+
+def test_redial_checks_the_cited_procedure_before_accepting_the_archived_draft(monkeypatch):
+    from src.common.schemas import Chunk, Status
+    from src.generation import answer
+    from tests.test_generation_answer import patch_retrieval
+
+    question, draft, fax, source = redial_case()
+    rows = [Chunk(**vars(c), title="설명서", collected_at="2026-01-01") for c in (fax, source)]
+    patch_retrieval(monkeypatch, [c.chunk_id for c in rows], rows)
+    monkeypatch.setattr(answer, "_context_limit", lambda models: 1)
+
+    def archived(prompt, *, phase, chunks, **kwargs):
+        assert phase == "initial" and [c.chunk_id for c in chunks] == [fax.chunk_id]
+        return answer.LlmReply(draft, 20, 5)
+
+    monkeypatch.setattr(answer, "_invoke_llm", archived)
+    result = answer.answer(question, config="B_hybrid")
+    assert result.status == Status.ANSWERED and result.metrics.retry_count == 0
+    assert result.answer == draft and [c.chunk_id for c in result.citations] == [source.chunk_id]
+
+
+def test_redial_rejects_wrong_time_count_condition_default_and_manual():
+    q, draft, fax, source = redial_case()
+    for old, new in (("7분", "8분"), ("7분", "7초"), ("최대 2회", "최대 3회"), ("최대", "최소"),
+                     ("[설정]이면", "[해제]이면"), ("[해제]입니다", "[설정]입니다"), ("사용 중일", "연결된")):
+        assert redial_source(q, [MODEL], draft.replace(old, new), [fax], [fax, source]) is None
+    assert redial_source(q, [MODEL], draft + " 추가 비용이 없습니다.", [fax], [source]) is None
+    assert redial_source(q.replace("자동", "수동"), [MODEL], draft, [fax], [source]) is None
+    assert redial_source(q.replace("통화 중이면", "통화 중이 아닌데"), [MODEL], draft, [fax], [source]) is None
+    assert redial_source(q, [MODEL], draft, [fax], []) is None
+    assert redial_source(q, [MODEL], draft, [fax, source], [source]) is None
+    source.version = "different edition"
+    assert redial_source(q, [MODEL], draft, [fax], [source]) is None
+    source.version = fax.version
+    source.applicable_models = [OTHER]
+    assert redial_source(q, [MODEL], draft, [fax], [source]) is None
 
 
 def test_computes_difference_from_cited_sound_pressure_pair():

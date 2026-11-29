@@ -180,6 +180,11 @@ def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: s
                 target=GENERATION["day4_input_target_tokens"], phase=phase, actual=actual))
 
 
+def _canonical_refusal(text: str) -> str:
+    """Expand a standalone Korean abstention label without changing a partial answer."""
+    return INSUFFICIENT_REPLY if text.strip() == "[보류]" else text
+
+
 def _is_insufficient(text: str) -> bool:
     # Selected from #86: recognize the exact marker as a standalone line, not
     # a substring or a marker inside a citation. Legacy path remains unchanged.
@@ -2493,12 +2498,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             with usage_audit.phase(phase):
                 response = _invoke_llm(payload, phase=phase, context_text=context_text,
                                        chunks=chunks, policy=selection.policy)
+                draft = _canonical_refusal(response.text)
                 if phase == "initial":
-                    initial_quoted_refusal = ((INSUFFICIENT_REPLY in response.text and response.text != INSUFFICIENT_REPLY)
-                                              or (INSUFFICIENT_MARKER in response.text and response.text.strip() != INSUFFICIENT_MARKER))
-                normalized = _normalize_citation_layout(response.text, chunks, requested_models)
+                    initial_quoted_refusal = ((INSUFFICIENT_REPLY in draft and draft != INSUFFICIENT_REPLY)
+                                              or (INSUFFICIENT_MARKER in draft and draft.strip() != INSUFFICIENT_MARKER))
+                normalized = _normalize_citation_layout(draft, chunks, requested_models)
                 if phase == "initial" and scan_workload is not None and selection.policy in ("duplex_scan", "baseline"):
-                    if response.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
+                    if draft.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
                         scan_prior = ""
                     elif not initial_quoted_refusal and normalized.strip():
                         scan_prior = normalized
@@ -2507,7 +2513,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                                       insufficient=_is_insufficient(normalized))
                 normalized = repair_text(normalized, phase)
                 if (phase == "initial" and GENERATION.get("rev6_coverage_context")
-                        and response.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}
+                        and draft.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}
                         and normalized.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}):
                     procedure = fax_reduction.recover(question, requested_models, chunks, context_text)
                     if procedure and _claims_are_grounded(procedure, requested_models, chunks, question=question):
@@ -2516,7 +2522,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         and derived_reasoning.pure_unknown(normalized)):
                     normalized = INSUFFICIENT_MARKER
                 if (phase == "initial" and GENERATION.get("rev6_coverage_context")
-                        and response.text == INSUFFICIENT_REPLY and normalized == INSUFFICIENT_REPLY):
+                        and draft == INSUFFICIENT_REPLY and normalized == INSUFFICIENT_REPLY):
                     proof = copy_rate_operands.supplement(question, requested_models, chunks)
                     if proof is not None:
                         initial_copy = (chunks, proof)
@@ -2524,10 +2530,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         normalized = INSUFFICIENT_MARKER
                 if (phase == "initial" and GENERATION.get("rev6_coverage_context")
                         and normalized == INSUFFICIENT_MARKER
-                        and (response.text.strip() == INSUFFICIENT_MARKER or derived_reasoning.pure_unknown(response.text))):
+                        and (draft.strip() == INSUFFICIENT_MARKER or derived_reasoning.pure_unknown(draft))):
                     initial_full_refusal = True
                 if (phase == "initial" and GENERATION.get("rev6_coverage_context")
-                        and (initial_full_refusal or response.text.strip() == INSUFFICIENT_REPLY)
+                        and (initial_full_refusal or draft.strip() == INSUFFICIENT_REPLY)
                         and normalized.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}):
                     recovered_scan_time = scan_time_evidence.certify(question, requested_models, chunks)
                     if recovered_scan_time is not None:
@@ -2597,7 +2603,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     def result_with_citations(text, evidence, status):
         if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
-            from src.generation import lock_settings, operator_guidance, support_answer_completion, tad_setup
+            from src.generation import (
+                lock_settings,
+                manual_limits,
+                operator_guidance,
+                support_answer_completion,
+                tad_setup,
+            )
             from src.retrieval import runtime
 
             if loading_face:
@@ -2608,7 +2620,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     cited = _cited_chunks(revised, sources)
                     if len(cited) == len(_within_runner_pages(cited)):
                         text, evidence = revised, sources
-            for procedure in (lock_settings, operator_guidance, support_answer_completion, tad_setup):
+            for procedure in (lock_settings, operator_guidance, support_answer_completion, tad_setup, manual_limits):
                 if procedure.requested(question, requested_models):
                     proof = procedure.repair(question, requested_models, text, evidence, runtime.store().all())
                     if proof is not None:
@@ -2748,11 +2760,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         text, evidence = proof
                         break
         if not text and reply.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
-            from src.generation import manual_panel_answers, wlan_report
+            from src.generation import manual_limits, manual_panel_answers, manual_status_reply, wlan_report
 
             proof = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
             if proof is None:
-                for procedure in (manual_panel_answers, wlan_report):
+                for procedure in (manual_panel_answers, wlan_report, manual_limits, manual_status_reply):
                     if procedure.requested(question, requested_models):
                         proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
                         if proof is not None:
@@ -2872,7 +2884,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
         # Verify an omitted citation against its ranked source before discarding any draft claims.
         for reason, resolve in (("scan_menu_evidence", support_answer_completion.scan_menu_source),
-                                ("copy_count_evidence", support_answer_completion.copy_count_source)):
+                                ("copy_count_evidence", support_answer_completion.copy_count_source),
+                                ("redial_evidence", support_answer_completion.redial_source)):
             extra = resolve(question, grounding_models, reply.text, chunks, ranked[:20])
             if extra is None:
                 continue
