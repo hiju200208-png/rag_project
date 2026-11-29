@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.generation.support_answer_completion import repair
+from src.generation.support_answer_completion import repair, scan_menu_source
 
 MODEL = "MFC-L2805DW"
 OTHER = "DCP-L2640DW"
@@ -61,8 +61,47 @@ def test_returned_scan_menu_evidence_must_prove_the_cited_sequence_for_the_model
     assert repair(q, [MODEL], draft, [overview], corpus) == (draft, [overview, step])
     assert repair(q, [MODEL], draft, corpus, corpus) is None
     assert repair(q, [MODEL], draft.replace("선택합니다.", "선택하지 않습니다."), [overview], corpus) is None
+    assert scan_menu_source(q, [MODEL], draft.replace("\n", "\n\n- "), [overview], corpus) is step
+    reversed_menu = draft.replace("[PC로]를 선택한 다음 [파일로]", "[파일로]를 선택한 다음 [PC로]")
+    assert scan_menu_source(q, [MODEL], reversed_menu, [overview], corpus) is None
+    assert scan_menu_source(q, [MODEL], draft.replace("설정합니다.", "설정하지 않습니다."), [overview], corpus) is None
+    added_action = draft.replace("[PDF 다중 페이지]", "청소한 뒤 [PDF 다중 페이지]")
+    assert scan_menu_source(q, [MODEL], added_action, [overview], corpus) is None
+    assert scan_menu_source(q, [MODEL], draft + "\n이 메뉴는 사용하지 마세요.", [overview], corpus) is None
+    assert scan_menu_source(q, [MODEL], draft, [overview], [overview]) is None
+    step.version = "other"
+    assert scan_menu_source(q, [MODEL], draft, [overview], corpus) is None
+    step.version = overview.version
     step.applicable_models = [OTHER]
     assert repair(q, [MODEL], draft, [overview], corpus) is None
+
+
+@pytest.mark.parametrize("bullet,separator", [("", "\n\n"), ("- ", "\n")])
+def test_multiline_menu_draft_grounds_each_line_with_one_generation(monkeypatch, bullet, separator):
+    from src.common.schemas import Chunk, Status
+    from src.generation import answer
+    from tests.test_generation_answer import patch_retrieval
+
+    section = "스캔 > 문서를 단일 PDF 파일로 스캔"
+    overview = chunk(section, "파일 유형을 [PDF 다중 페이지]로 설정합니다.", kind="text", doc="MAN-FIXTURE")
+    step = chunk(section + " › " + MODEL,
+                 "3. [PC로] 옵션을 선택한 다음 OK를 누릅니다.\n4. [파일로] 옵션을 선택한 다음 OK를 누릅니다.",
+                 kind="procedure", page=7, doc="MAN-FIXTURE")
+    corpus = [Chunk(**vars(row), title="설명서", collected_at="2026-01-01") for row in (overview, step)]
+    patch_retrieval(monkeypatch, [row.chunk_id for row in corpus], corpus)
+    monkeypatch.setattr(answer, "_context_limit", lambda models: 1)
+    draft = (f"{bullet}[PC로]를 선택한 다음 [파일로]를 선택합니다. [{step.chunk_id}]{separator}"
+             f"{bullet}파일 형식을 [PDF 다중 페이지]로 설정합니다. [{overview.chunk_id}]")
+
+    def archived(prompt, *, phase, chunks, **kwargs):
+        assert phase == "initial" and [row.chunk_id for row in chunks] == [overview.chunk_id]
+        return answer.LlmReply(draft, 20, 5)
+
+    monkeypatch.setattr(answer, "_invoke_llm", archived)
+    result = answer.answer(f"{MODEL} PC 스캔에서 하나의 PDF 파일 형식은 무엇인가요?", config="B_hybrid")
+    assert result.status == Status.ANSWERED and result.metrics.retry_count == 0
+    assert result.answer == draft
+    assert [c.chunk_id for c in result.citations] == [step.chunk_id, overview.chunk_id]
 
 
 def test_computes_difference_from_cited_sound_pressure_pair():

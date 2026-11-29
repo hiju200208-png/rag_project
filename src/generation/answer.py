@@ -2747,6 +2747,12 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     if proof is not None:
                         text, evidence = proof
                         break
+        if not text and reply.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
+            reception = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
+            if reception is not None:
+                body, sources = reception
+                if _claims_are_grounded(body, requested_models, sources, question=question):
+                    text, evidence = body, sources
         if not text:
             return None
         cited = _cited_chunks(text, evidence)
@@ -2853,6 +2859,20 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     first_failed = not evidence_chunks or not grounded(
         reply.text, grounding_models, chunks
     )
+    if first_failed and GENERATION.get("rev6_coverage_context"):
+        from src.generation import support_answer_completion
+
+        # A cited procedure can be present in the retrieval results but omitted from the prompt.
+        menu_source = support_answer_completion.scan_menu_source(
+            question, grounding_models, reply.text, chunks, ranked[:20]
+        )
+        if menu_source is not None:
+            sources = [*chunks, menu_source]
+            if grounded(reply.text, grounding_models, sources):
+                chunks = sources
+                first_failed = False
+                telemetry.record_claim_recovery({"phase": "after_generation", "reason": "scan_menu_evidence",
+                                                 "source_ids": [menu_source.chunk_id]})
     if first_failed:
         # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_FAST, question=question)

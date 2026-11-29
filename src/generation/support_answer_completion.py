@@ -6,6 +6,11 @@ from src.common.model_codes import recognition
 from src.generation.derived_reasoning import _eligible, _fmt
 
 _REF = re.compile(r"\[(?:MAN|BRO|QSG)-[^\[\]\s]+#p\d+#\d+\]")
+_SCAN_MENU = re.compile(r"[-•]?\s*\[PC로\]를 선택한 다음 \[파일로\]를 선택(?:하세요|합니다)\.\s*"
+                        r"\[(MAN-[^\[\]\s]+#p\d+#\d+)\]")
+_SCAN_FORMAT = re.compile(r"[-•]?\s*(?:여러\s*페이지를\s*(?:하나의|한|단일)\s*PDF\s*파일로\s*"
+                          r"(?:저장하려면|묶으려면)\s*)?(?:파일\s*(?:형식|유형)을\s*)?"
+                          r"\[PDF 다중 페이지\]로 설정(?:하세요|합니다)\.\s*\[(MAN-[^\[\]\s]+#p\d+#\d+)\]")
 _NOISE = re.compile(r"소음 수준\s*\(\s*인쇄\s*/\s*저소음 인쇄\s*\):\s*LpAm\s*=\s*"
                     r"(\d{1,3}(?:\.\d+)?) dB\(A\)\s*/\s*(\d{1,3}(?:\.\d+)?) dB\(A\)")
 _FAX = re.compile(r"전송 속도:\s*약\s*(\d{1,3}(?:\.\d+)?)\s*초\s*\(\s*ITU-T 테스트 차트\s*,\s*표준 해상도\s*,\s*JBIG\s*\)")
@@ -99,20 +104,37 @@ def _phone_power(text, model, cited, chunks):
             + f"\n전화선이 연결되어 있으면 지정한 대기 시간이 지나도 전원 Off 모드로 전환되지 않습니다. [{description.chunk_id}]")
 
 
-def _scan_to_file(text, model, cited, chunks, corpus):
-    overview = _only(c for c in cited if c.document_id.startswith("MAN-") and c.chunk_type == "text"
-                     and "문서를 단일 PDF 파일로 스캔" in (c.section or "") and "[PDF 다중 페이지]" in c.text)
-    # An inline reference outside the selected context is eligible only if the
-    # exact cited procedure proves both menu steps for this model and edition.
-    menu = re.search(r"(?:^|\n| / )\s*[-•]?\s*\[PC로\]를 선택한 다음 \[파일로\]를 선택(?:하세요|합니다)\.\s*"
-                     r"\[([^\[\]\s]+#p\d+#\d+)\]", text)
-    if not overview or not menu or text.count(f"[{menu[1]}]") != 1 or any(c.chunk_id == menu[1] for c in chunks):
+def _scan_menu_step(text, model, chunks, candidates, *, verify_draft):
+    menu = re.search(r"(?:^|\n| / )\s*" + _SCAN_MENU.pattern, text)
+    menu_ref = menu[1] if menu else None
+    if not menu_ref or text.count(f"[{menu_ref}]") != 1 or any(c.chunk_id == menu_ref for c in chunks):
         return None
-    step = _only(c for c in corpus if c.chunk_id == menu[1] and _same_manual(c, overview, model)
+    overview = _only(c for c in chunks if _eligible(c, model) and c.document_id.startswith("MAN-")
+                     and c.chunk_type == "text" and "문서를 단일 PDF 파일로 스캔" in (c.section or "")
+                     and "[PDF 다중 페이지]" in c.text and f"[{c.chunk_id}]" in text)
+    if not overview:
+        return None
+    if verify_draft:
+        # Before grounding, certify both distinct, affirmative claims. A draft
+        # already accepted by grounding only needs its missing menu citation.
+        lines = [line.strip() for line in re.split(r"\r?\n| / ", text) if line.strip()]
+        if (len(lines) != 2 or not any(_SCAN_MENU.fullmatch(line) for line in lines)
+                or "[PDF 다중 페이지]로 설정합니다" not in overview.text
+                or not any((ref := _SCAN_FORMAT.fullmatch(line)) and ref[1] == overview.chunk_id for line in lines)):
+            return None
+    # The draft may cite a real page from a different model or edition. Only
+    # accept the exact referenced row under the overview's procedure heading.
+    return _only(c for c in candidates if c.chunk_id == menu_ref and _same_manual(c, overview, model)
                  and c.chunk_type == "procedure" and (c.section or "").startswith(overview.section + " ›")
                  and re.search(r"\[PC로\] 옵션을 선택한 다음 OK를 누릅니다\.\s*\d+\. [^\n]*"
                                r"\[파일로\] 옵션을 선택한 다음 OK를 누릅니다\.", c.text))
-    return (text, [*chunks, step]) if step else None
+
+
+def scan_menu_source(question, models, text, chunks, candidates):
+    """Recover an explicitly cited scan procedure from the already ranked results."""
+    if _intent(question) != "scan_to_file" or not requested(question, models):
+        return None
+    return _scan_menu_step(text, models[0], chunks, candidates, verify_draft=True)
 
 
 def _mac_print(q, model, text, cited, corpus):
@@ -254,7 +276,8 @@ def repair(question, models, text, chunks, corpus):
         return None
     intent = _intent(question)
     if intent == "scan_to_file":
-        return _scan_to_file(text, model, cited, chunks, corpus)
+        step = _scan_menu_step(text, model, chunks, corpus, verify_draft=False)
+        return (text, [*chunks, step]) if step else None
     if intent == "mac_print":
         result = _mac_print(question, model, text, cited, corpus)
         if not result:
