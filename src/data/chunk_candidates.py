@@ -74,6 +74,7 @@ def diagram_branches(document: dict, pdf) -> list[dict]:
                       and (scope is None or m in scope)]
             if models and step["title"]:
                 output.append({"label": label, "pdf_page": row["pdf_page"],
+                               "reference_page": rows[references[0][0]]["pdf_page"],
                                "printed_page": printed.get(row["pdf_page"]),
                                "models": models, "step": step["title"]})
     return output

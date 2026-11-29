@@ -605,11 +605,16 @@ def _measured_quantity_answer(question, models, chunks):
     """Compute a complete answer only for a fully parsed request and cited source rows."""
     if not question or not models or not GENERATION.get("rev6_coverage_context"):
         return None
+    from src.generation import setup_paper_branch
+    setup = setup_paper_branch.compare(question, models, chunks)
+    if setup is not None:
+        return setup
     for certifier in (color_nozzles, copy_batches, inventory_total, power_usage, scan_pixel_count, zoom_setting):
         proof = certifier.certify(question, models, chunks)
         if proof is not None:
             return "\n".join(proof.lines)
-    return duplex_limits.brochure_answer(question, models, chunks)
+    from src.generation import fax_duplex_scope
+    return fax_duplex_scope.certify(question, models, chunks) or duplex_limits.brochure_answer(question, models, chunks)
 
 
 def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
@@ -2414,6 +2419,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                     resolved = alert.render()
                     if _claims_are_grounded(resolved, requested_models, chunks, question=question):
                         return resolved
+                from src.generation import driver_slider
+                with_slider = driver_slider.complete(question, requested_models, text, chunks)
+                if with_slider != text and _claims_are_grounded(with_slider, requested_models, chunks, question=question):
+                    return with_slider
                 completed = panel_confirmations.repair(text, question, requested_models, chunks)
                 if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
                     return completed
