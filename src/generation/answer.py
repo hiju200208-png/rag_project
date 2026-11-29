@@ -18,7 +18,7 @@ from functools import lru_cache, partial
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
 from src.generation import inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
-from src.generation import repeated_mark_procedure
+from src.generation import handset_action, repeated_mark_procedure
 from src.generation import copy_rate_operands, duplex_scan_workload, fax_reduction, fcot_comparison, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
@@ -646,6 +646,8 @@ def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *,
             return False
         all_cited.extend(cited)
         plain_claim = INLINE_CITATION_RE.sub("", claim)
+        if handset_action.correction(claim, question, requested_models, cited) is not None:
+            return False
         if (GENERATION.get("rev6_coverage_context")
                 and not duplex_scan_workload.rate_claim_supported(claim, cited, requested_models, question)):
             return False
@@ -1037,6 +1039,70 @@ PARTIAL_KEEP_FAST = 0.8  # 첫 답에서 이 비율 이상의 사실 줄이 근�
 PARTIAL_KEEP_MIN = 0.5  # 교정 답변까지 실패했을 때 부분 답변으로 내보낼 최소 비율
 
 
+_DISPLAY_TRIGGER = re.compile(
+    r"(?P<label>\[[^\[\]\n]+\])(?:이|가)?\s*(?:표시되면|표시될\s*때까지\s*기다렸다가)"
+)
+
+
+def _answers_subquestion(topic, ask, claim, sentence):
+    if ask.startswith("얼마") and not _NUMERIC_ANSWER.search(claim):
+        return False
+    if sentence.startswith(topic + " ") and claim in (sentence, sentence[len(topic):].strip()):
+        return True
+    # An LCD condition may occur mid-step after an alternative trigger. Bind
+    # its positive display event and the requested object to that step's own
+    # complete action, rather than any action on the same page.
+    if not ask.startswith("어떻게") or re.search(r"제외|아닌|아니라|말고|대신", topic):
+        return False
+    condition = _DISPLAY_TRIGGER.search(topic)
+    documented = _DISPLAY_TRIGGER.search(sentence)
+    if not condition or not documented or condition["label"] != documented["label"]:
+        return False
+    subject = re.fullmatch(r"\s*(?:([가-힣]+?)(?:은|는|을|를))?\s*", topic[condition.end():])
+    if not subject or (subject[1] and subject[1] not in _word_tokens(claim)):
+        return False
+    return claim == sentence[documented.end():].strip()
+
+
+def _documented_subanswers(question, models, lines, chunks):
+    """Recover an explicit subquestion's answer directly from a matching source sentence."""
+    from src.generation.coverage_context import split_requests
+
+    requests = split_requests(question or "")
+    if len(models) != 1 or len(requests) < 2:
+        return []
+    # Strip only the leading model and the interrogative. The entire requested
+    # condition or property must still match the beginning of the same sentence.
+    topics = []
+    for part in requests:
+        part = re.sub(rf"^{re.escape(models[0])}(?:에서는|에서|의|은|는)?\s+", "", part, flags=re.I)
+        match = re.fullmatch(r"(.+?)\s+(어떻게\s*(?:하나요|합니까|해야\s*(?:하나요|합니까))|"
+                             r"얼마(?:인가요|입니까)|무엇(?:인가요|입니까))", part)
+        if match:
+            topics.append(match.groups())
+    supported = []
+    for line in lines:
+        sources = _cited_chunks(line, chunks)
+        if len(sources) != 1 or not derived_reasoning._eligible(sources[0], models[0]):
+            continue
+        source = sources[0].text
+        if any(model.upper() != models[0] for model in MODEL_CODE_RE.findall(source)):
+            continue
+        claim = LIST_ITEM_RE.sub("", line).replace(f"[{sources[0].chunk_id}]", "").strip().rstrip(".")
+        if not claim or INDETERMINATE_RE.search(claim):
+            continue
+        # A cited sentence may contain the question's condition and only its
+        # conclusion in the draft. Keep only a complete sentence or conclusion,
+        # never an arbitrary matching fragment or a neighbouring instruction.
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", source)
+        for sentence in sentences:
+            sentence = LIST_ITEM_RE.sub("", sentence).strip().rstrip(".")
+            if any(_answers_subquestion(topic, ask, claim, sentence) for topic, ask in topics):
+                supported.append(line)
+                break
+    return supported
+
+
 def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio: float, *, question=None) -> str | None:
     """근거 검증을 통과한 줄만 남긴 답변. 사실 줄의 keep_ratio 이상이 남고, 남긴 답 전체가 다시 검증을 통과할 때만.
 
@@ -1080,7 +1146,9 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
             ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
                      if keep_ratio <= PARTIAL_KEEP_MIN and GENERATION.get("rev6_coverage_context") else None)
             if not ratio or ratio.line not in kept:
-                return None
+                if keep_ratio > PARTIAL_KEEP_MIN:
+                    return None
+                kept = _documented_subanswers(question, requested_models, kept, chunks)
     subset = "\n".join(kept)
     if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks, question=question):
         return None
@@ -1394,6 +1462,9 @@ def _numeric_pairs_are_supported(
     claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None, question=None,
 ) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
+    checkbox = scan_time_evidence.checked_measurement(claim, question, requested_models, chunks)
+    if checkbox is not None:
+        return checkbox
     cited_texts = [
         _normalize_numeric_text(
             _numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text)
@@ -2744,6 +2815,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         chunks, context_text, prompt = wider, wider_text, recheck_prompt
         recovery_plan = None  # old scalar certification covered a different Context
     cleaned_reply = _propagate_block_citations(cleaned_reply)
+    cleaned_reply = handset_action.filter_reply(cleaned_reply, question, grounding_models, chunks)
+    if not cleaned_reply:
+        return insufficient_result()
     if cleaned_reply != reply.text:
         reply = LlmReply(
             text=cleaned_reply,
@@ -2837,8 +2911,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         input_tokens += corrected.input_tokens
         output_tokens += corrected.output_tokens
         if _is_insufficient(corrected.text):
-            # #86 recovery idea, but retain only the independently rechecked
-            # original subset; never relax the existing grounding threshold.
             # Day-5 채점은 사실 단위라 근거 있는 부분 답이 전체 보류(0점)보다 낫다: Day-4 통합 스위치와 관계없이 적용
             # (Day-4 자체 100문항 097: 첫 답의 근거 있는 줄까지 버리고 보류).
             subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
@@ -2858,6 +2930,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 return insufficient_result()
             cleaned_corrected, corrected_models = subset, grounding_models
         cleaned_corrected = _propagate_block_citations(cleaned_corrected)
+        cleaned_corrected = handset_action.filter_reply(cleaned_corrected, question, corrected_models, chunks)
         if cleaned_corrected != corrected.text:
             corrected = LlmReply(
                 text=cleaned_corrected,
