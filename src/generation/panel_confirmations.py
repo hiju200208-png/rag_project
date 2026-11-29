@@ -45,8 +45,31 @@ def _language_confirmations(draft, model, chunks):
         return draft
     row, labels = candidates[0]
     ref = f"[{row.chunk_id}]"
-    if set(_CITE.findall(draft)) != {ref}:
+    refs = set(_CITE.findall(draft))
+    if refs == {ref}:
+        return _restore_language_oks(draft, labels, ref)
+    # A separate, cited country-availability caveat can accompany the route.
+    # Only edit the line attested by the numbered LCD procedure itself.
+    if ref not in refs or not refs <= {f"[{c.chunk_id}]" for c in chunks if _eligible(c, model)}:
         return draft
+    lines = draft.splitlines(keepends=True)
+    routes = [i for i, line in enumerate(lines) if ref in line]
+    if len(routes) != 1:
+        return draft
+    i = routes[0]
+    if set(_CITE.findall(lines[i])) != {ref}:
+        return draft
+    for j, line in enumerate(lines):
+        if j != i and line.strip() and (not _CITE.search(line) or re.search(
+                r"OK|확인\s*(?:버튼|키)|누르|누른|눌러|메뉴|중지/나가기", _CITE.sub("", line), re.IGNORECASE)
+                or any(label in line for label in labels)):
+            return draft
+    body = lines[i].rstrip("\r\n")
+    lines[i] = _restore_language_oks(body, labels, ref) + lines[i][len(body):]
+    return "".join(lines)
+
+
+def _restore_language_oks(draft, labels, ref):
     plain = _CITE.sub("", draft)
     if (re.search(r"않|취소|누르지|필요\s*없|생략|대신|말고|아니|터치|건너뛰|안\s*누", plain)
             or re.search(r"(?:각\s*단계|단계마다|항목마다|각각).{0,18}(?:OK|확인\s*(?:버튼|키))", plain)):
@@ -67,6 +90,12 @@ def _language_confirmations(draft, model, chunks):
     missing = [label for label, gap in zip(labels, (plain[first:second], plain[second:end]), strict=True)
                if not re.search(r"\bOK(?![A-Za-z])|확인\s*(?:버튼|키)", gap, re.IGNORECASE)]
     if not missing:
+        return draft
+    # Keep compact arrow routes chronological, including the final language OK.
+    arrows = [re.search(rf"\[{re.escape(label)}\]([ \t]*[>›→][ \t]*)", draft) for label in missing]
+    if all(arrows):
+        for match in reversed(arrows):
+            draft = draft[:match.end()] + "OK" + match[1] + draft[match.end():]
         return draft
     note = ", ".join(f"[{label}] 선택 후 OK" for label in missing)
     newline = "" if draft.endswith("\n") else "\n"

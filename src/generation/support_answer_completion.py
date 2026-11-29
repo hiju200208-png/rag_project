@@ -3,6 +3,7 @@ import re
 from decimal import Decimal
 
 from src.common.model_codes import recognition
+from src.generation.copy_batches import multiple_copy_limit
 from src.generation.derived_reasoning import _eligible, _fmt
 
 _REF = re.compile(r"\[(?:MAN|BRO|QSG)-[^\[\]\s]+#p\d+#\d+\]")
@@ -184,7 +185,7 @@ def copy_count_source(question, models, text, chunks, candidates):
         return None
     return _only(c for c in candidates if f"[{c.chunk_id}]" == spec_ref and _same_manual(c, step, model)
                  and c.chunk_type == "table_row" and (c.section or "").endswith("› 복사 사양")
-                 and re.search(rf"^다중 복사:\s*최대 {claim['copies']}매 스택/정렬$", c.text, re.M))
+                 and multiple_copy_limit(c) == int(claim["copies"]))
 
 
 def redial_source(question, models, text, chunks, candidates):

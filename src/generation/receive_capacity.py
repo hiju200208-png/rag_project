@@ -18,6 +18,18 @@ _DEFINITION = re.compile(
 )
 _CITATION = re.compile(r"\[MAN-[^\[\]\s]+#p\d+#\d+\]")
 _UNKNOWN = re.compile(r"(?:확정|보장|산정|단정|결정|특정|판단|정할|알|확인).{0,12}(?:없|않|어렵|못)")
+_PAGE_COUNT = re.compile(r"(\d+)\s*(?:매|장|페이지)")
+_ADDITIONAL_ASSERTION = re.compile(
+    r"\b(?:MH|MR|MMR|JBIG|JPEG|ITU-T)\b|[A-Z]+\s*코드|(?:보장|보관|저장)(?:됩니다|합니다|할 수 있)"
+)
+_LIMIT_REFERENCE = re.compile(
+    r"최대\s*(\d+)\s*(?:매|장|페이지)(?:이?라는\s*(?:수치|값|사양|시험 결과))?만으로"
+)
+_MISSING_TEST = re.compile(
+    r"(?:시험|테스트|측정)\s*조건(?:은|이)\s*(?:(?:인용된\s*)?(?:사양|설명서|표)(?:에|에는|에서)\s*)?"
+    r"(?:각주 번호만 있고 조건 내용이 없어\s*)?"
+    r"(?:확인할 수 없|알 수 없|(?:명시|제시)(?:되어 있지 않|되지 않))습니다[.]?"
+)
 
 
 def requested(question, models):
@@ -69,9 +81,11 @@ def repair(question, models, text, evidence, store):
     row, note, count, definition = spec
     cap_ref, note_ref = f"[{row.chunk_id}]", f"[{note.chunk_id}]"
     has_cap = has_note = has_caveat = False
+    kept = []
     for raw in text.splitlines():
         claim = _CITATION.sub("", raw).replace("**", "").strip(" \t-*•")
         if not claim:
+            kept.append(raw)
             continue
         refs = set(_CITATION.findall(raw))
         scope = recognition(claim)
@@ -82,10 +96,20 @@ def repair(question, models, text, evidence, store):
             or (scope.targets and scope.targets != tuple(models))
         ):
             return None
+        if refs == {cap_ref} and _MISSING_TEST.fullmatch(claim):
+            # The row can show just the marker. Its verified footnote supplies the missing definition.
+            continue
+        kept.append(raw)
+        # Exclude only explicit references to the *rated* maximum when screening an actual-use caveat.
+        # Other counts, including a contradictory guarantee later in the same line, stay visible.
+        caveat = _LIMIT_REFERENCE.sub(
+            lambda m: "이 수치만으로" if m[1] == count else m[0], claim
+        )
         if (
             _ACTUAL.search(claim)
             and _UNKNOWN.search(claim)
-            and not re.search(r"\d+\s*(?:매|장|페이지)", claim)
+            and not _PAGE_COUNT.search(caveat)
+            and not _ADDITIONAL_ASSERTION.search(caveat)
         ):
             has_caveat = True
         elif (
@@ -99,7 +123,7 @@ def repair(question, models, text, evidence, store):
         elif (
             cap_ref in refs
             and re.search(r"최대", claim)
-            and re.findall(r"(\d+)\s*(?:매|장|페이지)", claim) == [count]
+            and _PAGE_COUNT.findall(claim) == [count]
             and not re.search(
                 r"아니|않|아닌|없|모르|불명|미확인|보장|반드시|실제|고해상도|도면|전송|송신|복사|"
                 r"테스트|시험|해상도",
@@ -121,6 +145,6 @@ def repair(question, models, text, evidence, store):
         additions.append(
             f"이 시험 조건의 최대치만으로는 조건이 다른 실제 문서의 보관 장수를 확정할 수 없습니다. {note_ref}"
         )
-    if not additions:
+    if not additions and len(kept) == len(text.splitlines()):
         return None
-    return "\n".join([text, *additions]), (row, note)
+    return "\n".join([*kept, *additions]), (row, note)

@@ -126,3 +126,20 @@ def test_cited_lcd_route_is_completed_without_requesting_another_draft(monkeypat
     assert result.answer.startswith(LANG_ROUTE + LANG_REF)
     assert "[기본 설정] 선택 후 OK, [표시 언어] 선택 후 OK" in result.answer
     assert [c.chunk_id for c in result.citations] == [LANGUAGE.chunk_id]
+
+
+def test_arrow_language_route_confirms_choices_in_order_and_keeps_country_caveat():
+    caveat = "일부 국가에서는 LCD 언어 변경 기능을 사용할 수 없습니다." + REF
+    route = "메뉴 (Menu) > [기본 설정] > [표시 언어] > 원하는 언어를 선택하고 OK를 누른 뒤 중지/나가기를 누릅니다." + LANG_REF
+    expected = route.replace("[기본 설정] >", "[기본 설정] > OK >").replace("[표시 언어] >", "[표시 언어] > OK >")
+    qualifier = procedure(LASER, "LCD에서 언어 변경", caveat.removesuffix(REF))
+    sources = [LANGUAGE, qualifier]
+    for before in (route, route.replace("[표시 언어] >", "[표시 언어] > OK >"), expected):
+        draft = before + "\r\n" + caveat
+        assert repair(draft, LANG_QUERY, [LASER], sources) == expected + "\r\n" + caveat
+    complete = route + "\n중간 메뉴에서는 [기본 설정] 선택 후 OK, [표시 언어] 선택 후 OK를 누릅니다." + LANG_REF
+    assert repair(complete, LANG_QUERY, [LASER], sources) == complete
+    for suffix in (" " + caveat, "\nOK를 누르지 마세요." + REF,
+                   "\n" + caveat.replace(REF, " [MAN-UNKNOWN#p4#01]")):
+        assert repair(route + suffix, LANG_QUERY, [LASER], sources) == route + suffix
+    assert repair(route + "\n" + caveat, LANG_QUERY, [LASER], [LANGUAGE, RINGS]) == route + "\n" + caveat

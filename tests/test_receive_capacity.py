@@ -120,3 +120,35 @@ def test_reject_wrong_answer_condition_measure_model_and_unverified_or_cross_edi
     for kw in ({"note_version": "1"}, {"verified_line_error": True}):
         row, _, store, draft = setup(**kw)
         assert receive_capacity.repair(Q, [MODEL], draft, [row], store) is None
+
+
+def test_caveat_can_restate_the_rated_capacity_without_promising_an_actual_count(setup):
+    row, note, store, draft = setup()
+    caveat = (f"최대 321페이지라는 수치만으로 고해상도 도면을 몇 장 보관하는지 정할 수는 없습니다. "
+              f"[{row.chunk_id}]")
+    full, sources = receive_capacity.repair(Q, [MODEL], draft + "\n" + caveat, [row], store)
+    assert caveat in full and "표준 해상도, JBIG 코드" in full
+    assert sources == (row, note) and answer._claims_are_grounded(full, [MODEL], sources, question=Q)
+    assert receive_capacity.repair(Q, [MODEL], full, sources, store) is None
+    for wrong in (
+        caveat.replace("321", "123"),
+        caveat.replace("정할", "55장은 보장되고 나머지는 정할"),
+        caveat.replace(". [", ". 다만 고해상도에서도 최대치를 보장합니다. ["),
+        caveat.replace(". [", ". MMR 방식입니다. ["),
+    ):
+        assert receive_capacity.repair(Q, [MODEL], draft + "\n" + wrong, [row], store) is None
+
+
+def test_replace_only_row_cited_test_condition_refusal_with_verified_footnote(setup):
+    row, note, store, draft = setup()
+    denial = f"시험 조건은 인용된 사양에 각주 번호만 있고 조건 내용이 없어 확인할 수 없습니다. [{row.chunk_id}]"
+    text = draft + "\n" + denial
+    full, sources = receive_capacity.repair(Q, [MODEL], text, [row], store)
+    assert denial not in full and f"표준 해상도, JBIG 코드)입니다. [{note.chunk_id}]" in full
+    assert answer._claims_are_grounded(full, [MODEL], sources, question=Q)
+    for wrong in (
+        denial.replace("인용된 사양에", "MMR 코드로만 측정되며"),
+        denial.replace(". [", ". 용지를 넣으세요. ["),
+        denial.replace(row.chunk_id, note.chunk_id),
+    ):
+        assert receive_capacity.repair(Q, [MODEL], draft + "\n" + wrong, [row, note], store) is None
