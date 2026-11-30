@@ -491,6 +491,15 @@ body:has(.st-key-answer_and_evidence) .block-container {max-width:1280px !import
 """
 
 
+# 단색 프린터 아이콘 (4색 심볼 대신 — 브랜드 자산 사용 권한이 확인되지 않아 일반 아이콘만 쓴다)
+_LOGO_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24">'
+             '<path fill="#0056A6" d="M7 3h10v4H7zM5 8h14a2 2 0 0 1 2 2v6h-3v4H6v-4H3v-6a2 2 0 0 1 2-2zm3 7v3h8v-3z'
+             'M17 10.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></svg>')
+# st.html은 인라인 SVG를 걸러내므로 data URI 이미지로 넣는다
+LOGO = ('<img class="ts-logo-icon" alt="" width="20" height="20" src="data:image/svg+xml;base64,'
+        + __import__("base64").b64encode(_LOGO_SVG.encode()).decode() + '">')
+
+
 def e(s: object) -> str:
     return escape(str(s), quote=True)
 
@@ -502,7 +511,10 @@ def md(s: str) -> str:
     escaped = re.sub(r"`[^`]+`(?:\s*(?:&gt;|→)\s*`[^`]+`)+",
                      r'<span class="ts-menu-path">\g<0></span>', e(s))
     escaped = re.sub(r"`([^`]+)`", r'<span class="ts-menu-token">\1</span>', escaped)
-    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
+    # 짝이 맞지 않아 남은 강조 기호·제목 기호는 화면에 그대로 보이지 않게 지운다
+    escaped = re.sub(r"^#{1,6}\s+", "", escaped.replace("**", ""))
+    return escaped
 
 
 def excerpt_paragraphs(source: str) -> list[str]:
@@ -696,5 +708,139 @@ S7_CSS += """
 <style>
 .ts-step { color:#1f2023; font-size:15px; font-weight:700; margin:22px 0 6px; }
 .ts-step small { color:#80807a; }
+</style>
+"""
+
+
+# ---------------------------------------------------------------- 디자인 시스템 v2 (상담 · S7 공통 토큰)
+# 색은 프로젝트용 제안값이다 (Brother 공식 브랜드 인증값 아님). 블루 = 주요 행동·링크·선택·활성 상태.
+TOKENS_CSS = """
+<style>
+:root {
+  --color-primary:#0056A6; --color-primary-hover:#004584; --color-primary-soft:#EAF2FB;
+  --color-background:#FFFFFF; --color-surface:#F5F7FA; --color-border:#E2E7ED; --color-control-border:#A5B2C1;
+  --color-text-primary:#17212E; --color-text-secondary:#526071; --color-text-muted:#697586;
+  --color-success:#18794E; --color-success-soft:#EDF7F0; --color-warning:#925400; --color-warning-soft:#FFF5E5;
+  --color-error:#B42318; --color-error-soft:#FEF0F0;
+}
+html, body, [data-testid="stAppViewContainer"], button, input, textarea, [role="dialog"] {
+  font-family:"Noto Sans KR","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+}
+.ts-top {gap:8px;}
+.ts-logo-icon {color:var(--color-primary); flex:0 0 20px;}
+.ts-brand {font-size:16px; font-weight:700; color:var(--color-text-primary);}
+</style>
+"""
+
+DESIGN_V2_CSS = TOKENS_CSS + """
+<style>
+/* S1 과업 카드 3×2 + 두 모델 비교 진입점 */
+[class*="st-key-task_"] {border:1px solid var(--color-border); border-radius:8px; padding:12px 14px 14px;
+  background:var(--color-background); transition:border-color 150ms, background-color 150ms;}
+[class*="st-key-task_"]:hover, [class*="st-key-task_"]:has(button:focus-visible) {
+  border-color:var(--color-primary); background:var(--color-primary-soft);}
+[class*="st-key-task_"] button {border:0 !important; background:transparent !important; box-shadow:none !important;
+  justify-content:flex-start !important; padding:0 !important; min-height:32px !important; color:var(--color-text-primary);}
+[class*="st-key-task_"] button > div {justify-content:flex-start !important;}
+[class*="st-key-task_"] button p {font-size:16px !important; font-weight:600 !important;}
+[class*="st-key-task_"] button [data-testid="stIconMaterial"] {color:var(--color-primary); font-size:20px;}
+.ts-task-desc {margin:2px 0 0 28px; font-size:14px; line-height:1.5; color:var(--color-text-secondary);}
+.st-key-compare_entry {background:var(--color-surface); border-radius:8px; padding:12px 16px; margin-top:8px;}
+.ts-compare-desc {margin:0; font-size:14px; line-height:1.55; color:var(--color-text-secondary);}
+.ts-compare-desc strong {color:var(--color-text-primary); margin-right:6px; font-weight:600;}
+@media (max-width:640px) {.ts-task-desc {margin-left:0;}}
+
+/* 대화 말풍선: 검정 대신 연한 블루 (사용자 발화) */
+.ts-user span {background:var(--color-primary-soft); color:var(--color-text-primary); border:1px solid #CFE0F3;
+  border-radius:12px;}
+.ts-ask {border-left-color:var(--color-control-border); color:var(--color-text-secondary);}
+
+/* S3 선택지: 선택 = 블루 테두리 + 연한 배경 + 체크 상태 */
+[class*="st-key-card"] div[role="radiogroup"] label {border-color:var(--color-border); min-height:44px;
+  transition:border-color 150ms, background-color 150ms;}
+[class*="st-key-card"] div[role="radiogroup"] label:hover {border-color:var(--color-control-border);}
+[class*="st-key-card"] div[role="radiogroup"] label:has(input:checked) {
+  border:1px solid var(--color-primary) !important; background:var(--color-primary-soft);}
+.ts-chip {background:var(--color-surface); color:var(--color-text-primary);}
+
+/* S2 모델 목록: 선택 = 블루 */
+[class*="st-key-mrow_"][class*="_sel"] button {color:var(--color-primary) !important;}
+[class*="st-key-mrow_"][class*="_sel"] button p {font-weight:700;}
+
+/* S5 답변: 근거 버튼은 작은 보조 버튼 (36px). 글 길이와 상관없이 항상 오른쪽 같은 열에 둔다 */
+[class*="st-key-answer_"] {align-items:flex-start; flex-wrap:nowrap !important;}
+[class*="st-key-answer_"] > :first-child {flex:1 1 auto !important; min-width:0;}
+[class*="st-key-answer_"] > :not(:first-child) {flex:0 0 auto !important; padding-top:2px;}
+@media (max-width:640px) {[class*="st-key-answer_"] {flex-wrap:wrap !important;}}
+[data-testid="stMain"]:has(.st-key-topbar) [class*="st-key-ref_"] button {min-height:36px !important;
+  padding:4px 10px; border-color:var(--color-control-border); color:var(--color-primary);}
+.st-key-answer_lead {background:var(--color-surface);}
+.ts-answer-marker {color:var(--color-primary); background:var(--color-primary-soft);}
+.ts-guided-count {font-size:14px; font-weight:600; color:var(--color-text-secondary); margin:0;}
+
+/* 버튼형 탭(단일/비교 · 제품 유형 · 안내 읽는 방식): 선택 = 연한 블루 + 블루 글자, 회색 쓰지 않음 */
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) [data-testid="stButtonGroup"] button {
+  background:#fff; color:var(--color-text-secondary); border-color:var(--color-border); box-shadow:none;}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) [data-testid="stButtonGroup"] button:hover {
+  background:var(--color-surface);}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) [data-testid="stButtonGroup"] button[aria-checked="true"] {
+  background:var(--color-primary-soft) !important; border-color:var(--color-primary) !important; position:relative; z-index:1;}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) [data-testid="stButtonGroup"] button[aria-checked="true"] p {
+  color:var(--color-primary) !important; font-weight:600;}
+
+/* 예시 바꾸기 확인: 한 줄 안내 + 가로 버튼 */
+.st-key-replace_example {background:var(--color-warning-soft); border-radius:8px; padding:8px 12px; margin-top:8px;}
+.ts-replace-q {margin:0; font-size:14px; color:var(--color-warning);}
+
+/* 미해결 후속: 다시 물을 질문은 인용 박스로, 버튼은 짧게 */
+.ts-requery {margin:8px 0; padding:10px 14px; border-left:3px solid var(--color-primary); background:var(--color-surface);
+  border-radius:0 8px 8px 0; font-size:15px; line-height:1.6; color:var(--color-text-primary); text-align:left;}
+
+/* 답변 준비 중: 이전 화면(홈 카드·입력창)의 빈 틀이 남지 않게 숨긴다 */
+[data-testid="stMain"]:has(.ts-wait-status) :is(.st-key-examples, .st-key-compare_entry, .st-key-askcard,
+  .st-key-replace_example, [class*="st-key-task_"], .ts-foot, .ts-h1, .ts-sub, .ts-task-heading) {display:none !important;}
+[data-testid="stMain"]:has(.ts-wait-status) [data-testid="stElementContainer"]:has(> [data-stale="true"]) {display:none !important;}
+
+/* S6 근거 패널 */
+.ts-evidence-context h3 {font-size:17px; line-height:1.45;}
+.ts-evidence-section {font-size:14px; line-height:1.5; color:var(--color-text-secondary); margin:2px 0 0 !important;}
+.ts-evidence-page {font-size:14px; color:var(--color-text-primary); font-weight:600; margin:4px 0 0 !important;}
+.ts-mpill {border-color:var(--color-border);}
+.ts-mpill.me {border:1px solid var(--color-primary); background:var(--color-primary-soft); color:var(--color-primary);}
+.ts-evidence-verdict {font-size:13px; color:var(--color-text-secondary); margin:6px 0 0;}
+.ts-evidence-verdict.ok {color:var(--color-success);}
+.ts-evidence-verdict.ok::before {content:"✓ ";}
+</style>
+"""
+
+S7_V2_CSS = TOKENS_CSS + """
+<style>
+/* S7: 고객 화면과 같은 블루·글꼴. 활성 메뉴·선택은 검정 대신 블루 */
+.ts-pill.s7-internal {margin-left:8px; border:1px solid var(--color-primary); color:var(--color-primary);
+  font-weight:600; border-radius:6px;}
+.ts-pill.s7-internal small {color:var(--color-text-secondary);}
+[data-testid="stButtonGroup"] button[aria-checked="true"] {background:var(--color-primary) !important;
+  border-color:var(--color-primary) !important;}
+[data-testid="stButtonGroup"] button:not([aria-checked="true"]):hover {background:var(--color-primary-soft);}
+.st-key-s7menu [data-testid="stButtonGroup"] button {min-height:44px;}
+.stButton button[data-testid="stBaseButton-primary"] {background:var(--color-primary); border-color:var(--color-primary);}
+.stButton button[data-testid="stBaseButton-primary"]:hover:not(:disabled) {background:var(--color-primary-hover);
+  border-color:var(--color-primary-hover);}
+:is(button,a,input,textarea,summary):focus-visible {outline:2px solid var(--color-primary); outline-offset:2px;}
+.ts-cond {background:var(--color-surface);}
+.s7-today {border-left-color:var(--color-primary);}
+.s7-table th {background:var(--color-surface); color:var(--color-text-secondary); border-bottom-color:var(--color-border);}
+.s7-table td {border-bottom-color:var(--color-border);}
+.s7-tablewrap, .s7-stats, .s7-roles, .s7-steps, .ts-todos {border-color:var(--color-border);}
+.s7-stat {border-color:var(--color-border);}
+.s7-muted, .s7-stat span, .s7-stat small, .s7-kv > span {color:var(--color-text-muted);}
+.s7-note {color:var(--color-text-secondary);}
+.s7-role.me {background:var(--color-primary-soft); box-shadow:inset 3px 0 0 var(--color-primary);}
+.s7-tag.new {background:var(--color-primary-soft); color:var(--color-primary);}
+.s7-tag.ok, .ts-badge.done, .ts-verdict.pass {background:var(--color-success-soft); color:var(--color-success);}
+.s7-tag.bad, .ts-badge.todo, .ts-verdict.fail {background:var(--color-error-soft); color:var(--color-error);}
+.s7-tag.warn, .s7-tag.up, .ts-verdict.warn {background:var(--color-warning-soft); color:var(--color-warning);}
+.s7-empty {border-color:var(--color-control-border); color:var(--color-text-muted);}
+.ts-sec small {font-size:13px;}
 </style>
 """

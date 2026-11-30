@@ -56,8 +56,8 @@ CONSULT_PAGE = None  # app_local이 넣는다 (st.Page)
 def _header() -> tuple[W.DateProfile, str, str]:
     """공통 상단 (한 줄 바 + 한 줄 설정). 평가 날짜는 공지·채점 규칙·허용 자료만 정한다 — 출제 프로필과는 별개."""
     with st.container(key="topbar", horizontal=True, vertical_alignment="center"):
-        st.html('<div class="ts-top"><span class="ts-logo"></span><span class="ts-brand">Brother 기술지원 도우미</span>'
-                '<span class="ts-pill" style="margin-left:6px">S7 팀 검증<small>YG920 내부 전용 · 점수는 자체 추정</small></span></div>',
+        st.html(f'<div class="ts-top">{Y.LOGO}<span class="ts-brand">S7 품질 유지보수 시스템</span>'
+                '<span class="ts-pill s7-internal">팀 내부 전용<small>점수는 자체 추정 · 공식 성적과 별도</small></span></div>',
                 width="content")
         st.space("stretch")
         with st.container(key="s7link", width="content"):
@@ -608,7 +608,7 @@ def _tab_logs() -> None:
 def render() -> None:
     from src.ui import s7_pages as PG
 
-    st.html(Y.S7_CSS)
+    st.html(Y.S7_CSS + Y.S7_V2_CSS)
     p, person, endpoint = _header()
     if "s7_goto" in S:  # 다른 메뉴에서 넘어올 때 (예: 실패 문항 재시험 → 평가 실행)
         S["s7_menu"] = S.pop("s7_goto")

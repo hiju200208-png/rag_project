@@ -903,13 +903,25 @@ def page_results(p: W.DateProfile, person: str) -> None:
         st.html('<div class="ts-sec">추론 유형별 정답률</div>')
         st.dataframe(pd.DataFrame([{"추론 유형": t, "문항": k, "정답": rt_ok[t], "정답률": _pct(rt_ok[t] / k)}
                                    for t, k in rt.most_common()]), hide_index=True, use_container_width=True)
-    st.html('<div class="ts-sec">문항별 결과 · 오류 분류</div>')
-    t1, t2, _ = st.columns([1, 1.4, 1.6])
-    only_fail = t1.toggle("실패 문항만", value=True, key="res_only_fail")
-    only_mine = t2.toggle(f"{W.PEOPLE[person]} 우선 확인 영역만", value=False, key="res_only_mine")
+    failed = [r["query_id"] for r, f in zip(rows, findings, strict=True) if f.outcome not in ("정답", "거부 OK")]
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.html(f'<div class="ts-sec">문항별 결과 · 실패 원인 분석 <small class="s7-muted">전체 {len(rows)} · '
+                f'실패 {len(failed)}</small></div>', width="content")
+        st.space("stretch")
+        # 실제 동작은 '평가 실행' 메뉴에 실패 문항을 담아 이동하는 것 — 유료 호출은 그 화면의 사전 검사·비용 동의 뒤에만
+        retest = bool(failed) and st.button(f"실패 {len(failed)}문항 재시험 준비", type="primary",
+                                            icon=":material/replay:", key="res_retest",
+                                            help="평가 실행 메뉴로 실패 문항을 담아 이동해요. 실제 호출은 사전 검사·비용 동의 후 실행할 때만 일어나요.")
     out_kind = {"정답": "ok", "거부 OK": "ok", "부분": "warn", "정답 (근거 0)": "warn", "오답": "bad", "부당 거부": "bad",
                 "근거 없는 단정": "bad", "기술 오류": "bad", "계약 위반": "bad"}
-    data = []
+    all_tags = sorted({t for r in rows for t, _ in tags[r["query_id"]]})
+    t1, t2, t3, t4 = st.columns([1, 1.3, 1.3, 1.3])
+    only_fail = t1.toggle("실패·검토 문항만", value=True, key="res_only_fail")
+    only_mine = t1.toggle(f"{W.PEOPLE[person]} 우선 확인 영역만", value=False, key="res_only_mine")
+    pick_out = t2.multiselect("결과", list(out_kind), key="res_outcome", placeholder="모든 결과")
+    pick_tag = t3.multiselect("오류 분류", all_tags, key="res_tag", placeholder="모든 오류 분류")
+    needle = t4.text_input("문항 검색", key="res_search", placeholder="문항 ID·유형·질문").strip().lower()
+    data, shown_ids = [], []
     for r, f in zip(rows, findings, strict=True):
         tg = tags[r["query_id"]]
         areas = {O.FAILURE_TAXONOMY[t][1] for t, _ in tg if t in O.FAILURE_TAXONOMY}
@@ -917,6 +929,13 @@ def page_results(p: W.DateProfile, person: str) -> None:
             continue
         if only_mine and person not in areas and f.primary != person:
             continue
+        if pick_out and f.outcome not in pick_out:
+            continue
+        if pick_tag and not {t for t, _ in tg} & set(pick_tag):
+            continue
+        if needle and needle not in " ".join(str(r.get(k) or "") for k in ("query_id", "type", "question")).lower():
+            continue
+        shown_ids.append(r["query_id"])
         cls = "".join(_tag(t, "part") + " " for t, sure in tg if sure) + "".join(
             f'<span class="s7-muted">{Y.e(t)}?</span> ' for t, sure in tg if not sure)
         grp = f' · 근거 그룹 {r["_groups_hit"]}/{r["_groups_total"]}' if r["_groups_total"] else ""
@@ -925,15 +944,19 @@ def page_results(p: W.DateProfile, person: str) -> None:
                      _tag(f.outcome, out_kind.get(f.outcome, "unk")), cls or '<span class="s7-muted">-</span>',
                      f'{Y.e(f.verdict)}<div class="s7-muted">{Y.e(f.cause)}</div>' if f.cause else Y.e(f.verdict),
                      Y.e(", ".join(sorted(W.PEOPLE.get(a, a) for a in areas | ({f.primary} if f.primary else set()))) or "-")])
+    page_size = 20
+    pages = max(1, -(-len(data) // page_size))
     if data:
-        st.html(_table(["문항", "결과", "오류 분류 (? = 사람 검토 후보)", "원인 판정", "우선 확인"], data,
-                       widths=("130px", "96px", "26%", "", "96px")))
+        page = 1
+        if pages > 1:
+            page = st.number_input(f"쪽 (전체 {pages}쪽 · 조건에 맞는 {len(data)}문항)", 1, pages, 1, key="res_page")
+        st.html(_table(["문항", "결과", "오류 분류 (? = 사람 검토 후보)", "원인 판정", "우선 확인"],
+                       data[(page - 1) * page_size:page * page_size], widths=("130px", "96px", "26%", "", "96px")))
     else:
-        st.html('<div class="s7-empty">조건에 맞는 문항이 없어요.</div>')
-    st.caption("자동 판별 = 응답·채점으로 확정되는 상태. 사람 검토 후보 = 원문 대조가 필요한 원인 (산술·조건·결론·모델 값 교환 등). "
-               "우선 확인 영역은 담당 영역 연결일 뿐 개인 책임 판정이 아니에요.")
-    failed = [r["query_id"] for r, f in zip(rows, findings, strict=True) if f.outcome not in ("정답", "거부 OK")]
-    if failed and st.button(f"실패 {len(failed)}문항 바로 재시험", type="primary"):
+        st.html('<div class="s7-empty">조건에 맞는 문항이 없어요. 필터를 줄여 보세요.</div>')
+    st.caption("자동 판별 = 응답·채점으로 확정되는 상태. 사람 검토 후보(?) = 원문 대조가 필요한 원인 (산술·조건·결론·모델 값 교환 등). "
+               "우선 확인 영역은 담당 영역 연결일 뿐 개인 책임 판정이 아니에요. 필터는 화면 표시만 바꾸고 결과 기록은 그대로예요.")
+    if retest:
         src_q = _run_questions(run, qmap)
         qs = [src_q[i] for i in failed if i in src_q]
         S["s7_selection"] = {"name": f"재시험 · {W.run_label(run)} 실패 {len(qs)}", "qs": qs, "how": "실패 문항",
@@ -941,7 +964,8 @@ def page_results(p: W.DateProfile, person: str) -> None:
         S["s7_purpose"] = "실패 문항 재시험"
         goto("평가 실행")
 
-    pick = P._select(st, "문항 상세", [r["query_id"] for r in rows], key="res_q")
+    detail_ids = shown_ids or [r["query_id"] for r in rows]
+    pick = P._select(st, "문항 상세 (위 필터 결과에서 선택)", detail_ids, key="res_q")
     row = next(r for r in rows if r["query_id"] == pick)
     q = qmap.get(pick) or {}
     a, b = st.columns(2)

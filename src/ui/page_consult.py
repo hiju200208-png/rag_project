@@ -54,8 +54,7 @@ def _reset_consult(keep_draft: bool = False) -> None:
 def _topbar() -> None:
     # 가로 컨테이너: 좁은 화면에서도 로고와 메뉴가 한 줄 (st.columns는 640px 아래에서 세로로 쌓인다)
     with st.container(key="topbar", horizontal=True, vertical_alignment="center"):
-        st.html('<div class="ts-top"><span class="ts-logo" aria-hidden="true"></span>'
-                f'<span class="ts-brand">{Y.e(T.APP_TITLE)}</span></div>', width="content")
+        st.html(f'<div class="ts-top">{Y.LOGO}<span class="ts-brand">{Y.e(T.APP_TITLE)}</span></div>', width="content")
         st.space("stretch")
         with st.container(key="topnav", horizontal=True, width="content", gap="small"):
             if st.button(T.NEW_CONSULT, key="nav_new"):
@@ -209,18 +208,27 @@ def _render_start() -> None:
     if question_models and S.selected_model and S.selected_model not in question_models:
         st.html(f'<p class="ts-hint">질문에 적힌 모델 · {Y.e(", ".join(question_models))}</p>')
     st.html('<h2 class="ts-task-heading">어떤 문제가 있나요?</h2>')
-    with st.container(key="examples", horizontal=True, gap="small"):
-        icons = ("print", "description", "wifi", "document_scanner", "water_drop", "info")
-        for (label, q), icon in zip(T.S1_EXAMPLES.items(), icons, strict=True):
-            st.button(label, icon=f":material/{icon}:", on_click=_preview_example, args=(q,))
-        compare = st.button("두 모델 비교", icon=":material/compare_arrows:")
+    icons = ("print", "description", "wifi", "document_scanner", "water_drop", "info")
+    tasks = list(zip(T.S1_EXAMPLES.items(), icons, strict=True))
+    with st.container(key="examples", gap="small"):
+        for row in range(0, len(tasks), 3):
+            for slot, ((label, q), icon) in zip(st.columns(3, gap="small"), tasks[row:row + 3]):
+                with slot, st.container(key=f"task_{icon}", gap=None):
+                    st.button(label, icon=f":material/{icon}:", on_click=_preview_example, args=(q,),
+                              width="stretch", key=f"taskbtn{icon}")
+                    st.html(f'<p class="ts-task-desc">{Y.e(T.S1_TASK_DESC[label])}</p>')
+    with st.container(key="compare_entry", horizontal=True, vertical_alignment="center", gap="small"):
+        st.html(f'<p class="ts-compare-desc"><strong>{Y.e(T.S1_COMPARE)}</strong> {Y.e(T.S1_COMPARE_DESC)}</p>',
+                width="stretch")
+        compare = st.button(T.S1_COMPARE, icon=":material/compare_arrows:", key="compare_open")
     if S.get("example_pending"):
-        with st.container(key="replace_example"):
-            st.caption("작성 중인 질문이 있어요. 예시 질문으로 바꿀까요?")
-            st.button("예시로 바꾸기", on_click=_fill, args=(S.example_pending,))
+        with st.container(key="replace_example", horizontal=True, vertical_alignment="center", gap="small"):
+            st.html('<p class="ts-replace-q">작성 중인 질문이 있어요. 예시 질문으로 바꿀까요?</p>', width="content")
+            st.space("stretch")
             if st.button("작성 중인 질문 유지"):
                 S.pop("example_pending", None)
                 st.rerun()
+            st.button("예시로 바꾸기", on_click=_fill, args=(S.example_pending,), type="primary")
     st.html(f'<div class="ts-foot">{Y.e(C.scope_text()[0])}</div>')
     if model_clicked:
         _open_model_dialog(text)
@@ -476,6 +484,9 @@ def _comparison_groups(
         model_only = re.fullmatch(r"([A-Z0-9]+-[A-Z0-9]+)\s*[:：]\s*(.+)", text)
         if item:
             title, owners, detail = item.groups()
+            # "DCP-T530DW — 화면: …"처럼 모델이 앞에 오는 줄도 같은 표로 (항목·모델 순서만 바꾼다)
+            if owners.strip() not in models and title.strip() in models:
+                title, owners = owners, title
         elif model_only and model_only[1] in models:
             owners, detail = model_only.groups()
             title = "모델별 안내"
@@ -676,25 +687,37 @@ def _render_result() -> None:
                         alternatives.append((i, title))
                         break
         main_end = alternatives[0][0] if alternatives else len(rest)
-        paths = _numbered_paths([lead, *rest]) if lead and offers_resolution else []
+        plan = (C.guide_plan([lead, *rest[:main_end]])
+                if lead and offers_resolution and not alternatives and not groups else None)
         if groups:
             notes = _render_comparison(groups, models, notes)
             if notes:
                 st.markdown("### 추가 설명")
                 for i, ln in enumerate(notes):
                     _answer_line(ln, f"compare_note_{i}", roles)
-        elif paths:
-            alternatives = []
+        elif plan:
+            paths, outro = plan
+            multi = len(paths) > 1
             mode = st.segmented_control(T.S5_PROCEDURE_MODE, (T.S5_ALL_STEPS, T.S5_GUIDED_STEPS),
                                         default=T.S5_ALL_STEPS, required=True, key="procedure_mode")
-            for i, (intro, steps) in enumerate(paths):
-                for j, ln in enumerate(intro):
+            guided = mode == T.S5_GUIDED_STEPS
+            # 단계별 모드: 번호 없는 공식 주의 문구만 위에 모아 보이고, 번호 단계는 제 차례에 보인다
+            safety = [ln for ln in outro if _SAFETY_COPY.search(ln.text)] if guided else []
+            for i, path in enumerate(paths):
+                for j, ln in enumerate(path.intro):
                     _answer_line(ln, f"path_intro_{i}_{j}", roles)
-                if mode == T.S5_GUIDED_STEPS:
-                    _guided_procedure(steps, roles, i)
+                if guided:
+                    notes_safety = [n for group in path.notes.values() for n in group if _SAFETY_COPY.search(n.text)]
+                    _guided_procedure(path.steps, roles, i if multi else None, path.notes, [*safety, *notes_safety])
                 else:
-                    for j, ln in enumerate(steps):
-                        _answer_line(ln, f"path_step_{i}_{j}", roles)
+                    for j, ln in enumerate(path.steps):
+                        _answer_line(ln, f"path_step_{i}_{j}", roles,
+                                     T.S5_LEAD[atype] if not multi and j == 0 else "")
+                        for k, note in enumerate(path.notes.get(j, [])):
+                            _answer_line(note, f"path_note_{i}_{j}_{k}", roles)
+            for j, ln in enumerate(outro):
+                if ln not in safety:
+                    _answer_line(ln, f"path_outro_{j}", roles)
         elif lead:
             procedure = [lead, *rest[:main_end]]
             start = next((i for i, ln in enumerate(procedure) if ln.no is not None), len(procedure))
@@ -744,9 +767,9 @@ def _render_result() -> None:
                     _ask_again(f"{models[0]} " if len(models) == 1 else "")
                     st.rerun()
             elif offers_resolution:
-                if st.button(T.S5_SOLVED):
+                if st.button(T.S5_SOLVED, type="primary", icon=":material/check_circle:", key="fb_solved"):
                     S.feedback = "solved"
-                if st.button(T.S5_NOT_SOLVED):
+                if st.button(T.S5_NOT_SOLVED, icon=":material/help:", key="fb_not"):
                     S.feedback = "not"
     if offers_resolution and S.get("feedback") == "solved":
         st.html(f'<div class="ts-resolved" role="status">{Y.e(T.S5_THANKS)}</div>')
@@ -755,34 +778,26 @@ def _render_result() -> None:
     _followup_bar(models, atype)
 
 
-def _numbered_paths(lines: list[C.AnswerLine]) -> list[tuple[list[C.AnswerLine], list[C.AnswerLine]]]:
-    paths = []
-    intro, steps = [], []
-    for line in lines:
-        if line.no is None:
-            if steps:
-                paths.append((intro, steps))
-                intro, steps = [], []
-            intro.append(line)
-        else:
-            steps.append(line)
-    paths.append((intro, steps))
-    return paths if len(paths) > 1 and all(heading and C.can_guide_steps(run) for heading, run in paths) else []
-
-
-def _guided_procedure(steps: list[C.AnswerLine], roles: list[str], path: int | None = None) -> None:
+def _guided_procedure(steps: list[C.AnswerLine], roles: list[str], path: int | None = None,
+                      notes: dict[int, list[C.AnswerLine]] | None = None,
+                      cautions: list[C.AnswerLine] | None = None) -> None:
     key = "guide_step" if path is None else f"guide_step_{path}"
     positions = S if path is None else S.setdefault("guide_paths", {})
     index = min(positions.get(key, 0), len(steps) - 1)
     step = steps[index]
     with st.container(key="guided_procedure" if path is None else f"guided_procedure_{path}"):
-        cautions = [ln for ln in steps if ln is not step and _SAFETY_COPY.search(ln.text)]
+        # 다른 단계에 있는 주의 문구도 함께 보이되, 번호를 떼서 '지금 할 단계'와 헷갈리지 않게 한다
+        cautions = [*(cautions or []), *(C.AnswerLine(ln.text, ln.refs) for ln in steps
+                                         if ln is not step and _SAFETY_COPY.search(ln.text))]
         if cautions:
             st.markdown(f"**{T.S5_GUIDED_CAUTION}**")
-            for ln in cautions:
-                _answer_line(ln, f"{key}_caution_{ln.no}", roles)
+            for k, ln in enumerate(cautions):
+                _answer_line(ln, f"{key}_caution_{k}", roles)
         st.caption(f"전체 {len(steps)}단계 중 {index + 1}단계")
+        st.progress((index + 1) / len(steps))
         _answer_line(step, f"{key}_line_{index}", roles, T.S5_LEAD["how_to"] if index == 0 else "")
+        for k, note in enumerate((notes or {}).get(index, [])):
+            _answer_line(note, f"{key}_note_{index}_{k}", roles)
         with st.container(horizontal=True, gap="small"):
             if st.button("이전 단계", key=f"{key}_prev", disabled=index == 0, icon=":material/arrow_back:"):
                 positions[key] = index - 1
@@ -819,18 +834,20 @@ def _panel() -> None:
         source_kind = C.source_kind(c.document_id)
         if source_kind:
             page = f"{Y.e(source_kind)} · {page}"
-        head = (f'<h3>{Y.e(c.document_title or c.document_id)}</h3>'
-                f'<p>{page}</p>')
+        # 정보 위계: 문서명 → 관련 절 → PDF·인쇄 쪽 → 적용 모델 → 원문 발췌 → PDF 열기
+        section = f'<p class="ts-evidence-section">{Y.e(c.section)}</p>' if c.section else ""
+        head = (f'<h3>{Y.e(c.document_title or c.document_id)}</h3>{section}'
+                f'<p class="ts-evidence-page">{page}</p>')
         st.html(f'<div class="ts-evidence-context">{head}</div>')
+        if pills:
+            mine_hit = any(m in mine for m in c.applicable_models)
+            verdict = ("선택한 모델에 해당하는 내용이에요." if mine_hit else
+                       "선택한 모델이 이 적용 모델 목록에 없어요." if mine else "")
+            st.html(f'<div class="ts-evidence-meta"><div><div class="ts-evidence-meta-label">{Y.e(T.S6_MODELS)}</div>'
+                    f'<div class="ts-evidence-models">{pills}</div>'
+                    + (f'<p class="ts-evidence-verdict{" ok" if mine_hit else ""}">{Y.e(verdict)}</p>' if verdict else "")
+                    + '</div></div>')
         link = C.pdf_link(c.source_url, c.pdf_page)
-        if link:
-            st.link_button("공식 PDF 열기", link, icon=":material/open_in_new:")
-        if c.pdf_page and _local_preview_allowed() and st.checkbox("PDF 원본 페이지 미리보기", key=f"preview_{idx}"):
-            image = C.preview_pdf_page(c.document_id, c.pdf_page)
-            if image:
-                st.image(image, caption=f"공식 PDF {c.pdf_page}쪽 · 로컬 원본 이미지", width="stretch")
-            else:
-                st.caption("로컬 PDF에서 이 쪽을 열 수 없어요. 공식 PDF 링크에서 확인해 주세요.")
         try:
             text = get_chunks([c.chunk_id])[0].text
             paragraphs = Y.excerpt_paragraphs(text)
@@ -841,7 +858,7 @@ def _panel() -> None:
                           for i, paragraph in enumerate(sentences) for j, sentence in enumerate(paragraph)]
                 best, row, column = max(scores, key=lambda match: match[0])
                 focused = S.get("panel_line") is not None and best >= 2
-                with st.expander("설명서 발췌 보기", expanded=focused):
+                with st.expander("설명서 발췌 보기 · 텍스트 원문", expanded=True):
                     body = []
                     for i, paragraph in enumerate(sentences):
                         rendered = []
@@ -865,13 +882,15 @@ def _panel() -> None:
         except Exception as e:  # noqa: BLE001 - 원문 발췌는 보조. 실패해도 출처 정보는 보인다
             st.caption("이 화면에서 발췌를 열 수 없어요. 공식 PDF에서 해당 쪽을 확인해 주세요."
                        if link else "이 화면에서 설명서 발췌를 열 수 없어요.")
-        if pills or c.section:
-            with st.expander("내 모델이 해당하는지 확인"):
-                models_html = (f'<div><div class="ts-evidence-meta-label">{Y.e(T.S6_MODELS)}</div>'
-                               f'<div class="ts-evidence-models">{pills}</div></div>') if pills else ""
-                section_html = (f'<div><div class="ts-evidence-meta-label">설명서 위치</div>'
-                                f'<div class="ts-evidence-context">{Y.e(c.section)}</div></div>') if c.section else ""
-                st.html(f'<div class="ts-evidence-meta">{models_html}{section_html}</div>')
+        if link:
+            st.link_button("공식 PDF 열기", link, icon=":material/open_in_new:")
+        if c.pdf_page and _local_preview_allowed() and st.checkbox("PDF 원본 페이지 미리보기 · 이미지", key=f"preview_{idx}"):
+            image = C.preview_pdf_page(c.document_id, c.pdf_page)
+            if image:
+                st.image(image, caption=f"공식 PDF {c.pdf_page}쪽 · 로컬 원본 페이지 이미지 (위 발췌는 텍스트 원문)",
+                         width="stretch")
+            else:
+                st.caption("로컬 PDF에서 이 쪽을 열 수 없어요. 공식 PDF 링크에서 확인해 주세요.")
         if len(r.citations) > 1:
             with st.expander("답변에 참고한 다른 부분"):
                 with st.container(horizontal=True, gap="small"):
@@ -900,7 +919,8 @@ def _not_solved(models: list[str], lines: list[C.AnswerLine]) -> None:
         if pick == T.S5P_OPTIONS[0]:
             msg = S.cond.values.get("lcd_message", "같은")
             q = T.S5P_MESSAGE_Q.format(model=model, message=msg)
-            st.button(f"“{q}” 로 다시 질문", on_click=_ask_again, args=(q,))
+            st.html(f'<blockquote class="ts-requery">{Y.e(q)}</blockquote>')
+            st.button("이 질문으로 다시 묻기", on_click=_ask_again, args=(q,), type="primary", icon=":material/replay:")
         elif pick == T.S5P_OPTIONS[1] and lines:
             step = st.selectbox(T.S5P_STEP_PICK, [ln.text for ln in lines], filter_mode=None)
             st.button("이 부분으로 다시 질문", on_click=_ask_again, args=(T.S5P_STEP_Q.format(model=model, step=step),))
@@ -959,7 +979,7 @@ def _followup_bar(models: list[str], atype: str | None = None) -> None:
 def render() -> None:
     _init()
     st.html("<script>document.documentElement.lang = 'ko';</script>", unsafe_allow_javascript=True)
-    st.html(Y.CSS + Y.CONSULT_REDESIGN_CSS)
+    st.html(Y.CSS + Y.CONSULT_REDESIGN_CSS + Y.DESIGN_V2_CSS)
     _topbar()
     stage = S.stage
     if stage == "start":
