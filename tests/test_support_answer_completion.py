@@ -19,6 +19,26 @@ def chunk(section, text, page=3, kind="table_row", doc="BRO-FIXTURE", model=MODE
                            applicable_models=[model], source_url="https://example.invalid/fixture", chunk_type=kind)
 
 
+def test_fills_cited_keystroke_between_copy_and_layout_without_touching_other_steps():
+    question = f"{MODEL}에서 양면 복사를 실행하는 순서를 알고 싶어요."
+    source = chunk("양면 복사 › " + MODEL,
+                   "2. (복사)를 누릅니다.\n3. 다이얼 패드를 사용하여 매수를 입력합니다.\n"
+                   "5. [양면 복사] 옵션을 선택합니다. OK를 누릅니다. [양면⇒양면]을 선택합니다.",
+                   doc="MAN-FIXTURE", kind="procedure")
+    menu = f"시작 전에 [복사] → [양면 복사] → [양면⇒양면] 순서로 선택합니다. [{source.chunk_id}]"
+    other_step = f"문서의 다음 면을 유리에 놓습니다. [{source.chunk_id}]"
+    text = menu + "\n" + other_step
+    fixed, sources = repair(question, [MODEL], text, [source], [source])
+    assert sources == [source] and fixed.endswith(other_step)
+    assert fixed.index("복사 매수를 입력") < fixed.index("[양면 복사]")
+    assert repair(question, [MODEL], fixed, [source], [source]) is None
+    assert repair(question.replace("실행하는", "매수 입력을 제외한"), [MODEL], text, [source], [source]) is None
+    for section, excerpt in (("양면 복사 › 다른모델", source.text),
+                             (source.section, source.text.replace("매수를 입력합니다", "확인을 누릅니다"))):
+        other = chunk(section, excerpt, doc="MAN-FIXTURE", kind="procedure")
+        assert repair(question, [MODEL], text, [other], [other]) is None
+
+
 def test_direct_standard_binds_to_the_requested_band_and_direct_column():
     spec = chunk("사양 › 지원되는 프로토콜 및 보안 기능",
                  "무선 LAN (2.4GHz) IEEE 802.11b/g/n(인프라 모드), IEEE 802.11g/n(Wi-Fi Direct) "

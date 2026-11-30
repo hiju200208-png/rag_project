@@ -2627,9 +2627,11 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
             from src.generation import (
                 borderless_limits,
+                driver_duplex_finish,
                 lock_settings,
                 manual_limits,
                 operator_guidance,
+                pickup_roller,
                 receive_capacity,
                 support_answer_completion,
                 tad_setup,
@@ -2641,6 +2643,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             comparison = timing_comparison.repair(question, requested_models, text, chunks)
             if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
                 text, evidence = comparison, chunks
+            cleaned = pickup_roller.repair_cited_action(question, requested_models, text, evidence)
+            if cleaned and _claims_are_grounded(cleaned, requested_models, evidence, question=question):
+                text = cleaned
             if loading_face:
                 corroborated = loading_face.corroborate(question, text, runtime.store().all())
                 if corroborated:
@@ -2668,6 +2673,13 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         if proved and len(_within_runner_pages(proved)) == len(proved):
                             text, evidence = repaired, sources
                             break
+            finish = driver_duplex_finish.repair(question, requested_models, text, evidence, ranked[:20])
+            if finish is not None:
+                body, sources = finish
+                cited = _cited_chunks(body, sources)
+                if (cited and len(_within_runner_pages(cited)) == len(cited)
+                        and _claims_are_grounded(body, requested_models, sources, question=question)):
+                    text, evidence = body, sources
         cited = _cited_chunks(text, evidence)
         runner_chunks = _within_runner_pages(cited)
         if integration.enabled():
@@ -2823,15 +2835,20 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
     if GENERATION.get("rev6_coverage_context"):
         from src.generation import (
-            admin_password_reset, eco_backlight, nup_layout_limits, pickup_roller, print_history, wlan_report,
+            admin_password_reset, driver_saving_options, eco_backlight, firmware_version_menus,
+            nup_layout_limits, pickup_roller, print_history, wlan_key_edit, wlan_report,
         )
         from src.retrieval import runtime
 
-        for procedure in (admin_password_reset, pickup_roller, nup_layout_limits, eco_backlight):
+        for procedure in (admin_password_reset, pickup_roller, nup_layout_limits, eco_backlight,
+                          driver_saving_options, firmware_version_menus, wlan_key_edit):
             if procedure.requested(question, requested_models):
                 proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
                 if proof is not None:
                     body, sources = proof
+                    if (procedure is firmware_version_menus
+                            and procedure.covers_draft(reply.text, requested_models, sources)):
+                        continue
                     if _claims_are_grounded(body, requested_models, sources, question=question):
                         return result_with_citations(body, sources, Status.ANSWERED)
         wireless = wlan_report.touchscreen_setup(question, requested_models, ranked)

@@ -1,7 +1,7 @@
 import pytest
 
 from src.common.schemas import Chunk
-from src.generation.pickup_roller import certify, requested
+from src.generation.pickup_roller import certify, repair_cited_action, requested
 
 
 MODEL = "DCP-T830DW"
@@ -59,3 +59,36 @@ def test_does_not_replace_other_faults_or_additional_questions(other):
 ])
 def test_refuses_crossed_missing_or_contradictory_sources(row, step):
     assert certify(QUESTION, [MODEL], [row], [row, step]) is None
+
+
+JAM_Q = f"{MODEL} 수동 급지 슬롯의 용지 걸림에서 걸린 종이가 안 보이면 어떤 원인인가요?"
+JAM_SOURCE = chunk(37, "table_row", f"문제 해결 > 오류 및 유지보수 메시지 › {MODEL}",
+                   f"[Paper Jam (용지 걸림)] ({MODEL}): 용지 픽업 롤러 표면에 종이 가루가 쌓였습니다. "
+                   "용지 픽업 롤러를 청소하십시오. → 관련 정보: 용지 픽업 롤러 청소")
+JAM_ANSWER = f"용지 픽업 롤러 표면에 종이 가루가 쌓였을 수 있습니다. [{JAM_SOURCE.chunk_id}]"
+
+
+def test_add_only_the_cited_jam_rows_action_and_keep_other_part():
+    answer = JAM_ANSWER + "\n수동 급지 슬롯에 용지를 한 장씩 넣습니다."
+    repaired = repair_cited_action(JAM_Q, [MODEL], answer, [JAM_SOURCE])
+    assert repaired == answer + f"\n용지 픽업 롤러를 청소하십시오. [{JAM_SOURCE.chunk_id}]"
+    assert repair_cited_action(JAM_Q, [MODEL], repaired, [JAM_SOURCE]) is None
+
+
+@pytest.mark.parametrize("question,answer,row", [
+    (JAM_Q, JAM_ANSWER.replace("쌓였을 수 있습니다", "쌓이지 않았습니다"), JAM_SOURCE),
+    (JAM_Q, JAM_ANSWER + " 픽업 롤러는 청소하지 않습니다.", JAM_SOURCE),
+    (JAM_Q, JAM_ANSWER.replace("용지 픽업 롤러 표면에 종이 가루가 쌓였을", "금속 조각이 떨어졌을"), JAM_SOURCE),
+    (JAM_Q, "다른 모델 MFC-T930DW의 " + JAM_ANSWER, JAM_SOURCE),
+    (JAM_Q, JAM_ANSWER.replace(JAM_SOURCE.chunk_id, STEP.chunk_id), JAM_SOURCE),
+    (JAM_Q, JAM_ANSWER, JAM_SOURCE.model_copy(update={"text": JAM_SOURCE.text.replace(MODEL, "MFC-T930DW")})),
+    (JAM_Q, JAM_ANSWER, JAM_SOURCE.model_copy(update={"text": JAM_SOURCE.text.replace("청소하십시오.", "확인하십시오.")})),
+    (JAM_Q, JAM_ANSWER, JAM_SOURCE.model_copy(update={"section": "오류 및 유지보수 메시지 › MFC-T930DW"})),
+    (JAM_Q, JAM_ANSWER, JAM_SOURCE.model_copy(update={"pdf_page": 38})),
+    (JAM_Q.replace("안 보이면", "걸려 있으면"), JAM_ANSWER, JAM_SOURCE),
+    (JAM_Q.replace("용지 걸림", "급지 불량"), JAM_ANSWER, JAM_SOURCE),
+    (JAM_Q.replace("원인인가요", "원인만 해당하나요"), JAM_ANSWER, JAM_SOURCE),
+    (JAM_Q + " DCP-T730DW도 같은가요?", JAM_ANSWER, JAM_SOURCE),
+])
+def test_unrelated_or_unproven_jam_diagnoses_keep_the_original_reply(question, answer, row):
+    assert repair_cited_action(question, [MODEL], answer, [row]) is None
