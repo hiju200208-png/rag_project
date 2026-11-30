@@ -2005,7 +2005,31 @@ def _base_result(*, status: Status, answer_text: str, requested_models: list[str
 
 def answer(question: str, model: str | None = None, conditions: dict | None = None,
            config: str | None = None) -> AgentResult:
-    """검색 구성 config(기본: config.AGENT_RETRIEVAL_CONFIG) 근거로 답한다. 평가 모드에서는 되묻지 않는다."""
+    """검색 구성 config(기본: config.AGENT_RETRIEVAL_CONFIG) 근거로 답한다. 평가 모드에서는 되묻지 않는다.
+
+답한 결과에 한해 빠진 질문 항목을 넓은 근거에서 한 번 더 채운다 (src.generation.final_completion,
+    기본 켜짐, RAG_FINAL_COMPLETION=0이면 끔). 보류·오류 결과는 그대로 둔다.
+    """
+    from src.generation import final_completion
+
+    if not final_completion.enabled():
+        return _answer_core(question, model, conditions, config)
+    started = time.perf_counter()
+    result = _answer_core(question, model, conditions, config)
+    if result.status == Status.ANSWERED:
+        requested_models = [model] if model else extract(question or "")
+        completed = final_completion.complete(question, result, requested_models=requested_models)
+        if completed is not result:
+            completed.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            telemetry.record_claim_recovery({"phase": "final_completion", "reason": "missing_requested_item",
+                                             "source_ids": [c.chunk_id for c in completed.citations]})
+        result = completed
+    return result
+
+
+def _answer_core(question: str, model: str | None = None, conditions: dict | None = None,
+                 config: str | None = None) -> AgentResult:
+    """검색 구성 config 근거로 답하는 본래 경로 (answer()가 감싼다)."""
     config = config or AGENT_RETRIEVAL_CONFIG
     del conditions  # v0 평가 모드는 질문 한 번으로 끝낸다.
     started = time.perf_counter()
