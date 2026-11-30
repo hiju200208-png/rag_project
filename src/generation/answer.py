@@ -2803,6 +2803,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
             proof = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
             if proof is None:
+                proof = rate_statements.brochure_print_rate(question, requested_models, chunks)
+            if proof is None:
                 for procedure in (manual_panel_answers, wlan_report, manual_limits, manual_status_reply):
                     if procedure.requested(question, requested_models):
                         proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
@@ -2820,7 +2822,18 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return result_with_citations(text, evidence, Status.ANSWERED)
 
     if GENERATION.get("rev6_coverage_context"):
-        from src.generation import print_history, wlan_report
+        from src.generation import (
+            admin_password_reset, eco_backlight, nup_layout_limits, pickup_roller, print_history, wlan_report,
+        )
+        from src.retrieval import runtime
+
+        for procedure in (admin_password_reset, pickup_roller, nup_layout_limits, eco_backlight):
+            if procedure.requested(question, requested_models):
+                proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
+                if proof is not None:
+                    body, sources = proof
+                    if _claims_are_grounded(body, requested_models, sources, question=question):
+                        return result_with_citations(body, sources, Status.ANSWERED)
         wireless = wlan_report.touchscreen_setup(question, requested_models, ranked)
         if wireless is not None:
             body, sources, unknown = wireless
