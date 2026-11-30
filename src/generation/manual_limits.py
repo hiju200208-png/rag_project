@@ -1,6 +1,7 @@
 """Read a requested edge, model column, or storage slot from an explicit manual entry."""
 import re
 
+from src.common.config import document_for_model, metadata
 from src.common.model_codes import recognition
 from src.generation.derived_reasoning import _eligible
 
@@ -9,9 +10,27 @@ _MODEL = r"(?:MFC|DCP|HL)-[A-Z0-9]+"
 _GROUP = re.compile(rf"적용 가능한 모델 (?P<owners>{_MODEL}(?:\s*/\s*{_MODEL})*) › "
                     r"최대 그룹 수 \d+ › 그룹 내 최대 개수: (?P<count>[1-9]\d*)")
 _SLOTS = re.compile(r"메모를 저장할 (\[(\d+)\.\]) 또는 (\[(\d+)\.\]) 옵션을 표시한 다음 OK를 누릅니다\.")
+_SCAN_CELL = re.compile(r"스캔\s*›\s*상단·하단\s+(\d+(?:\.\d+)?\s*mm)\s*·\s*왼쪽·오른쪽\s+(\d+(?:\.\d+)?\s*mm)")
+_SCAN_WORD = re.compile(
+    r"(?:(?:문서|원고|종이|용지|페이지|스캔|여백|가장자리|영역|상하좌우|상하|좌우|위아래|위쪽|아래쪽|"
+    r"위|아래|상단|하단|왼쪽|오른쪽|좌측|우측|양쪽|기준|일반|미판독|불가능|부분|mm|밀리미터)"
+    r"(?:은|는|이|가|에|의|을|를|에서|과|와|으로|로|도|씩|만큼|인가요|입니까|인지는)?"
+    r"|스캔(?:하면|할|하는|시|했을|할때)|얼마(?:나|만큼|인가요|입니까)?|몇|빠진|빠지는|잘리는|"
+    r"채로|읽히나요|읽지|못하는|않는|되지|않나요|때|각각|일반적인|일반적으로|통상|보통|및|"
+    r"알려|주세요|알려주세요|어떻게|되나요|됩니까)", re.IGNORECASE)
+
+
+def _scan_intent(q):
+    words = re.findall(r"[가-힣a-zA-Z0-9]+", re.sub(_MODEL + r"(?:으로|에서|의|로|는|은)?", "", q, flags=re.IGNORECASE))
+    return ("스캔" in q and re.search(r"여백|가장자리|불가능\s*영역", q)
+            and (re.search(r"위아래|상하", q) or (re.search(r"상단|위", q) and re.search(r"하단|아래", q)))
+            and (re.search(r"좌우", q) or (re.search(r"왼쪽|좌측", q) and re.search(r"오른쪽|우측", q)))
+            and all(_SCAN_WORD.fullmatch(word) for word in words))
 
 
 def _intent(q, models):
+    if len(models) == 1 and _scan_intent(q):
+        return "scan_margins"
     if re.search(r"비용|가격|해상도|속도|크기|무게|시간|글자|길이|암호|비밀번호|고장|원인|이유|오류", q):
         return None
     if (len(models) == 1 and "봉투" in q and re.search(r"인쇄.{0,5}(?:불가|않는|안\s*되)", q)
@@ -51,6 +70,29 @@ def _envelope(edge, rows):
     if len(values) == 1:
         c, value = values[0]
         return f"봉투용지의 {edge} 가장자리에서 인쇄되지 않는 영역은 {value}입니다. [{c.chunk_id}]", (c,)
+
+
+def _scan_margins(model, corpus):
+    doc_id = document_for_model(model)
+    doc = next((d for d in metadata()["documents"] if d["document_id"] == doc_id), None)
+    if not doc:
+        return None
+    area = [c for c in corpus if c.document_id == doc_id and _eligible(c, model)
+            and (c.section or "").endswith("> 스캔 불가능 영역")
+            and (c.version, c.source_url) == (doc["version"], doc["source_url"])]
+    rows = [(c, line.strip()) for c in area if c.chunk_type == "table_row"
+            for line in c.text.splitlines() if re.match(r"스캔\s*›", line.strip())]
+    if len(rows) != 1:
+        return None
+    table, line = rows[0]
+    values = _SCAN_CELL.fullmatch(line)
+    notes = [c for c in area if c.chunk_type == "text" and c.pdf_page == table.pdf_page and c.section == table.section
+             and "응용 프로그램의 설정에 따라 다릅니다" in c.text and "일반적인 스캔 불가능 영역" in c.text]
+    if not values or len(notes) != 1:
+        return None
+    note = notes[0]
+    return (f"일반적인 스캔 불가능 영역은 상단·하단 각각 {values[1]}, 왼쪽·오른쪽 각각 {values[2]}입니다. [{table.chunk_id}]\n"
+            f"실제 영역은 사용 중인 응용 프로그램의 설정에 따라 다릅니다. [{note.chunk_id}]"), (table, note)
 
 
 def _group_limits(models, rows):
@@ -110,6 +152,8 @@ def certify(question, models, ranked, corpus):
     if not requested(question, models):
         return None
     intent = _intent(question, models)
+    if intent == "scan_margins":
+        return _scan_margins(models[0], corpus)
     rows = [c for c in ranked if c.document_id.startswith("MAN-") and any(_eligible(c, m) for m in models)]
     if intent == "group":
         return _group_limits(models, rows)

@@ -148,3 +148,37 @@ def test_duplex_size_cannot_cite_different_content_with_the_same_chunk_id():
 ])
 def test_duplex_size_reference_cannot_support_a_different_claim_or_owner(draft):
     assert repair(DUPLEX_Q, [M], draft, [DRIVER], [DRIVER, MEDIA]) is None
+
+
+FAX_OWNER = "MFC-T930DW"
+VOIP_Q = f"{FAX_OWNER}에서 팩스 [분리됨]이 반복됩니다. VoIP 설정과 모뎀 속도, ECM은?"
+ERROR_ROW = chunk(27, "문제 해결 > 오류 및 유지보수 메시지 › " + FAX_OWNER,
+                  "[분리됨]: 반복적으로 호출이 중지되고 VoIP 회선을 사용할 때는 호환성을 기본(VoIP용)으로 변경해보십시오. → 관련 정보: 전화선 간섭/VoIP",
+                  "table_row", FAX_OWNER)
+VOIP_SETUP = chunk(34, "문제 해결 > 전화선 간섭/VoIP",
+                   "[기본(VoIP 경우)]을 선택하면 모뎀 속도가 9,600bps로 줄고 ECM(오류 정정 모드)이 해제됩니다.",
+                   "procedure", FAX_OWNER)
+VOIP_CLAIM = "VoIP 통화가 계속 끊기면 호환성을 [기본(VoIP 경우)]으로 설정하세요."
+VOIP_EFFECT = "ECM은 해제되고 모뎀 속도는 9600bps로 낮아집니다. " + ref(VOIP_SETUP)
+VOIP_DRAFT = VOIP_CLAIM + "\n" + VOIP_EFFECT
+
+
+def test_disconnected_row_and_setting_effect_cover_separate_facts():
+    sources = [VOIP_SETUP, ERROR_ROW]
+    result, _ = repair(VOIP_Q, [FAX_OWNER], VOIP_DRAFT, [VOIP_SETUP], sources)
+    assert result == VOIP_CLAIM + " " + ref(ERROR_ROW) + "\n" + VOIP_EFFECT
+    assert repair(VOIP_Q, [FAX_OWNER], result, sources, sources) is None
+
+
+@pytest.mark.parametrize("q,d,row", [
+    (VOIP_Q.replace("[분리됨]", "[통화 중]"), VOIP_DRAFT, ERROR_ROW),
+    (VOIP_Q, VOIP_DRAFT.replace("설정하세요", "설정하지 마세요"), ERROR_ROW),
+    (VOIP_Q, VOIP_DRAFT.replace("9600bps", "14400bps"), ERROR_ROW),
+    (VOIP_Q, VOIP_DRAFT.replace("해제되고", "활성화되고"), ERROR_ROW),
+    (VOIP_Q, "MFC-L2805DW에서는 " + VOIP_DRAFT, ERROR_ROW),
+    (VOIP_Q, VOIP_DRAFT, ERROR_ROW.model_copy(update={"applicable_models": ["MFC-L2805DW"]})),
+    (VOIP_Q, VOIP_DRAFT, ERROR_ROW.model_copy(update={"version": "구판"})),
+    (VOIP_Q, VOIP_DRAFT, ERROR_ROW.model_copy(update={"text": ERROR_ROW.text.replace("반복적으로", "\n[다른 오류]: 반복적으로")})),
+])
+def test_disconnected_evidence_requires_a_matching_setting_effect_model_and_row(q, d, row):
+    assert repair(q, [FAX_OWNER], d, [VOIP_SETUP], [VOIP_SETUP, row]) is None
