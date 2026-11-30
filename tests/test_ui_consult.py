@@ -19,6 +19,65 @@ def test_resolve_model_conflict_and_pass_model():
     assert C.resolve_model("DCP-T535DW 팩스 되나요", None).kind == "out_of_scope"
 
 
+def test_ui_retarget_replaces_only_the_recognized_original_model():
+    source = "dcp - t830dw에서 E50이 표시되고, T830DW 용지함을 사용했어요."
+    sent = C.retarget_question(source, ["DCP-T830DW"], "MFC-L2805DW")
+    assert sent == "MFC-L2805DW에서 E50이 표시되고, MFC-L2805DW 용지함을 사용했어요."
+    assert C.extract(sent) == ["MFC-L2805DW"]
+    assert "dcp - t830dw" in source
+
+
+def test_explicit_comparison_keeps_question_models_even_with_a_prior_selection():
+    question = "DCP-T530DW와 HL-L2464DW의 화면 차이를 비교해 주세요."
+    decision = C.resolve_model(question, "MFC-L2805DW")
+    assert decision.kind == "ok"
+    assert decision.applied == ["DCP-T530DW", "HL-L2464DW"]
+    assert C.api_question(question, decision.pass_model) == question
+
+
+def test_document_scope_lists_brochures_separately():
+    docs = [{"title": "공식 자료", "kind": kind, "target_models": ["DCP-T830DW"]}
+            for kind in ("manual", "qsg", "brochure")]
+    intro, _ = C.scope_text({"documents": docs})
+    assert "지원 모델 1종" in intro
+    assert "사용자 설명서 1종" in intro
+    assert "빠른 설정 가이드 1종" in intro
+    assert "브로슈어 1종" in intro
+
+
+def test_pdf_preview_uses_verified_local_page_only(tmp_path, monkeypatch):
+    import hashlib
+    import pymupdf
+
+    path = tmp_path / "fixture.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf.save(path)
+    doc = {"document_id": "fixture", "local_file": path.name, "pages": 1,
+           "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    monkeypatch.setattr(C, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(C, "metadata", lambda: {"documents": [doc]})
+    assert C.preview_pdf_page("fixture", 1).startswith(b"\x89PNG")
+    assert C.preview_pdf_page("fixture", 2) is None
+    doc["sha256"] = "0" * 64
+    assert C.preview_pdf_page("fixture", 1) is None
+
+
+def test_product_image_requires_exact_approved_mapping(tmp_path, monkeypatch):
+    directory = tmp_path / "product-images"
+    directory.mkdir()
+    image = directory / "fixture.png"
+    image.touch()
+    (directory / "approved.json").write_text(
+        '{"DCP-T830DW":{"file":"fixture.png","permission":"QA fixture"},'
+        '"DCP-T835DW":{"file":"fixture.png"}}', encoding="utf-8")
+    monkeypatch.setattr(C, "RAW_DIR", tmp_path)
+    assert C.approved_product_image("DCP-T830DW") == image
+    assert C.approved_product_image("DCP-T835DW") is None
+    assert C.approved_product_image("DCP-T530DW") is None
+
+
 def test_pending_rules_only_when_condition_missing():
     keys = [r.key for r in C.pending_rules("DCP-T830DW 용지가 걸렸어요", ["DCP-T830DW"])]
     assert keys == ["paper_source", "lcd_message"]
