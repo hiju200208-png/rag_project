@@ -392,9 +392,26 @@ def parse_answer(text: str, citation_chunk_ids: list[str]) -> list[AnswerLine]:
                           else mm.group(0), raw).strip()
         num = re.match(r"^\s*(\d+)[.)]\s+", clean)
         clean = _BULLET.sub("", clean).strip()
-        if clean:
-            lines.append(AnswerLine(clean, refs, int(num.group(1)) if num else None))
+        if not clean:
+            continue
+        if num:
+            # "1. A하고, 2. B합니다."처럼 한 줄에 이어 쓴 연속 번호는 단계별로 나눈다 (번호가 바로 다음 수일 때만)
+            for k, part in enumerate(_split_inline_steps(clean, int(num.group(1)))):
+                lines.append(AnswerLine(part, refs, int(num.group(1)) + k))
+        else:
+            lines.append(AnswerLine(clean, refs, None))
     return lines
+
+
+def _split_inline_steps(text: str, first: int) -> list[str]:
+    parts, expected, rest = [], first + 1, text
+    while True:
+        m = re.search(r"[,，;]?\s+%d[.)]\s+" % expected, rest)
+        if not m or m.start() == 0:
+            break
+        parts.append(rest[:m.start()].rstrip(" ,，;"))
+        rest, expected = rest[m.end():], expected + 1
+    return [*parts, rest] if parts else [text]
 
 
 _CONDITION_LINE = re.compile(r"경우(에)?\s*(해당|의\s*절차|입니다|절차)|해당하는\s*절차|적용\s*(조건|모델)")

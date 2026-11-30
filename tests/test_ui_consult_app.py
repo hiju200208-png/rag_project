@@ -274,3 +274,39 @@ def test_live_paper_jam_answer_offers_guided_mode(monkeypatch):
     _button(app, "아직 안 돼요").click().run()
     assert app.session_state["feedback"] == "not"
     assert not app.exception
+
+
+def test_inline_numbered_steps_are_split_and_guided():
+    from src.ui import consult as C
+
+    lines = C.parse_answer("1. 플러그를 뽑고, 2. 용지함을 꺼냅니다.\n3. 그림 (3)에 표시된 레버를 당깁니다.", [])
+    assert [ln.no for ln in lines] == [1, 2, 3]
+    assert lines[0].text == "플러그를 뽑고" and lines[2].text.startswith("그림 (3)")
+    assert C.guide_plan(lines) is not None
+
+
+def test_markdown_markers_never_leak_into_answer_html():
+    from src.ui import style as Y
+
+    assert Y.md("**DCP-T530DW — 조작:** 버튼") == "<b>DCP-T530DW — 조작:</b> 버튼"
+    assert "**" not in Y.md("DCP-T530DW — 조작:** 오류 표시")
+    assert not Y.md("### 모델별 결과").startswith("#")
+
+
+def test_comparison_accepts_model_first_rows():
+    from src.ui import consult as C, page_consult as P
+
+    models = ["DCP-T530DW", "HL-L2464DW"]
+    lines = [C.AnswerLine("**DCP-T530DW — 화면:** 1열 LCD입니다.", [1]),
+             C.AnswerLine("HL-L2464DW — 화면: 2줄 LCD입니다.", [2])]
+    groups, notes = P._comparison_groups(lines, models)
+    assert notes == [] and set(groups["화면"]) == set(models)
+
+
+def test_home_shows_six_task_cards_and_separate_compare_entry():
+    app = AppTest.from_string("from src.ui.page_consult import render\nrender()").run()
+    labels = [b.label for b in app.button]
+    for label in ("인쇄 문제", "용지 걸림", "연결 및 설정", "스캔 및 복사", "잉크 및 토너", "기능 및 사양", "두 모델 비교"):
+        assert label in labels
+    assert any("ts-task-desc" in str(node.proto) for node in app.get("html"))
+    assert not any("ts-logo\"" in str(node.proto) for node in app.get("html"))
