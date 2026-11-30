@@ -41,7 +41,7 @@ def _reset_consult(keep_draft: bool = False) -> None:
     for k in ("question", "decision", "cond", "rules", "rule_idx", "result", "feedback", "s5p", "transcript",
               "panel", "panel_line", "empty_warning", "model_question_models", "model_compare",
               "model_pending", "model_compare_ready", "example_pending", "request_future", "request_question",
-              "guide_step", "procedure_mode"):
+              "guide_step", "guide_paths", "procedure_mode"):
         S.pop(k, None)
     S.stage = "start"
     S.transcript = []
@@ -421,7 +421,7 @@ def _run_answer() -> None:
                              error=f"화면 대기 {TIMEOUT_SECONDS}초 초과")
     S.result = result
     S.pop("request_future", None)
-    for key in ("panel", "panel_line", "guide_step", "procedure_mode"):
+    for key in ("panel", "panel_line", "guide_step", "guide_paths", "procedure_mode"):
         S.pop(key, None)
     S.stage = "result"
     S.feedback = None
@@ -598,7 +598,8 @@ def _render_result() -> None:
     status = r.status.value
     kind, title, nxt = T.STATUS.get(status, ("info", status, ""))
     models = r.applied_models or d.applied or r.requested_models
-    if len(d.applied) == 2 and C.answer_type(S.question, d.applied) == "comparison":
+    atype = C.answer_type(S.question, d.applied)
+    if len(d.applied) == 2 and atype == "comparison":
         models = d.applied
     with st.container(key="result_question"):
         st.html(Y.user_bubble(S.question))
@@ -634,7 +635,6 @@ def _render_result() -> None:
         _followup_bar([] if status == "out_of_scope" else models)
         return
 
-    atype = C.answer_type(S.question, models)
     offers_resolution = atype in ("troubleshooting", "how_to")
     lines = C.parse_answer(r.answer or "", [c.chunk_id for c in r.citations])
     cond_line, lead, rest = C.split_lead(lines)
@@ -676,12 +676,25 @@ def _render_result() -> None:
                         alternatives.append((i, title))
                         break
         main_end = alternatives[0][0] if alternatives else len(rest)
+        paths = _numbered_paths([lead, *rest]) if lead and offers_resolution else []
         if groups:
             notes = _render_comparison(groups, models, notes)
             if notes:
                 st.markdown("### 추가 설명")
                 for i, ln in enumerate(notes):
                     _answer_line(ln, f"compare_note_{i}", roles)
+        elif paths:
+            alternatives = []
+            mode = st.segmented_control(T.S5_PROCEDURE_MODE, (T.S5_ALL_STEPS, T.S5_GUIDED_STEPS),
+                                        default=T.S5_ALL_STEPS, required=True, key="procedure_mode")
+            for i, (intro, steps) in enumerate(paths):
+                for j, ln in enumerate(intro):
+                    _answer_line(ln, f"path_intro_{i}_{j}", roles)
+                if mode == T.S5_GUIDED_STEPS:
+                    _guided_procedure(steps, roles, i)
+                else:
+                    for j, ln in enumerate(steps):
+                        _answer_line(ln, f"path_step_{i}_{j}", roles)
         elif lead:
             procedure = [lead, *rest[:main_end]]
             start = next((i for i, ln in enumerate(procedure) if ln.no is not None), len(procedure))
@@ -742,23 +755,40 @@ def _render_result() -> None:
     _followup_bar(models, atype)
 
 
-def _guided_procedure(steps: list[C.AnswerLine], roles: list[str]) -> None:
-    index = min(S.get("guide_step", 0), len(steps) - 1)
+def _numbered_paths(lines: list[C.AnswerLine]) -> list[tuple[list[C.AnswerLine], list[C.AnswerLine]]]:
+    paths = []
+    intro, steps = [], []
+    for line in lines:
+        if line.no is None:
+            if steps:
+                paths.append((intro, steps))
+                intro, steps = [], []
+            intro.append(line)
+        else:
+            steps.append(line)
+    paths.append((intro, steps))
+    return paths if len(paths) > 1 and all(heading and C.can_guide_steps(run) for heading, run in paths) else []
+
+
+def _guided_procedure(steps: list[C.AnswerLine], roles: list[str], path: int | None = None) -> None:
+    key = "guide_step" if path is None else f"guide_step_{path}"
+    positions = S if path is None else S.setdefault("guide_paths", {})
+    index = min(positions.get(key, 0), len(steps) - 1)
     step = steps[index]
-    with st.container(key="guided_procedure"):
+    with st.container(key="guided_procedure" if path is None else f"guided_procedure_{path}"):
         cautions = [ln for ln in steps if ln is not step and _SAFETY_COPY.search(ln.text)]
         if cautions:
             st.markdown(f"**{T.S5_GUIDED_CAUTION}**")
             for ln in cautions:
-                _answer_line(ln, f"guide_caution_{ln.no}", roles)
+                _answer_line(ln, f"{key}_caution_{ln.no}", roles)
         st.caption(f"전체 {len(steps)}단계 중 {index + 1}단계")
-        _answer_line(step, f"guide_{index}", roles, T.S5_LEAD["how_to"] if index == 0 else "")
+        _answer_line(step, f"{key}_line_{index}", roles, T.S5_LEAD["how_to"] if index == 0 else "")
         with st.container(horizontal=True, gap="small"):
-            if st.button("이전 단계", disabled=index == 0, icon=":material/arrow_back:"):
-                S.guide_step = index - 1
+            if st.button("이전 단계", key=f"{key}_prev", disabled=index == 0, icon=":material/arrow_back:"):
+                positions[key] = index - 1
                 st.rerun()
-            if st.button("다음 단계", disabled=index == len(steps) - 1, icon=":material/arrow_forward:"):
-                S.guide_step = index + 1
+            if st.button("다음 단계", key=f"{key}_next", disabled=index == len(steps) - 1, icon=":material/arrow_forward:"):
+                positions[key] = index + 1
                 st.rerun()
 
 
@@ -872,7 +902,7 @@ def _not_solved(models: list[str], lines: list[C.AnswerLine]) -> None:
             q = T.S5P_MESSAGE_Q.format(model=model, message=msg)
             st.button(f"“{q}” 로 다시 질문", on_click=_ask_again, args=(q,))
         elif pick == T.S5P_OPTIONS[1] and lines:
-            step = st.selectbox(T.S5P_STEP_PICK, [ln.text for ln in lines])
+            step = st.selectbox(T.S5P_STEP_PICK, [ln.text for ln in lines], filter_mode=None)
             st.button("이 부분으로 다시 질문", on_click=_ask_again, args=(T.S5P_STEP_Q.format(model=model, step=step),))
         elif pick == T.S5P_OPTIONS[2]:
             _edit_conditions()
@@ -891,7 +921,7 @@ def _edit_conditions() -> None:
             cur = C.current_option_label(r, S.cond)
             chip = cur or "none"
             picks[r] = st.selectbox(r.chip, labels, index=labels.index(cur) if cur in labels else len(labels) - 1,
-                                    key=f"edit_{r.key}_{chip}", width=220)
+                                    key=f"edit_{r.key}_{chip}", width=220, filter_mode=None)
     if any(p == "다용도(MP) 용지함" for p in picks.values()):
         st.html('<div class="ts-hint">다용도(MP) 용지함으로 바꾸면 → PDF 337쪽(인쇄 331쪽) 별도 절로 다시 답변</div>')
     if st.button(T.S5P_RERUN, type="primary"):

@@ -153,6 +153,45 @@ def test_guided_procedure_reuses_numbered_answer_and_is_opt_in(monkeypatch):
     assert not app.exception
 
 
+@pytest.mark.parametrize("question", ["용지가 걸렸어요", "인쇄해도 아무것도 출력되지 않아요", "무선 연결은 어떻게 설정해요?"])
+def test_multi_model_evidence_keeps_the_question_in_the_support_flow(question):
+    app = AppTest.from_string(f"""
+import streamlit as st
+from src.common.schemas import AgentResult, Status
+from src.ui import consult as C, page_consult as P
+
+if "stage" not in st.session_state:
+    question = {question!r}
+    st.session_state.update(stage="result", question=question, decision=C.resolve_model(question, None),
+                            cond=C.Conditions(), rules=[], result=AgentResult(
+                                status=Status.ANSWERED, applied_models=["DCP-T530DW", "DCP-T830DW"],
+                                answer="1. 상태를 확인합니다.\\n2. 설정을 확인합니다."))
+P.render()
+""").run()
+    assert not app.exception
+    assert _button(app, "해결됐어요")
+    assert app.get("button_group")[-1].value == "전체 절차"
+
+
+def test_multiple_numbered_methods_have_independent_step_controls(monkeypatch):
+    class Reply:
+        status_code = 200
+
+        def json(self):
+            return {"answer": "WPS 누름 버튼 방식\n1. Wi-Fi를 누릅니다.\n2. 라우터 버튼을 누릅니다.\n"
+                              "WPS PIN 방식\n1. PIN 설정을 엽니다.\n2. PIN을 입력합니다."}
+
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Reply())
+    app = AppTest.from_string("from src.ui.page_consult import render\nrender()").run()
+    app.text_area(key="draft").set_value("DCP-T830DW 무선 연결은 어떻게 설정해요?")
+    _button(app, "질문하기").click().run()
+    app.get("button_group")[-1].set_value("단계별 따라 하기").run()
+    app.button(key="guide_step_0_next").click().run()
+    assert not app.exception
+    assert app.session_state["guide_paths"] == {"guide_step_0": 1}
+    assert app.button(key="guide_step_1_prev").disabled
+
+
 @pytest.mark.parametrize(("response", "status"), [
     (requests.ConnectionError("private endpoint"), "retrieval_error"),
     (requests.Timeout("private endpoint"), "timeout"),

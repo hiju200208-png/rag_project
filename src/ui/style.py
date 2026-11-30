@@ -75,10 +75,6 @@ html, body, [data-testid="stAppViewContainer"], .stMarkdown, button, input, text
 .ts-model-context {{ background:var(--consult-card); color:var(--consult-ink); border-radius:8px; padding:8px 12px; margin:0; font-size:14px; }}
 [class*="st-key-model_list_"] {{ gap:2px !important; }}
 .st-key-model_actions {{ padding-top:8px; }}
-.st-key-compare_topic :is([role="combobox"], [data-baseweb="select"] > div, div:has(> button[aria-haspopup="listbox"])) {{
-  background-color:#fff !important;
-}}
-.st-key-compare_topic [role="combobox"] {{ cursor:pointer; caret-color:transparent; }}
 [class*="st-key-mrow_"] button:hover {{ background:var(--consult-surface) !important; }}
 [class*="st-key-mrow_"][class*="_sel"] button {{ background:var(--consult-tint) !important; color:var(--consult-ink) !important; }}
 [class*="st-key-mrow_"][class*="_current"] button {{ background:var(--consult-surface) !important; color:var(--consult-blue) !important; }}
@@ -414,10 +410,20 @@ body:has(.st-key-answer_and_evidence) .block-container {max-width:1280px !import
 .st-key-model_dialog_body > [data-testid="stLayoutWrapper"]:has(> :is(.st-key-model_actions,.st-key-compare_actions)) {
   position:sticky; bottom:0; z-index:1; background:var(--color-background);
 }
-.st-key-compare_topic div:has(> input[role="combobox"]):has(> :is(input,button):focus-visible) {
-  outline:2px solid var(--color-primary); outline-offset:2px;
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] :is(
+  [role="combobox"], [data-baseweb="select"] > div, div:has(> button[aria-haspopup="listbox"])
+) {background-color:#fff !important;}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] [role="combobox"] {
+  cursor:pointer; caret-color:transparent;
 }
-.st-key-procedure_mode [role="radiogroup"] {gap:0;}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"]
+  div:has(> input[role="combobox"]):has(:focus-visible) {
+  outline:2px solid var(--color-primary); outline-offset:2px; border-radius:8px;
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] :is(input,button):focus-visible {
+  outline:0; box-shadow:none;
+}
+.st-key-procedure_mode [role="radiogroup"] {gap:0 !important;}
 [data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button {
   min-height:44px; padding-inline:12px; background:#fff; color:var(--color-text-secondary);
   margin:0; border:1px solid var(--color-border); box-shadow:none;
@@ -435,11 +441,13 @@ body:has(.st-key-answer_and_evidence) .block-container {max-width:1280px !import
 [data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button:focus-visible {
   outline:2px solid var(--color-primary); outline-offset:-3px; position:relative; z-index:2;
 }
-[role="dialog"] .st-key-compare_topic :is(input,button):focus-visible {outline:0; box-shadow:none;}
-.st-key-compare_topic button[aria-haspopup="listbox"] svg {transition:transform 150ms ease;}
-.st-key-compare_topic button[aria-haspopup="listbox"][aria-expanded="true"] svg {transform:rotate(180deg);}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] button[aria-haspopup="listbox"] svg {
+  transition:transform 150ms ease;
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"]:has([role="combobox"][aria-expanded="true"])
+  button[aria-haspopup="listbox"] svg {transform:rotate(180deg);}
 @media (prefers-reduced-motion:reduce) {
-  .st-key-compare_topic button[aria-haspopup="listbox"] svg {transition:none;}
+  :is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] button[aria-haspopup="listbox"] svg {transition:none;}
 }
 .st-key-model_search [data-testid="stTextInputRootElement"] {min-height:44px;}
 .st-key-model_grid [data-testid="stHorizontalBlock"] {gap:8px;}
