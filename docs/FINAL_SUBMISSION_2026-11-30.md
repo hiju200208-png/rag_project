@@ -12,7 +12,7 @@ FINAL 공식 제출(팀별 1회) 때 Endpoint에서 평가받은 서버 구성�
 | 청크 | 표준 2,015 + 브로슈어 '-' 표시 청크 1개 = **2,016** |
 | 색인 fingerprint | **`cb5d7d8d7f49`** |
 | 검색·생성 | B_hybrid · prompt v2 · gpt-6-luna · text-embedding-3-small · 완결성 보완 켜짐 · rerank 끔 |
-| main(`0f1b2c6`)과의 차이 | D에는 #133 마지막 3커밋(`dba68f4`·`a6c55d8`·`7dd5f88`)이 없고, #136과 '-' 청크가 있다 |
+| main과의 관계 | 제출 시점 main `0f1b2c6`(#133 `7dd5f88`)과 달랐다. 이후 #133 마지막 3커밋(`dba68f4`·`a6c55d8`·`7dd5f88`)을 되돌리고 #136을 합쳐 **main 서버 코드를 D(`c99419a`)와 같게** 맞췄다 (`git diff c99419a`는 이 문서·`final_dash_chunks` 모듈·그 테스트만) |
 
 ## D 재현
 
@@ -26,7 +26,7 @@ uv run python -m src.data.build_index
 uv run python -m src.data.build_index --check     # 청크 2016개, fingerprint cb5d7d8d7f49
 ```
 
-`final_dash_chunks`는 FINAL 제출 뒤 추가된 모듈이라, c99419a에서 재현할 때는 이 모듈 파일만 main에서 가져와 실행한다.
+main에서 재현할 때는 `git switch --detach c99419a` 대신 main 그대로 쓰면 된다 (서버 코드가 D와 같다).
 
 ## 제출 전 검증 (팀 자체 라벨, 공식 점수 아님)
 
