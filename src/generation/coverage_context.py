@@ -75,6 +75,14 @@ def _section_index(store) -> dict:
 
 _ANNOUNCES_STEPS = re.compile(r"다음\s*(?:단계|절차)|다음과\s*같")
 _REFERS_TABLE = re.compile(r"(?:테이블|표)(?:의|에|를|에서)")
+_STEP_NUMBER = re.compile(r"(?m)^\s*(\d{1,2})\.\s")
+
+
+def _continues_steps(anchor, chunk) -> bool:
+    """``chunk`` starts with the step right after the last numbered step of ``anchor``."""
+    last = _STEP_NUMBER.findall(anchor.text or "")
+    first = _STEP_NUMBER.search(chunk.text or "")
+    return bool(last and first and int(first.group(1)) == int(last[-1]) + 1)
 
 
 def structural_siblings(chunks, models, store, *, anchors: int = 5, per_anchor: int = 2,
@@ -99,21 +107,42 @@ def structural_siblings(chunks, models, store, *, anchors: int = 5, per_anchor: 
             continue
         kind = getattr(anchor, "chunk_type", "")
         anchor_models = set(anchor.applicable_models or ())
+        refers_table = kind not in ("procedure", "table_row") and bool(_REFERS_TABLE.search(anchor.text or ""))
+        candidates = index.get((anchor.document_id, section), ())
+        if refers_table:
+            # A model-specific row answers the question; the shared header row does not.
+            candidates = sorted(candidates, key=lambda c: (len(c.applicable_models or ()), c.chunk_id))
         added = 0
-        for c in index.get((anchor.document_id, section), ()):
+        procedure_slots: set[str] = set()
+        for c in candidates:
             limit = procedure_chars if getattr(c, "chunk_type", "") == "procedure" else max_chars
             if (c.chunk_id in have or c.chunk_id in out or len(c.text) > limit
                     or not 0 <= c.pdf_page - anchor.pdf_page <= 1
                     or (models and not all(m in c.applicable_models for m in models))):
                 continue
             if kind == "procedure":
-                # The short intro right before a procedure carries its limits and preconditions
-                # ("최대 2개까지 생성합니다", "…를 설정하지 않으면 작동되지 않습니다").
-                ok = (getattr(c, "chunk_type", "") == "text" and c.pdf_page == anchor.pdf_page
-                      and c.chunk_id < anchor.chunk_id and len(c.text) <= 300)
+                # One slot each: the short intro right before a procedure (its limits and
+                # preconditions: "최대 2개까지 생성합니다", "…를 설정하지 않으면 작동되지 않습니다"),
+                # and the next numbered step that the chunker split into its own source.
+                if (getattr(c, "chunk_type", "") == "text" and c.pdf_page == anchor.pdf_page
+                        and c.chunk_id < anchor.chunk_id and len(c.text) <= 300):
+                    slot = "intro"
+                elif (getattr(c, "chunk_type", "") == "procedure"
+                      and (c.pdf_page, c.chunk_id) > (anchor.pdf_page, anchor.chunk_id)
+                      and _continues_steps(anchor, c)):
+                    slot = "next_step"
+                else:
+                    continue
+                if slot in procedure_slots:
+                    continue
+                procedure_slots.add(slot)
+                out.append(c.chunk_id)
+                if len(procedure_slots) == 2:
+                    break
+                continue
             elif kind == "table_row":
                 ok = getattr(c, "chunk_type", "") == "table_row" and set(c.applicable_models) < anchor_models
-            elif _REFERS_TABLE.search(anchor.text or ""):
+            elif refers_table:
                 ok = getattr(c, "chunk_type", "") == "table_row" and set(c.applicable_models) <= anchor_models
             elif _ANNOUNCES_STEPS.search(anchor.text or "") or (
                     anchor.chunk_id in request_anchors and kind == "text"):
@@ -124,7 +153,7 @@ def structural_siblings(chunks, models, store, *, anchors: int = 5, per_anchor: 
                 continue
             out.append(c.chunk_id)
             added += 1
-            if added >= (per_anchor if kind == "table_row" else 1):
+            if added >= (per_anchor if kind == "table_row" or refers_table else 1):
                 break
     return out
 

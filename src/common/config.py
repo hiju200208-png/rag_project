@@ -150,6 +150,13 @@ GENERATION = {
     "day4_integration": os.environ.get("RAG_DAY4_INTEGRATION") == "1",
     "day4_claim_recovery": os.environ.get("RAG_DAY4_CLAIM_RECOVERY") == "1",
     "day4_fast_recovery": os.environ.get("RAG_DAY4_FAST_RECOVERY") == "1",
+    # 전체 거부 시 이미 검색된 상위 근거로 문맥을 넓혀 한 번 더 확인 (Day-4 통합과 무관, 기본 ON).
+    # 2026-11-30 로컬 240문항 2회 평가에서 근거를 찾고도 회차마다 거부가 갈린 문항 대응. 끄려면 0.
+    "refusal_recheck": os.environ.get("RAG_REFUSAL_RECHECK", "1") == "1",
+    # 간결 헤더(rev6_compact_header)일 때 절 경로를 마지막 2단계만 남겨 입력 토큰을 줄인다. 끄려면 0.
+    "short_section_header": os.environ.get("RAG_SHORT_SECTION_HEADER", "1") == "1",
+    # 한 가지를 묻는 질문에 "설명서에 없다"가 결론인 1~2줄 답은 보류로 처리(False Answer 방지). 끄려면 0.
+    "short_indeterminate_guard": os.environ.get("RAG_SHORT_INDETERMINATE_GUARD", "1") == "1",
     "day4_derived_reasoning": os.environ.get("RAG_DAY4_DERIVED_REASONING") == "1",
     "day4_condition_reasoning": os.environ.get("RAG_DAY4_CONDITION_REASONING") == "1",
     "day4_typed_tables": os.environ.get("RAG_DAY4_TYPED_TABLES") == "1",

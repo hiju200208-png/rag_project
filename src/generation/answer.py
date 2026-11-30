@@ -313,6 +313,20 @@ def _select_context(chunks, limit: int) -> list:
     return picked
 
 
+def _short_section(section: str, keep: int = 2) -> str:
+    """절 경로는 마지막 ``keep`` 단계만 남긴다 (입력 토큰 절감).
+
+    브로슈어 표 머리("제품 브로슈어 사양표")는 설명서 행과 구분하는 표시라 함께 남긴다.
+    """
+    parts = [p.strip() for p in section.split(" > ")]
+    if len(parts) <= keep:
+        return section
+    tail = parts[-keep:]
+    if parts[0].startswith("제품 브로슈어") and parts[0] not in tail:
+        tail = [parts[0]] + tail
+    return " > ".join(tail)
+
+
 def _context(chunks, *, requested_models=()) -> str:
     compact = GENERATION.get("rev6_compact_header")
     scopes = []
@@ -346,6 +360,8 @@ def _context(chunks, *, requested_models=()) -> str:
         section = chunk.section or "-"
         if compact:
             section = section.split(" › ", 1)[0]
+            if GENERATION.get("short_section_header"):
+                section = _short_section(section)
         blocks.append(
             f"[{chunk.chunk_id}]\n"
             f"{source_line}"
@@ -771,7 +787,7 @@ def _without_missing_value_lines(question: str, answer_text: str,
 
 INDETERMINATE_RE = re.compile(
     r"(?:확인|확정|단정|판단|예측|식별|특정|기재|알)(?:할|하실)?\s*수\s*(?:는|가|도)?\s*없|"
-    r"(?:안내|언급|설명|명시|기재|제공)되어\s*있지\s*않|나와\s*있지\s*않|확인되지\s*않|"
+    r"(?:안내|언급|설명|명시|기재|제공|제시)되어\s*있지\s*않|나와\s*있지\s*않|확인되지\s*않|"
     r"(?:근거|설명서|문서|자료)(?:에는|에서는|에|에서)\s*없"
 )
 
@@ -781,10 +797,13 @@ ITEM_LABEL_RE = re.compile(r"^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?\*\*[^*\n]{1,60}\
 
 _SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
 _MEASURE_ABSENCE = re.compile(
-    r"(?:상한|하한|기준|주기|간격|횟수|소요\s*시간|시간|매수|분\s*수|수치|정량)"
-    r".{0,50}(?:제시|지정|규정|명시|기재|정하|정해|확인|알)"
+    r"(?:상한|하한|기준|주기|간격|횟수|소요\s*시간|시간|매수|(?:페이지|쪽)\s*수|분\s*수|수치|정량|속도|용량|무게|길이)"
+    r".{0,50}(?:(?:제시|지정|규정|명시|기재|정하|정해|확인|알|안내|설명|기술)"
     r"(?:하(?:지\s*않|지\s*못)|지\s*않|져\s*있지\s*않|되어\s*있지\s*않|할\s*수\s*없)"
+    r"|나와\s*있지\s*않)"
 )
+# 질문에 이미 나온 숫자 표기(A4, 60페이지 등)는 답의 수치로 보지 않는다.
+_QUESTION_NUMBER_TOKEN = re.compile(r"[A-Za-z]*\d+(?:[.,]\d+)*[A-Za-z]*")
 _OTHER_REQUEST = re.compile(r"각각|그리고|아울러|또한|및|동시에|어떻게|무엇|어떤|어디|왜|여부|방법|가능한[가지]|가능합니까")
 _NUMERIC_ANSWER = re.compile(
     r"\d|(?<![가-힣A-Za-z])(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|반)\s*"
@@ -875,6 +894,30 @@ def _declines_remaining_time(question: str, plain_reply: str) -> bool:
     return not _NUMERIC_ANSWER.search(_TOTAL_VALIDITY.sub("", plain_reply))
 
 
+# "몇 <단위>"로 수치 하나를 묻는 질문에서, 재확인할 새 근거에 그 단위의 수치가 있어야 한다.
+_ASKED_UNIT = re.compile(
+    r"몇\s*(?P<unit>페이지|쪽|매|장|초|분|시간|일|개월|년|mm|cm|m|미터|g|kg|그램|GB|MB|인치|ppm|ipm|dB|W|와트|%|퍼센트|대|개|자|자리|등급)"
+    r"(?![A-Za-z])", re.I)
+_UNIT_FORMS = {
+    "페이지": r"페이지|매|장|쪽", "쪽": r"페이지|매|장|쪽", "매": r"매|장|페이지", "장": r"매|장|페이지",
+    "m": r"m(?![a-z])|미터", "미터": r"m(?![a-z])|미터", "g": r"g(?![a-z/])|그램", "그램": r"g(?![a-z/])|그램",
+    "%": r"%|퍼센트", "퍼센트": r"%|퍼센트", "w": r"W|와트", "와트": r"W|와트", "인치": r"인치|\"|inch",
+}
+
+
+def _recheck_worthwhile(question: str, added) -> bool:
+    """Spend a second generation only when wider Context brings a new source that can answer."""
+    if not added:
+        return False
+    asked = _ASKED_UNIT.search(question)
+    if not asked or len(_ASKED_UNIT.findall(question)) != 1:
+        return True
+    unit = asked["unit"]
+    forms = _UNIT_FORMS.get(unit.lower(), _UNIT_FORMS.get(unit, re.escape(unit)))
+    measured = re.compile(rf"\d[\d,.]*\s*(?:{forms})", re.I)
+    return any(measured.search(getattr(c, "text", "") or "") for c in added)
+
+
 def _declines_only_requested_measure(question: str, text: str) -> bool:
     """A qualitative caveat is not an answer to a single unreported quantity."""
     if _EARLIER_REQUEST.search(question):
@@ -888,6 +931,8 @@ def _declines_only_requested_measure(question: str, text: str) -> bool:
     query = question[:matches[0].start()] + question[matches[0].end():]
     if _OTHER_REQUEST.search(query):
         return False
+    for token in set(_QUESTION_NUMBER_TOKEN.findall(MODEL_CODE_RE.sub("", question))):
+        plain = plain.replace(token, " ")
     return not _NUMERIC_ANSWER.search(plain) and bool(_MEASURE_ABSENCE.search(plain))
 
 
@@ -916,6 +961,34 @@ def _declines_requested_literal(question: str, text: str) -> bool:
     # A stated width ("마지막 6자리") describes the format, not the value.
     without_width = re.sub(r"\b\d+\s*자리", "", plain)
     return not _CONCRETE_CODE.search(without_width)
+
+
+_MULTI_ASK = re.compile(r"각각|그리고|아울러|또한|동시에|(?<![가-힣])및(?![가-힣])|(?:고|며),\s")
+# 물음표 뒤에 이어지는 또 다른 요청 ("…있나요? 설정도 알려 주세요.")
+_ASK_AFTER_QUESTION = re.compile(r"알려|주세요|주십시오|설명|무엇|어떻게|어떤|어디|언제|몇|얼마")
+
+
+def _short_indeterminate_reply(question: str, text: str | None, requested_models: list[str]) -> bool:
+    """한 가지만 묻는 질문에 "설명서에 없다/확인되지 않는다"가 결론인 짧은 답은 보류다.
+
+    출처를 붙인 문장형 보류("…는 설명서에 제시되어 있지 않습니다. [출처]")가 답변으로 나가
+    근거 없음 문항이 오답(False Answer)이 되는 것을 막는다. Day-4 통합과 무관하게 적용하되,
+    아는 내용을 여러 줄로 함께 답한 경우(3줄 이상)나 여러 가지를 묻는 질문은 그대로 둔다.
+    """
+    if not text or not GENERATION.get("short_indeterminate_guard", True):
+        return False
+    asks = [part for part in re.split(r"[?？]", question) if part.strip()]
+    trailing_request = len(asks) > 1 and _ASK_AFTER_QUESTION.search(asks[-1])
+    if question.count("?") + question.count("？") > 1 or trailing_request or _MULTI_ASK.search(question):
+        return False
+    lines = [line for line in text.splitlines()
+             if line.strip() and not _is_heading_line(line, requested_models)]
+    if not lines or len(lines) > 2:
+        return False
+    plain = INLINE_CITATION_RE.sub("", QUOTED_RE.sub("", ITEM_LABEL_RE.sub("", lines[0])))
+    lead = re.split(r"(?<=[.!?])\s+", plain.strip())
+    first = " ".join(lead[:2]) if len(lead[0]) <= 6 else lead[0]
+    return bool(INDETERMINATE_RE.search(first))
 
 
 def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
@@ -2356,14 +2429,37 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             metrics=current_metrics(),
         )
 
+    def day4_fast_recovery() -> bool:
+        return integration.enabled() and GENERATION.get("day4_fast_recovery", False)
+
     def fast_recheck_enabled() -> bool:
-        return (integration.enabled() and GENERATION.get("day4_fast_recovery", False)
-                and retry_count == 0 and time.perf_counter() - started < 22.0)
+        enabled = GENERATION.get("refusal_recheck", False) or day4_fast_recovery()
+        return enabled and retry_count == 0 and time.perf_counter() - started < 22.0
+
+    def refusal_context():
+        """기본 거부 재확인 문맥: 이미 거부된 첫 문맥 전체 대신 상위 근거 일부 + 새 순위 근거.
+
+        첫 문맥으로는 답을 못 찾았으므로 새 근거가 핵심이다. 입력은 첫 문맥의 1.3배 이내로 두되
+        새 근거는 최소 3개(있는 만큼)를 남긴다.
+        """
+        keep = list(chunks[:4])
+        seen = {c.chunk_id for c in chunks}
+        budget = 8 if len(requested_models) >= 2 else 6
+        added = [c for c in ranked[:20] if c.chunk_id not in seen][:budget]
+        wider = keep + added
+        rendered = render(wider)
+        limit = 1.3 * len(context_text.encode("utf-8"))
+        while len(wider) > len(keep) + 3 and len(rendered.encode("utf-8")) > limit:
+            wider.pop()
+            rendered = render(wider)
+        return wider, rendered, wider[len(keep):]
 
     def expanded_context():
         # Keep every original source, including verified row/footnote groups.
         # Only add existing ranked evidence; no new retrieval or embeddings.
-        limit = max(len(chunks), 12 if len(requested_models) >= 2 else 8)
+        # At least a few more ranked sources than the first Context (which coverage may already
+        # have filled to 10); the byte bound below still caps the added input.
+        limit = max(len(chunks) + 5, 14 if len(requested_models) >= 2 else 12)
         wider = list(chunks)
         seen = {c.chunk_id for c in wider}
         for c in ranked[:20]:
@@ -2395,11 +2491,20 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     if (_is_insufficient(reply.text) or cleaned_reply is None
             or (_declines_only_requested_measure(question, cleaned_reply)
                 or _declines_requested_literal(question, cleaned_reply))
+            or _short_indeterminate_reply(question, cleaned_reply, requested_models)
             or (_leads_with_indeterminate(cleaned_reply, requested_models)
                 and not _supported_diagnostic_steps(question, cleaned_reply, grounding_models, chunks))):
         if not fast_recheck_enabled():
             return insufficient_result()
-        wider, wider_text = expanded_context()
+        if day4_fast_recovery():
+            wider, wider_text = expanded_context()
+            added = wider[len(chunks):]
+        else:
+            wider, wider_text, added = refusal_context()
+        if not _recheck_worthwhile(question, added):
+            # 새 근거가 없거나 묻는 단위의 수치가 새 근거에 없으면 같은 답이 반복될 뿐이다.
+            telemetry.record_claim_recovery({"phase": "abstain_recheck", "reason": "no_new_measured_source"})
+            return insufficient_result()
         recheck_prompt = expanded_prompt(wider_text) + (
             "\n\n<재확인>질문의 각 모델·항목·조건을 하나씩 확인하라. "
             "표 행의 모델 범위, 각주, 절차 순서, 도해 설명을 확인하라. "
@@ -2444,6 +2549,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                                           insufficient=_is_insufficient(normalized))
         cleaned, checked_models = _without_missing_value_lines(question, normalized, requested_models)
         if (_is_insufficient(normalized) or not cleaned or not _cited_chunks(cleaned, wider)
+                or _declines_only_requested_measure(question, cleaned)
+                or _short_indeterminate_reply(question, cleaned, checked_models)
                 or not _claims_are_grounded(cleaned, checked_models, wider, question=question)):
             return insufficient_result()
         reply = LlmReply(cleaned, checked.input_tokens, checked.output_tokens)
@@ -2486,7 +2593,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
         first_failed = False
     if first_failed:
-        if fast_recheck_enabled():
+        # 교정 재시도는 이미 낸 답을 원래 근거에 맞추는 단계라 Day-4 빠른 복구일 때만 문맥을 넓힌다.
+        if day4_fast_recovery() and fast_recheck_enabled():
             wider, wider_text = expanded_context()
             if len(wider) > len(chunks):
                 prompt = expanded_prompt(wider_text)
