@@ -981,10 +981,21 @@ def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
     return lead_is_indeterminate(lines[0])
 
 
+# 물음표 없이 한 문장으로 여러 항목을 나열해 묻는 질문: "나머지 조치는 무엇이고, … 메뉴 경로와, … 알려주세요"
+# 수치를 나란히 묻는 "무게는 얼마이며, …몇 초"는 _JOINED_QUANTITY가 따로 맡는다 (묻지 않은 수치가 대신 남지 않게)
+ENUMERATED_REQUEST_RE = re.compile(
+    r"(?:무엇|어디|어느|어떤|어떻게)[^,，?？.\n]{0,40}?(?:이고|이며|하고|하며|되고|되며)\s*[,，]"
+)
+
+
 def _is_compound_question(question: str) -> bool:
     # Day-4 통합 스위치와 관계없이 적용한다: 근거를 통과한 줄만 남기므로 기본 설정에서도 안전하고,
     # 기본 설정 서버에서 복합 질문 통째 보류가 남아 있었다 (Day-5 시험 서버, Day-4 공식 04·13).
-    return len(re.findall(r"[?？]", question)) >= 2
+    if len(re.findall(r"[?？]", question)) >= 2:
+        return True
+    # FINAL(11/30) 실제 1~5일차 240문항 D5S1-06: 물음표 없이 "무엇이고, …와, …알려주세요"로 세 항목을 물었는데
+    # 단일 항목 질문으로 판정돼, 근거 있는 첫 항목(자동 축소)까지 버리고 통째 보류했다 (두 회 모두 0점).
+    return bool(ENUMERATED_REQUEST_RE.search(question)) and not _JOINED_QUANTITY.search(question)
 
 
 def _supported_diagnostic_steps(question, text, models, chunks):
