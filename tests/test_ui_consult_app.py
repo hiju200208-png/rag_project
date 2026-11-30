@@ -214,3 +214,63 @@ def test_api_failure_and_abstention_render_without_internal_details(monkeypatch,
     assert app.session_state["result"].status.value == status
     assert all("private endpoint" not in str(node) for node in app.get("html"))
     assert _button(app, "모델명이나 화면 메시지 추가하기" if status == "insufficient_evidence" else "같은 질문으로 다시 시도")
+
+
+# 실제 /agent/invoke 응답 형태 (2026-11-30 DCP-T830DW 용지 걸림): 도입문 + 1~10단계 + 번호 없는 마무리 줄.
+# 이전에는 마무리 줄까지 단계로 보고 '1..N 연번'이 깨져 '단계별 따라 하기'가 숨겨졌다.
+_LIVE_PAPER_JAM = (
+    "용지함에서 인쇄 중 LCD에 [Paper Jam (용지 걸림)]이 표시된 경우 다음과 같이 조치합니다.\n"
+    + "\n".join(f"{n}. 조치 {n}을 합니다." for n in range(1, 11))
+    + "\n프린트 헤드를 이동할 때 잉크가 피부나 옷에 묻으면 비누나 세제를 푼 물로 즉시 씻어내십시오."
+    "\n용지 지지대를 딸깍 소리가 날 때까지 당겨 빼고 용지 지지 플랩을 펼칩니다.\n전원 코드를 다시 연결합니다."
+)
+
+
+def test_guide_plan_keeps_intro_interstitial_notes_and_outro():
+    from src.ui import consult as C
+
+    lines = C.parse_answer(_LIVE_PAPER_JAM, [])
+    paths, outro = C.guide_plan(lines)
+    assert len(paths) == 1 and [ln.no for ln in paths[0].steps] == list(range(1, 11))
+    assert paths[0].intro[0].text.startswith("용지함에서 인쇄 중")
+    assert [ln.text for ln in outro][-1] == "전원 코드를 다시 연결합니다."
+    # 단계 사이 주의 줄은 앞 단계에 붙는다 (첫 캡처: 1~7단계 뒤 ⚠︎ 주의사항)
+    mid = C.parse_answer("1. 플러그를 뽑습니다.\n주의: 인코더 스트립을 만지지 마십시오.\n2. 용지를 꺼냅니다.", [])
+    paths, outro = C.guide_plan(mid)
+    assert [ln.no for ln in paths[0].steps] == [1, 2] and paths[0].notes[0][0].text.startswith("주의")
+    # WPS 누름 버튼 / PIN 처럼 번호가 다시 시작하면 별도 절차
+    two = C.parse_answer("WPS 누름 버튼\n1. a\n2. b\nWPS PIN\n1. c\n2. d\n3. e", [])
+    paths, _ = C.guide_plan(two)
+    assert [len(p.steps) for p in paths] == [2, 3] and paths[1].intro[0].text == "WPS PIN"
+    # 번호가 건너뛰거나 겹치면 모호 → 전체 안내
+    assert C.guide_plan(C.parse_answer("1. a\n3. b", [])) is None
+    assert C.guide_plan(C.parse_answer("1. a\n2. b\n2. c", [])) is None
+    assert C.guide_plan(C.parse_answer("1. a\n설명", [])) is None
+
+
+def test_live_paper_jam_answer_offers_guided_mode(monkeypatch):
+    class Reply:
+        status_code = 200
+
+        def json(self):
+            return {"answer": _LIVE_PAPER_JAM}
+
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: Reply())
+    app = AppTest.from_string("from src.ui.page_consult import render\nrender()").run()
+    app.text_area(key="draft").set_value("DCP-T830DW 일반 용지함에서 용지가 걸렸어요. LCD에 용지 걸림이 표시돼요.")
+    _button(app, "질문하기").click().run()
+    assert not app.exception
+    control = app.get("button_group")[-1]
+    assert control.value == "전체 절차"
+    html = " ".join(str(node.proto) for node in app.get("html"))
+    assert "조치 10을 합니다" in html and "전원 코드를 다시 연결합니다" in html
+    control.set_value("단계별 따라 하기").run()
+    assert any("전체 10단계 중 1단계" in str(c.proto) for c in app.caption)
+    _button(app, "다음 단계").click().run()
+    assert app.session_state["guide_step"] == 1
+    assert any("전체 10단계 중 2단계" in str(c.proto) for c in app.caption)
+    _button(app, "이전 단계").click().run()
+    assert app.session_state["guide_step"] == 0
+    _button(app, "아직 안 돼요").click().run()
+    assert app.session_state["feedback"] == "not"
+    assert not app.exception

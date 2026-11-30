@@ -676,25 +676,32 @@ def _render_result() -> None:
                         alternatives.append((i, title))
                         break
         main_end = alternatives[0][0] if alternatives else len(rest)
-        paths = _numbered_paths([lead, *rest]) if lead and offers_resolution else []
+        plan = (C.guide_plan([lead, *rest[:main_end]])
+                if lead and offers_resolution and not alternatives and not groups else None)
         if groups:
             notes = _render_comparison(groups, models, notes)
             if notes:
                 st.markdown("### 추가 설명")
                 for i, ln in enumerate(notes):
                     _answer_line(ln, f"compare_note_{i}", roles)
-        elif paths:
-            alternatives = []
+        elif plan:
+            paths, outro = plan
+            multi = len(paths) > 1
             mode = st.segmented_control(T.S5_PROCEDURE_MODE, (T.S5_ALL_STEPS, T.S5_GUIDED_STEPS),
                                         default=T.S5_ALL_STEPS, required=True, key="procedure_mode")
-            for i, (intro, steps) in enumerate(paths):
-                for j, ln in enumerate(intro):
+            for i, path in enumerate(paths):
+                for j, ln in enumerate(path.intro):
                     _answer_line(ln, f"path_intro_{i}_{j}", roles)
                 if mode == T.S5_GUIDED_STEPS:
-                    _guided_procedure(steps, roles, i)
+                    _guided_procedure(path.steps, roles, i if multi else None, path.notes)
                 else:
-                    for j, ln in enumerate(steps):
-                        _answer_line(ln, f"path_step_{i}_{j}", roles)
+                    for j, ln in enumerate(path.steps):
+                        _answer_line(ln, f"path_step_{i}_{j}", roles,
+                                     T.S5_LEAD[atype] if not multi and j == 0 else "")
+                        for k, note in enumerate(path.notes.get(j, [])):
+                            _answer_line(note, f"path_note_{i}_{j}_{k}", roles)
+            for j, ln in enumerate(outro):
+                _answer_line(ln, f"path_outro_{j}", roles)
         elif lead:
             procedure = [lead, *rest[:main_end]]
             start = next((i for i, ln in enumerate(procedure) if ln.no is not None), len(procedure))
@@ -755,22 +762,8 @@ def _render_result() -> None:
     _followup_bar(models, atype)
 
 
-def _numbered_paths(lines: list[C.AnswerLine]) -> list[tuple[list[C.AnswerLine], list[C.AnswerLine]]]:
-    paths = []
-    intro, steps = [], []
-    for line in lines:
-        if line.no is None:
-            if steps:
-                paths.append((intro, steps))
-                intro, steps = [], []
-            intro.append(line)
-        else:
-            steps.append(line)
-    paths.append((intro, steps))
-    return paths if len(paths) > 1 and all(heading and C.can_guide_steps(run) for heading, run in paths) else []
-
-
-def _guided_procedure(steps: list[C.AnswerLine], roles: list[str], path: int | None = None) -> None:
+def _guided_procedure(steps: list[C.AnswerLine], roles: list[str], path: int | None = None,
+                      notes: dict[int, list[C.AnswerLine]] | None = None) -> None:
     key = "guide_step" if path is None else f"guide_step_{path}"
     positions = S if path is None else S.setdefault("guide_paths", {})
     index = min(positions.get(key, 0), len(steps) - 1)
@@ -783,6 +776,8 @@ def _guided_procedure(steps: list[C.AnswerLine], roles: list[str], path: int | N
                 _answer_line(ln, f"{key}_caution_{ln.no}", roles)
         st.caption(f"전체 {len(steps)}단계 중 {index + 1}단계")
         _answer_line(step, f"{key}_line_{index}", roles, T.S5_LEAD["how_to"] if index == 0 else "")
+        for k, note in enumerate((notes or {}).get(index, [])):
+            _answer_line(note, f"{key}_note_{index}_{k}", roles)
         with st.container(horizontal=True, gap="small"):
             if st.button("이전 단계", key=f"{key}_prev", disabled=index == 0, icon=":material/arrow_back:"):
                 positions[key] = index - 1

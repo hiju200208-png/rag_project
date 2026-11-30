@@ -334,6 +334,44 @@ def can_guide_steps(lines: list[AnswerLine]) -> bool:
     return len(lines) >= 2 and [line.no for line in lines] == list(range(1, len(lines) + 1))
 
 
+@dataclass
+class GuidePath:
+    """번호 절차 하나. intro=절차 앞 도입·방법 제목, notes=단계 i 뒤에 붙은 번호 없는 주의·참고 줄."""
+    intro: list[AnswerLine]
+    steps: list[AnswerLine]
+    notes: dict[int, list[AnswerLine]]
+
+
+def guide_plan(lines: list[AnswerLine]) -> tuple[list[GuidePath], list[AnswerLine]] | None:
+    """번호 단계 경계를 안전하게 알 수 있을 때만 (절차 목록, 마지막 안내 줄)을 돌려준다.
+
+    - 번호 없는 줄이 첫 단계 앞이면 도입문, 단계 사이면 앞 단계의 주의·참고, 마지막 단계 뒤면 완료 안내로 본다.
+    - 번호가 1로 다시 시작하면 별도 방법(예: WPS 누름 버튼 / PIN)으로 나눈다.
+    - 번호가 건너뛰거나 겹치거나 2단계 미만인 절차가 있으면 경계가 모호하므로 None (전체 안내로 표시).
+    """
+    paths: list[GuidePath] = []
+    current: GuidePath | None = None
+    pending: list[AnswerLine] = []
+    for line in lines:
+        if line.no is None:
+            pending.append(line)
+            continue
+        if current is not None and line.no == len(current.steps) + 1:
+            if pending:
+                current.notes.setdefault(len(current.steps) - 1, []).extend(pending)
+                pending = []
+            current.steps.append(line)
+            continue
+        if line.no != 1:
+            return None
+        current = GuidePath(pending, [line], {})
+        pending = []
+        paths.append(current)
+    if not paths or any(len(path.steps) < 2 for path in paths):
+        return None
+    return paths, pending
+
+
 _MARK = re.compile(r"\[([^\[\]\r\n]+)\]")
 _BULLET = re.compile(r"^\s*(?:[-•*]|\d+[.)])\s+")
 _CHUNK_ID = re.compile(r"^[A-Z][A-Z0-9-]*#p\d+#\d+$")
