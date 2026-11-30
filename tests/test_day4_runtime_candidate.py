@@ -401,7 +401,8 @@ def test_fast_recheck_provider_failure_remains_error(
 ):
     monkeypatch.setitem(config.GENERATION, "day4_fast_recovery", True)
     monkeypatch.setitem(config.GENERATION, "day4_claim_recovery", False)
-    fake_retrieval(monkeypatch, [chunk(1, "중량: 12 kg")])
+    # 재확인은 넓힐 새 근거가 있을 때만 호출되므로 첫 문맥(5개) 밖 순위 근거를 둔다.
+    fake_retrieval(monkeypatch, [chunk(1, "중량: 12 kg")] + [chunk(i, f"설치 방법 {i}") for i in range(2, 8)])
     sdk = MockSDK(["INSUFFICIENT_EVIDENCE"])
     first_call = sdk.chat.completions.create
     attempts = 0

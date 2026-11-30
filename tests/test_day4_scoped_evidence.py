@@ -682,21 +682,25 @@ def test_scoped_evidence_reaches_actual_mock_sdk_input(monkeypatch, scenario):
     result = replay({"question": q, "ranked_ids": ids(ranked), "context_limit": 2,
                      "required_chunk_ids": ids(targets), "required_text_fragments": fragments},
                     ChunkStore(corpus), check_dispatch=True)
-    assert result["off"]["initial_sdk_evidence_verified"] is False
+    # model_table: 기본 경로도 "테이블의 버튼" 안내 뒤에 요청 모델 전용 행을 붙인다
+    # (coverage_context.structural_siblings, 2026-11-30). 다른 시나리오는 여전히 기본 경로에서 빠진다.
+    assert result["off"]["initial_sdk_evidence_verified"] is (scenario == "model_table")
     assert result["on"]["initial_sdk_evidence_verified"] is True
     assert result["on"]["missing_required_ids"] == []
-    assert result["on"]["context_bytes"] <= result["off"]["context_bytes"]
     initial = next(a for a in result["on"]["mock_sdk"]["attempts"] if a["phase"] == "initial")
-    assert initial["policy"] == "scoped_original"
-    assert wrong.chunk_id not in initial["chunk_ids"]
     if scenario == "model_table":
-        assert initial["chunk_ids"] == [anchor.chunk_id, right.chunk_id, header.chunk_id]
-        assert result["on"]["context_ids"] == initial["chunk_ids"]
-    for check in initial["required_source_checks"]:
-        assert check["full_original_block_in_sdk"] is True
-        assert check["original_hybrid_rank"] > 2
-        assert 1 <= check["sdk_context_position"] <= 2
-        assert MODEL in check["applicable_models"]
+        # 기본 선택이 이미 필요한 행을 담으므로 scoped 정책이 끼어들지 않는다.
+        assert initial["policy"] == "baseline"
+        assert right.chunk_id in initial["chunk_ids"]
+    else:
+        assert result["on"]["context_bytes"] <= result["off"]["context_bytes"]
+        assert initial["policy"] == "scoped_original"
+        assert wrong.chunk_id not in initial["chunk_ids"]
+        for check in initial["required_source_checks"]:
+            assert check["full_original_block_in_sdk"] is True
+            assert check["original_hybrid_rank"] > 2
+            assert 1 <= check["sdk_context_position"] <= 2
+            assert MODEL in check["applicable_models"]
 
 
     if scenario == "model_table":

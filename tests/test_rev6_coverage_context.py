@@ -100,6 +100,31 @@ def test_text_pointing_to_table_adds_rows_for_requested_model():
     assert cc.structural_siblings([text], ["M1"], store) == ["DOC#p3#02"]
 
 
+def test_table_reference_prefers_model_row_over_shared_header():
+    # 공유 머리 행이 앞에 있어도 요청 모델 전용 행(실제 답)이 먼저 붙는다.
+    text = chunk("DOC#p3#01", "다음 테이블의 버튼을 눌러 동작 A를 합니다.", models=("M1", "M2"))
+    header = chunk("DOC#p3#02", "적용 가능한 모델: 동작 A를 하려면", models=("M1", "M2"), kind="table_row")
+    row_m2 = chunk("DOC#p3#03", "M2 › 동작 A를 하려면: 버튼 B2", models=("M2",), kind="table_row")
+    row_m1 = chunk("DOC#p3#04", "M1 › 동작 A를 하려면: [버튼 B1]", models=("M1",), kind="table_row")
+    store = Store([text, header, row_m2, row_m1])
+    assert cc.structural_siblings([text], ["M1"], store) == ["DOC#p3#04", "DOC#p3#02"]
+
+
+def test_procedure_adds_next_numbered_step_split_into_its_own_chunk():
+    first = chunk("DOC#p4#03", "1. 부품 A를 닫습니다.\n2. 부품 B를 빼냅니다.", models=("M1", "M2"), kind="procedure")
+    third = chunk("DOC#p4#04", "3. (M1 전용) 부품 C를 들어올립니다.", models=("M1",), kind="procedure")
+    later = chunk("DOC#p4#05", "5. 부품 B를 밀어 넣습니다.", models=("M1", "M2"), kind="procedure")
+    store = Store([first, third, later])
+    assert cc.structural_siblings([first], ["M1"], store) == ["DOC#p4#04"]
+    # 다음 단계 번호가 아니면 붙이지 않는다.
+    assert cc.structural_siblings([first], ["M1"], Store([first, later])) == []
+    # 앞 안내문이 여러 개여도 안내문 1개 + 다음 단계 1개가 각각 붙는다.
+    note1 = chunk("DOC#p4#01", "• 설정 D 안내", models=("M1", "M2"))
+    note2 = chunk("DOC#p4#02", "(M1) 설정 E 안내", models=("M1",))
+    store = Store([note1, note2, first, third, later])
+    assert cc.structural_siblings([first], ["M1"], store) == ["DOC#p4#01", "DOC#p4#04"]
+
+
 def test_anaphoric_request_uses_previous_source_condition():
     first = chunk("DOC#p2#01", "표지를 추가합니다. • 기지국 ID를 설정하지 않으면 이 기능은 작동되지 않습니다.")
     target = chunk("DOC#p9#01", "기지국 ID 설정 절차")
