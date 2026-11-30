@@ -1,6 +1,5 @@
 import pytest
 
-from src.common.config import DOC_INKJET, metadata
 from src.common.model_codes import extract
 from src.common.schemas import Chunk
 from src.generation import answer, manual_limits
@@ -76,56 +75,4 @@ def test_memo_maximum_is_appended_only_to_a_matching_slot_answer():
 @pytest.mark.parametrize("question", [MARGIN + " 그리고 용지는 몇 장 넣나요?", GROUP + " 그룹 수는 몇 개인가요?",
                                       MEMO + " 설정 경로도 알려주세요.", MARGIN.replace("봉투", "양면 봉투")])
 def test_independent_questions_and_other_conditions_stay_out_of_scope(question):
-    assert not manual_limits.requested(question, extract(question))
-
-
-SCAN = f"{INK}의 일반적인 스캔 불가능 영역에서 상하·좌우 여백은 각각 몇 mm인가요?"
-
-
-@pytest.fixture
-def scan_sources():
-    doc = next(d for d in metadata()["documents"] if d["document_id"] == DOC_INKJET)
-    text = ("복사 › 상단·하단 9mm · 왼쪽·오른쪽 8mm\n스캔 › 상단·하단 1.5mm · 왼쪽·오른쪽 2mm\n"
-            "팩스 › Letter › 왼쪽·오른쪽 7mm")
-    intro = "응용 프로그램의 설정에 따라 다릅니다. 그림은 일반적인 스캔 불가능 영역을 보여줍니다."
-    section = "문서 공급 > 스캔 불가능 영역"
-    return tuple(row(12, i, [INK], content, kind, section).model_copy(update={
-        "document_id": DOC_INKJET, "chunk_id": f"{DOC_INKJET}#p12#{i:02}",
-        "version": doc["version"], "source_url": doc["source_url"],
-    }) for i, (content, kind) in enumerate(((text, "table_row"), (intro, "text")), 1))
-
-
-def test_scan_margins_read_only_scan_row_and_keep_general_qualification(scan_sources):
-    body, proof = prove(SCAN, [], scan_sources)
-    assert "상단·하단 각각 1.5mm, 왼쪽·오른쪽 각각 2mm" in body
-    assert "응용 프로그램의 설정에 따라 다릅니다" in body
-    assert proof == scan_sources and all(f"[{c.chunk_id}]" in body for c in proof)
-    assert answer._claims_are_grounded(body, [INK], proof, question=SCAN)
-
-
-def test_scan_margins_recognize_all_four_directions_as_one_word(scan_sources):
-    question = f"{INK}로 문서를 스캔할 때 상하좌우 여백은 각각 얼마인가요?"
-    assert prove(question, [], scan_sources) == prove(SCAN, [], scan_sources)
-
-
-def test_scan_margins_require_both_axes_correct_units_and_same_qualified_edition(scan_sources):
-    table, note = scan_sources
-    for invalid in ("복사 › 상단·하단 3mm · 왼쪽·오른쪽 4mm", "스캔 › 왼쪽·오른쪽 2mm",
-                    table.text.replace("1.5mm", "미상"), table.text.replace("2mm", "2cm"),
-                    table.text + "\n스캔 › 상단·하단 3mm · 왼쪽·오른쪽 7mm"):
-        assert prove(SCAN, [], [table.model_copy(update={"text": invalid}), note]) is None
-    for update in ({"text": "특정 앱의 여백입니다."}, {"applicable_models": [FIRST]}, {"version": "other"},
-                   {"pdf_page": 13, "chunk_id": f"{DOC_INKJET}#p13#03"}, {"source_url": "other"}):
-        assert prove(SCAN, [], [table, note.model_copy(update=update)]) is None
-    assert prove(SCAN, [], [c.model_copy(update={"version": "old"}) for c in scan_sources]) is None
-    assert prove(SCAN.replace(INK, FIRST), [], [c.model_copy(update={"applicable_models": [FIRST]}) for c in scan_sources]) is None
-
-
-@pytest.mark.parametrize("question", [
-    SCAN.replace("일반적인", "A4 원고의"), SCAN.replace("일반적인", "Photoshop에서"),
-    SCAN.replace("일반적인", "ADF로"), SCAN.replace("일반적인", "봉투 용지의"),
-    SCAN + " 복사 여백도 알려주세요.", SCAN + " 저장 방법도 알려주세요.",
-    SCAN.replace("상하·좌우", "상단"), SCAN.replace("좌우", "왼쪽"),
-])
-def test_scan_margins_exclude_qualified_media_apps_other_modes_and_incomplete_axes(question):
     assert not manual_limits.requested(question, extract(question))

@@ -2005,7 +2005,31 @@ def _base_result(*, status: Status, answer_text: str, requested_models: list[str
 
 def answer(question: str, model: str | None = None, conditions: dict | None = None,
            config: str | None = None) -> AgentResult:
-    """검색 구성 config(기본: config.AGENT_RETRIEVAL_CONFIG) 근거로 답한다. 평가 모드에서는 되묻지 않는다."""
+    """검색 구성 config(기본: config.AGENT_RETRIEVAL_CONFIG) 근거로 답한다. 평가 모드에서는 되묻지 않는다.
+
+답한 결과에 한해 빠진 질문 항목을 넓은 근거에서 한 번 더 채운다 (src.generation.final_completion,
+    기본 켜짐, RAG_FINAL_COMPLETION=0이면 끔). 보류·오류 결과는 그대로 둔다.
+    """
+    from src.generation import final_completion
+
+    if not final_completion.enabled():
+        return _answer_core(question, model, conditions, config)
+    started = time.perf_counter()
+    result = _answer_core(question, model, conditions, config)
+    if result.status == Status.ANSWERED:
+        requested_models = [model] if model else extract(question or "")
+        completed = final_completion.complete(question, result, requested_models=requested_models)
+        if completed is not result:
+            completed.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+            telemetry.record_claim_recovery({"phase": "final_completion", "reason": "missing_requested_item",
+                                             "source_ids": [c.chunk_id for c in completed.citations]})
+        result = completed
+    return result
+
+
+def _answer_core(question: str, model: str | None = None, conditions: dict | None = None,
+                 config: str | None = None) -> AgentResult:
+    """검색 구성 config 근거로 답하는 본래 경로 (answer()가 감싼다)."""
     config = config or AGENT_RETRIEVAL_CONFIG
     del conditions  # v0 평가 모드는 질문 한 번으로 끝낸다.
     started = time.perf_counter()
@@ -2627,11 +2651,9 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
             from src.generation import (
                 borderless_limits,
-                driver_duplex_finish,
                 lock_settings,
                 manual_limits,
                 operator_guidance,
-                pickup_roller,
                 receive_capacity,
                 support_answer_completion,
                 tad_setup,
@@ -2643,9 +2665,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             comparison = timing_comparison.repair(question, requested_models, text, chunks)
             if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
                 text, evidence = comparison, chunks
-            cleaned = pickup_roller.repair_cited_action(question, requested_models, text, evidence)
-            if cleaned and _claims_are_grounded(cleaned, requested_models, evidence, question=question):
-                text = cleaned
             if loading_face:
                 corroborated = loading_face.corroborate(question, text, runtime.store().all())
                 if corroborated:
@@ -2673,13 +2692,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                         if proved and len(_within_runner_pages(proved)) == len(proved):
                             text, evidence = repaired, sources
                             break
-            finish = driver_duplex_finish.repair(question, requested_models, text, evidence, ranked[:20])
-            if finish is not None:
-                body, sources = finish
-                cited = _cited_chunks(body, sources)
-                if (cited and len(_within_runner_pages(cited)) == len(cited)
-                        and _claims_are_grounded(body, requested_models, sources, question=question)):
-                    text, evidence = body, sources
         cited = _cited_chunks(text, evidence)
         runner_chunks = _within_runner_pages(cited)
         if integration.enabled():
@@ -2815,8 +2827,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
 
             proof = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
             if proof is None:
-                proof = rate_statements.brochure_print_rate(question, requested_models, chunks)
-            if proof is None:
                 for procedure in (manual_panel_answers, wlan_report, manual_limits, manual_status_reply):
                     if procedure.requested(question, requested_models):
                         proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
@@ -2834,23 +2844,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         return result_with_citations(text, evidence, Status.ANSWERED)
 
     if GENERATION.get("rev6_coverage_context"):
-        from src.generation import (
-            admin_password_reset, driver_saving_options, eco_backlight, firmware_version_menus,
-            nup_layout_limits, pickup_roller, print_history, wlan_key_edit, wlan_report,
-        )
-        from src.retrieval import runtime
-
-        for procedure in (admin_password_reset, pickup_roller, nup_layout_limits, eco_backlight,
-                          driver_saving_options, firmware_version_menus, wlan_key_edit):
-            if procedure.requested(question, requested_models):
-                proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
-                if proof is not None:
-                    body, sources = proof
-                    if (procedure is firmware_version_menus
-                            and procedure.covers_draft(reply.text, requested_models, sources)):
-                        continue
-                    if _claims_are_grounded(body, requested_models, sources, question=question):
-                        return result_with_citations(body, sources, Status.ANSWERED)
+        from src.generation import print_history, wlan_report
         wireless = wlan_report.touchscreen_setup(question, requested_models, ranked)
         if wireless is not None:
             body, sources, unknown = wireless

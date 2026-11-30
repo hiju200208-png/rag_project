@@ -39,9 +39,6 @@ _DENIAL = re.compile(r"없|않|아닙|아니|못|불가|불명|미기재|어렵|
 
 
 def _intent(q):
-    if (re.search(r"양면\s*복사", q) and re.search(r"순서|절차|단계", q)
-            and not re.search(r"(?:매수|부수)[^.!?]{0,15}(?:빼|제외|생략|말고)", q)):
-        return "duplex_copy_steps"
     if (re.search(r"AirPrint|iPrint\s*&\s*Scan", q, re.IGNORECASE) and _MAC.search(q)
             and re.search(r"\bdocx\b|워드\s*문서", q, re.IGNORECASE)):
         return "mac_print"
@@ -347,34 +344,6 @@ def _fax(q, model, text, cited):
             f"약 {total}초입니다. [{row.chunk_id}]")
 
 
-def _duplex_copy_steps(text, model, cited):
-    """Restore the count entry between two cited menu actions in their original order."""
-    if re.search(r"매수|몇\s*부|부수", text):
-        return None
-    path = re.compile(r"\[복사\]\s*(?:→|>)\s*(?=\[양면 복사\]\s*(?:→|>)\s*\[양면(?:⇒|→)양면\])")
-    lines = text.splitlines(keepends=True)
-    indices = [i for i, line in enumerate(lines) if path.search(line)]
-    if len(indices) != 1:
-        return None
-    i = indices[0]
-    line = lines[i]
-    if len(path.findall(line)) != 1 or re.search(r"대신|아닌|아니|않|제외|생략|건너뛰|금지|없", line):
-        return None
-    step = _only(c for c in cited if c.document_id.startswith("MAN-") and c.chunk_type == "procedure"
-                 and model in (c.section or "").rsplit(" › ", 1)[-1].split("/")
-                 and f"[{c.chunk_id}]" in line and "[양면⇒양면]" in c.text
-                 and re.search(r"(?m)^\d+\. \(복사\)를 누릅니다\.\s*"
-                               r"\d+\. 다이얼 패드를 사용하여 매수를 입력합니다\.", c.text)
-                 and re.search(r"매수를 입력합니다\.(?s:.*?)\[양면 복사\] 옵션을 선택합니다", c.text))
-    if step is None:
-        return None
-    # Only the two layout menus are confirmed with OK. Keep the keypad step
-    # separate so that a draft's “confirm each option” still refers to them.
-    count_step = f"복사 버튼을 누른 뒤 다이얼 패드로 복사 매수를 입력합니다. [{step.chunk_id}]"
-    lines[i] = count_step + "\n" + path.sub("", line)
-    return "".join(lines)
-
-
 def repair(question, models, text, chunks, corpus):
     if not requested(question, models) or not text:
         return None
@@ -392,9 +361,7 @@ def repair(question, models, text, chunks, corpus):
             return None
         body, additional = result
         return body, list({c.chunk_id:c for c in [*chunks,*additional]}.values())
-    if intent == "duplex_copy_steps":
-        body = _duplex_copy_steps(text, model, cited)
-    elif intent == "wireless_standard":
+    if intent == "wireless_standard":
         body = _wireless_standard(question, text, cited)
     elif intent == "phone_power":
         body = _phone_power(text, model, cited, chunks)

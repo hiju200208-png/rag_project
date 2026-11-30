@@ -10,10 +10,6 @@ from src.generation.duplex_limits import _SIZE as _PAPER_SIZE
 _MAC = re.compile(r"(?<![A-Za-z])Mac(?:OS)?(?![A-Za-z])|맥", re.IGNORECASE)
 
 def _topic(q):
-    if (re.findall(r"\[([^\[\]]+)\]", q) == ["분리됨"] and re.search(r"VoIP|인터넷\s*전화", q, re.I)
-            and "반복" in q and "팩스" in q and "모뎀" in q and re.search(r"ECM|오류\s*정정", q, re.I)
-            and not re.search(r"아닌|아니라|대신|제외", q)):
-        return "disconnected_fax"
     if "팩스" in q and re.search(r"맥|mac", q, re.IGNORECASE) and re.search(r"리눅스|Linux", q, re.IGNORECASE) and re.search(r"수신|송수신", q):
         return "pc_fax"
     if ("팩스" in q and re.search(r"(?<![a-z])legal\b|리걸", q, re.IGNORECASE) and "ADF" in q.upper()
@@ -47,51 +43,6 @@ def _edition(c):
 
 def _ref(c):
     return f"[{c.chunk_id}]"
-
-
-def _disconnected_fax(text, chunks, anchors, corpus, owner):
-    setting_effect = re.compile(r"\[기본\(VoIP 경우\)\]을 선택하면 모뎀 속도가 ([\d,]+)bps로 줄고 "
-                                r"ECM\(오류 정정 모드\)이 해제됩니다\.")
-    settings = _one(c for c in anchors if c.document_id.startswith("MAN-") and c.chunk_type == "procedure"
-                    and (c.section or "").endswith("> 전화선 간섭/VoIP")
-                    and setting_effect.search(c.text))
-    if not settings:
-        return None
-    # Require the message, the recurring VoIP condition, and the link to this procedure on one table row.
-    row = _one(c for c in corpus if _edition(c) == _edition(settings) and c.chunk_type == "table_row"
-               and " > 오류 및 유지보수 메시지" in (c.section or "")
-               and re.search(r"(?m)^\[분리됨\]:[^\n]*반복적으로 호출이 중지되고 VoIP[^\n]*"
-                             r"호환성을 기본\(VoIP용\)으로 변경해보십시오\. → 관련 정보: 전화선 간섭/VoIP(?:\n|$)", c.text))
-    if not row or _ref(row) in text or any(c.chunk_id == row.chunk_id and _edition(c) != _edition(row) for c in chunks):
-        return None
-    # Attribute only an affirmative setting recommendation and require its rated effects to be intact.
-    plain = text.replace("**", "")
-    scope = recognition(re.sub(r"\[(?:MAN|BRO|QSG)-[^\]]+\]", "", plain))
-    if scope.status != "unspecified" and not (scope.safe_to_apply and scope.targets == (owner,)):
-        return None
-    expected = setting_effect.search(settings.text)[1].replace(",", "")
-    contrary = re.compile(r"않|아니|아닌|말고|말아|마세요|마십시오|대신|제외|금지|필요 없|하지 말")
-    sentences = list(re.finditer(r"[^.!?\n/]+[.!?]", text))
-    effects = [match[0].replace("**", "") for match in sentences
-               if text[match.end():].lstrip().startswith(_ref(settings))]
-    if not any(not contrary.search(s) and "모뎀" in s and "속도" in s
-               and [v.replace(",", "") for v in re.findall(r"([\d,]+)\s*bps", s, re.I)] == [expected]
-               and re.search(r"ECM(?:\(오류 정정 모드\))?(?:은|는|이|가|을|를)?\s*(?:해제|비활성화)(?:됩|합|됩니|합니|하고|되고|된)", s)
-               for s in effects):
-        return None
-    claim = _one(m for m in sentences if not contrary.search(m[0]) and "VoIP" in m[0] and "호환성" in m[0]
-                 and re.search(r"\[기본\(VoIP 경우\)\](?:\*\*)?(?:으)?로\s*(?:변경|설정)"
-                               r"(?:하세요|하십시오|합니다|하도록 권합니다|하는 것이 좋습니다)\.", m[0]))
-    if not claim:
-        return None
-    tail = text[claim.end():]
-    # Remove a generic receiving-problem reference only when it belongs to this same recommendation.
-    prefix = _one(_ref(c) for c in anchors if _edition(c) == _edition(settings) and c.chunk_type == "table_row"
-                  and (c.section or "").endswith("› 팩스 수신") and tail.lstrip().startswith(_ref(c)))
-    if prefix:
-        tail = tail.lstrip()[len(prefix):]
-    revised = text[:claim.end()] + " " + _ref(row) + tail
-    return revised, list({c.chunk_id: c for c in [*chunks, row]}.values())
 
 
 def _duplex_size(text, chunks, anchors, corpus, owner):
@@ -261,8 +212,6 @@ def repair(question, models, text, chunks, corpus):
     anchors = [c for c in chunks if _eligible(c, owner) and _ref(c) in text]
     corpus = [c for c in corpus if _eligible(c, owner)]
     topic = _topic(question)
-    if topic == "disconnected_fax":
-        return _disconnected_fax(text, chunks, anchors, corpus, owner)
     if topic == "duplex_size":
         return _duplex_size(text, chunks, anchors, corpus, owner)
     lines = text.splitlines()
