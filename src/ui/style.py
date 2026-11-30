@@ -15,6 +15,17 @@ SOFT = "#f3f3f0"
 CSS = f"""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap');
+:root {{
+  --consult-blue: #306080;
+  --consult-action: #284f6b;
+  --consult-ink: #292b2e;
+  --consult-muted: #515459;
+  --consult-border: #b7c2ca;
+  --consult-line: #dedfe1;
+  --consult-tint: #e5eef5;
+  --consult-card: #f2f5f7;
+  --consult-surface: #f7f9fb;
+}}
 html, body, [data-testid="stAppViewContainer"], .stMarkdown, button, input, textarea {{
   font-family: 'Noto Sans KR', system-ui, sans-serif;
 }}
@@ -35,12 +46,12 @@ html, body, [data-testid="stAppViewContainer"], .stMarkdown, button, input, text
 .stTabs [data-baseweb="tab-highlight"] {{ background:{DARK}; }}
 
 /* 상단 바 */
-.st-key-topbar {{ border-bottom:1px solid #ececE8; padding:6px 0; margin-bottom:6px; }}
+.st-key-topbar {{ border-bottom:1px solid var(--consult-line); padding:6px 0; margin-bottom:6px; }}
 .ts-top {{ display:flex; align-items:center; gap:10px; padding:6px 0; }}
 .ts-logo {{ width:16px; height:16px; border-radius:4px;
   background: conic-gradient(#e94b3c 0 25%, #f2b632 0 50%, #2fa36b 0 75%, #2f6fd6 0); }}
 .ts-brand {{ font-weight:700; font-size:15px; }}
-.st-key-topnav button {{ border:none !important; background:transparent !important; color:#555 !important;
+.st-key-topnav button {{ border:none !important; background:transparent !important; color:var(--consult-muted) !important;
   padding:2px 6px !important; min-height:0 !important; font-size:14px; }}
 .st-key-topnav button:hover {{ color:{DARK} !important; text-decoration:underline; }}
 .ts-pill {{ display:inline-block; border:1.5px solid {DARK}; border-radius:999px; padding:3px 12px; font-weight:700;
@@ -61,9 +72,12 @@ html, body, [data-testid="stAppViewContainer"], .stMarkdown, button, input, text
   font-weight:700; min-height:0 !important; padding:7px 10px !important; }}
 [class*="st-key-mrow_"] button > div {{ justify-content:flex-start !important; width:100%; }}
 [class*="st-key-mrow_"] button p {{ text-align:left; }}
-[class*="st-key-mrow_"] {{ margin-bottom:-10px; }}
-[class*="st-key-mrow_"] button:hover {{ background:{SOFT} !important; }}
-[class*="st-key-mrow_"][class*="_sel"] button {{ background:#eef0f2 !important; color:{DARK} !important; }}
+.ts-model-context {{ background:var(--consult-card); color:var(--consult-ink); border-radius:8px; padding:8px 12px; margin:0; font-size:14px; }}
+[class*="st-key-model_list_"] {{ gap:2px !important; }}
+.st-key-model_actions {{ padding-top:8px; }}
+[class*="st-key-mrow_"] button:hover {{ background:var(--consult-surface) !important; }}
+[class*="st-key-mrow_"][class*="_sel"] button {{ background:var(--consult-tint) !important; color:var(--consult-ink) !important; }}
+[class*="st-key-mrow_"][class*="_current"] button {{ background:var(--consult-surface) !important; color:var(--consult-blue) !important; }}
 [class*="st-key-mrow_"][class*="_sel"] button p {{ width:100%; text-align:left; }}
 .st-key-askcard .stFormSubmitButton button[kind="secondaryFormSubmit"] {{ border-radius:999px; font-size:13px;
   font-weight:700; }}
@@ -71,17 +85,17 @@ html, body, [data-testid="stAppViewContainer"], .stMarkdown, button, input, text
 .st-key-examples {{ gap:8px !important; flex-wrap:wrap; align-items:center; }}
 .st-key-examples button {{ border-radius:999px !important; font-weight:700; font-size:13px; padding:2px 12px !important;
   min-height:0 !important; }}
-.ts-foot {{ color:#999; font-size:12px; margin-top:22px; }}
+.ts-foot {{ color:#595959; font-size:14px; margin-top:22px; }}
 .ts-error {{ color:#c62828; font-size:13px; margin-top:4px; }}
 
 /* 대화 */
 .ts-user {{ display:flex; justify-content:flex-end; margin:18px 0 10px; }}
-.ts-user span {{ background:{DARK}; color:#fff; border-radius:12px; padding:10px 16px; max-width:85%; }}
-.ts-ask {{ border-left:3px solid #c9c9c2; padding:2px 12px; color:#444; margin:10px 0 0 4px; font-size:14px; }}
+.ts-user span {{ background:var(--consult-ink); color:#fff; border-radius:12px; padding:10px 16px; max-width:85%; }}
+.ts-ask {{ border-left:3px solid var(--consult-border); padding:2px 12px; color:var(--consult-muted); margin:10px 0 0 4px; font-size:14px; }}
 .ts-choices {{ text-align:right; color:#777; font-size:12px; margin-top:-4px; }}
 .ts-chips {{ margin: 2px 0 8px; }}
-.ts-chip {{ display:inline-block; background:{SOFT}; border-radius:6px; padding:3px 9px; margin:0 6px 4px 0;
-  font-size:13px; color:#333; }}
+.ts-chip {{ display:inline-block; background:var(--consult-card); border-radius:6px; padding:3px 9px; margin:0 6px 4px 0;
+  font-size:13px; color:var(--consult-ink); }}
 .ts-chip b {{ margin-left:3px; }}
 
 /* 카드 공통 */
@@ -100,46 +114,130 @@ html, body, [data-testid="stAppViewContainer"], .stMarkdown, button, input, text
 .ts-step.done {{ color:#333; }} .ts-step.done::before {{ content:'✓'; color:#2e7d32; margin-right:8px; }}
 .ts-step.now {{ color:{DARK}; font-weight:700; }} .ts-step.now::before {{ content:'●'; color:{BLUE}; margin-right:8px; }}
 .ts-step.todo::before {{ content:'○'; margin-right:8px; }}
-.ts-wait {{ border:1px solid {LINE}; border-radius:10px; padding:10px 14px; color:#999; display:flex;
-  justify-content:space-between; }}
-.ts-wait b {{ background:#c9c9c2; color:#fff; border-radius:6px; padding:2px 10px; font-weight:500; }}
+.ts-wait {{ padding:8px 0; color:#555; }}
 
 /* S5 */
-.st-key-s5head {{ background:{SOFT}; border-radius:8px; padding:6px 12px; }}
-.st-key-s5head button {{ border:none !important; background:transparent !important; color:{BLUE} !important;
+.st-key-result_question .ts-user {{ margin:12px 0 0; }}
+.st-key-s5head {{ padding:2px 0; gap:8px !important; }}
+.st-key-s5head button {{ border:none !important; background:transparent !important; color:var(--consult-blue) !important;
   font-weight:700; padding:0 !important; min-height:0 !important; }}
-.ts-ok {{ background:#e6f4ea; color:#2e7d32; border-radius:6px; padding:2px 8px; font-size:13px; margin-right:8px; }}
+.ts-ok {{ color:var(--consult-blue); font-weight:600; font-size:13px; margin-right:8px; }}
 .ts-line {{ font-weight:700; }}
-.ts-first {{ border:1.5px solid {DARK}; border-radius:10px; padding:12px 16px; margin:12px 0 10px; }}
-.ts-first.sel {{ border-color:{BLUE}; }}
-.ts-first small {{ color:#666; display:block; margin-bottom:2px; }}
-.ts-first div {{ font-size:18px; font-weight:700; }}
-.st-key-rest [data-testid="stExpander"] details {{ border:1.5px dashed {LINE} !important; border-radius:10px; }}
-.ts-restline {{ padding:4px 0; border-bottom:1px solid #f0f0ec; }}
-.ts-ref {{ display:inline-block; background:{BLUE}; color:#fff; border-radius:4px; font-size:11px; padding:0 5px;
-  margin-left:4px; vertical-align:middle; }}
-.ts-ref.lite {{ background:#e3f2fa; color:{BLUE}; }}
-.ts-src {{ font-size:13px; color:#444; margin:4px 0; }}
+.st-key-card_6 {{ border:0; padding:0; gap:10px !important; }}
+[class*="st-key-answer_"] {{ column-gap:12px !important; row-gap:6px !important; padding:4px 0; }}
+.st-key-answer_lead {{ background:var(--consult-card); border-radius:10px; padding:12px 14px; }}
+.ts-answer-line {{ font-size:16px; line-height:1.6; overflow-wrap:anywhere; }}
+.ts-answer-line h3 {{ font-size:18px; margin:0 0 4px; padding:0; }}
+.ts-comparison-head h2 {{ font-size:22px; line-height:1.35; margin:0 0 8px; padding:0; }}
+.ts-comparison-chips {{ display:flex; flex-wrap:wrap; gap:6px; }}
+.ts-comparison-chips span {{ background:var(--consult-tint); color:var(--consult-blue); border-radius:6px;
+  padding:3px 9px; font-size:13px; line-height:1.5; font-weight:650; }}
+.ts-comparison-summary {{ margin-top:4px; background:var(--consult-surface); border:1px solid var(--consult-line);
+  border-radius:8px; padding:12px; font-size:15px; line-height:1.55; overflow-wrap:anywhere; }}
+.ts-comparison-summary h3 {{ font-size:15px; line-height:1.4; margin:0 0 8px; padding:0; }}
+.ts-comparison-summary-row {{ display:grid; grid-template-columns:minmax(7.5rem,max-content) minmax(0,1fr);
+  gap:8px; align-items:baseline; }}
+.ts-comparison-summary-row + .ts-comparison-summary-row {{ margin-top:4px; }}
+.ts-comparison-summary-row strong {{ font-size:13px; color:var(--consult-blue); font-weight:650; }}
+@media (max-width:460px) {{
+  .ts-comparison-summary-row {{ grid-template-columns:minmax(0,1fr); gap:2px; }}
+  .ts-comparison-summary-row + .ts-comparison-summary-row {{ margin-top:8px; }}
+}}
+[class*="st-key-comparison_group_"] {{ margin-top:10px; gap:8px !important; }}
+[class*="st-key-comparison_group_"] [data-testid="stMarkdownContainer"]:has(h3) {{ margin-bottom:0; }}
+[class*="st-key-comparison_group_"] h3 {{ font-size:18px; line-height:1.35; margin:0; padding:0; }}
+[class*="st-key-comparison_model_"] {{ border:1px solid var(--consult-line); border-radius:8px;
+  padding:12px; gap:8px !important; box-sizing:border-box; }}
+.ts-comparison-model {{ color:var(--consult-blue); font-size:14px; line-height:1.4; font-weight:650; }}
+[class*="st-key-comparison_model_"] [class*="st-key-ref_"] button {{ border-radius:6px; }}
+[class*="st-key-comparison_model_"] > [data-testid="stLayoutWrapper"]:last-child:has(button) {{ margin-top:auto; }}
+@media (min-width: 641px) {{
+  [class*="st-key-comparison_group_"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {{
+    align-items:stretch; column-gap:12px;
+  }}
+  [class*="st-key-comparison_group_"] [data-testid="stColumn"],
+  [class*="st-key-comparison_group_"] [data-testid="stColumn"] > [data-testid="stVerticalBlock"],
+  [class*="st-key-comparison_group_"] [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stLayoutWrapper"] {{
+    display:flex; flex-direction:column; flex-grow:1;
+  }}
+  [class*="st-key-comparison_group_"] [data-testid="stColumn"] [class*="st-key-comparison_model_"] {{
+    flex:1; min-width:0;
+  }}
+}}
+.ts-answer-marker {{ display:table; margin-bottom:4px; border-radius:5px; padding:1px 7px;
+  font-size:13px; font-weight:650; color:var(--consult-blue); background:var(--consult-tint); }}
+.ts-answer-marker.warning {{ color:#764818; background:#fbf0e2; }}
+.ts-menu-path {{ display:block; margin:3px 0; }}
+.ts-menu-token {{ color:#184c64; font-weight:600; }}
+[class*="st-key-ref_"] button {{ color:var(--consult-blue); background:#fff; border:1px solid var(--consult-border); padding:4px 10px; }}
+[class*="st-key-ref_"] button p {{ font-size:13px; white-space:nowrap; }}
+[class*="st-key-ref_"] button:hover {{ background:var(--consult-surface); text-decoration:underline; }}
+[class*="st-key-ref_"] button:focus-visible,
+.st-key-topnav button:focus-visible {{ outline:2px solid #15536e; outline-offset:2px; }}
+.ts-ref {{ display:inline-block; background:#236482; color:#fff; border-radius:4px; font-size:13px; padding:0 5px; }}
+.ts-src {{ font-size:14px; color:#444; margin:4px 0; overflow-wrap:anywhere; }}
+.ts-src ul {{ margin:4px 0 12px; padding-inline-start:1.25em; }}
 .ts-src b {{ color:{DARK}; }}
-.ts-src .p {{ color:#888; }}
+.ts-src .p {{ color:#595959; }}
 .ts-notice {{ border-radius:8px; padding:12px 14px; margin:8px 0; }}
 .ts-notice.warn {{ background:#fff7e6; color:#7a4b00; }}
 .ts-notice.err {{ background:#fdecea; color:#8a1c1c; }}
 .ts-notice small {{ display:block; color:#777; margin-top:4px; }}
-.st-key-followbar {{ border:1px solid {LINE}; border-radius:10px; padding:4px 8px 4px 12px; margin-top:12px; }}
-.st-key-followbar input {{ border:none !important; background:#fff !important; }}
-.st-key-followbar [data-baseweb="input"] {{ border:none !important; background:#fff !important; }}
+.st-key-followbar {{ margin-top:16px; }}
+[data-testid="stMain"]:has(.st-key-topbar) [data-baseweb="input"],
+[data-testid="stMain"]:has(.st-key-topbar) [data-baseweb="input"] > div,
+[data-testid="stMain"]:has(.st-key-topbar) [data-testid="stTextInputRootElement"],
+[data-testid="stMain"]:has(.st-key-topbar) input,
+[role="dialog"]:has(.st-key-model_search) [data-baseweb="input"],
+[role="dialog"]:has(.st-key-model_search) [data-baseweb="input"] > div,
+.st-key-model_search [data-testid="stTextInputRootElement"],
+.st-key-model_search input {{ background:#fff !important; }}
+.st-key-followbar [data-baseweb="input"], .st-key-followbar [data-testid="stTextInputRootElement"],
+.st-key-followbar button {{ height:44px; min-height:44px; box-sizing:border-box; }}
+.st-key-followbar input {{ font-size:16px; }}
+@media (max-width: 640px) {{
+  .st-key-topnav button, .st-key-examples button, .st-key-s5head button,
+  [class*="st-key-mrow_"] button, [class*="st-key-ref_"] button,
+  .st-key-card_6 button, [role="dialog"] button, .st-key-askcard button {{ min-height:44px !important; }}
+}}
 
 /* S6 */
-.ts-panel-h {{ font-family: 'Noto Serif KR', Georgia, serif; font-size:22px; font-weight:700; margin:4px 0 2px; }}
+.ts-panel-h {{ font-size:18px; font-weight:700; margin:4px 0 2px; }}
 .ts-user span {{ font-size:15px; }}
 .ts-panel-sub {{ color:#666; font-size:13px; margin-bottom:10px; }}
 .ts-mpill {{ display:inline-block; border:1px solid {LINE}; border-radius:6px; padding:3px 10px; margin:0 6px 6px 0;
   font-weight:700; font-size:13px; }}
-.ts-mpill.me {{ border:1.5px solid {DARK}; }}
-.ts-excerpt {{ border:1px solid {LINE}; border-radius:8px; padding:10px 12px; font-size:13px; color:#333;
-  border-left:4px solid {BLUE}; background:#f5fafd; white-space:pre-wrap; max-height:260px; overflow:auto; }}
-.ts-left {{ background:#f7f7f4; border-radius:10px; padding:12px; }}
+.ts-mpill.me {{ border:1.5px solid var(--consult-border); background:var(--consult-card); color:var(--consult-ink); }}
+.ts-excerpt {{ border-radius:8px; padding:10px 12px; font-size:15px; line-height:1.6; color:#333;
+  border-left:3px solid {BLUE}; background:#f5fafd; white-space:pre-wrap; overflow-wrap:anywhere; }}
+.ts-evidence-context {{ font-size:14px; line-height:1.55; color:#4c5359; overflow-wrap:anywhere; }}
+.ts-evidence-context h3 {{ font-size:17px; padding:0; margin:0 0 4px; }}
+.ts-evidence-context p {{ margin:4px 0; }}
+.ts-evidence-meta {{ display:grid; gap:10px; }}
+.ts-evidence-meta-label {{ color:#4c5359; font-size:13px; font-weight:600; margin-bottom:4px; }}
+.ts-evidence-models {{ display:flex; flex-wrap:wrap; gap:6px; }}
+.ts-evidence-models .ts-mpill {{ margin:0; }}
+.ts-evidence-copy {{ font-size:16px; line-height:1.65; color:#24292e; overflow-wrap:anywhere; word-break:keep-all;
+  padding:4px 0; max-width:65ch; }}
+.ts-evidence-copy p {{ margin:0; }}
+.ts-evidence-copy p + p {{ margin-top:8px; }}
+.ts-evidence-copy details {{ margin:8px 0; }}
+.ts-evidence-copy details > summary {{ color:var(--consult-blue); font-size:14px; cursor:pointer; margin-bottom:6px; }}
+.ts-evidence-copy .ts-evidence-current {{ color:#234761; background:#e7f0f7; padding:2px 3px;
+  border-radius:3px; box-decoration-break:clone; -webkit-box-decoration-break:clone; }}
+.ts-evidence-copy .ts-evidence-note {{ color:#724b25; }}
+.st-key-evidence .stLinkButton a {{ color:#244f6b; background:#fff; border-color:#a9bfce; }}
+.st-key-evidence .stLinkButton a:hover {{ background:#eef4f8; }}
+:is(.st-key-askcard, .st-key-followbar, .st-key-evidence, [data-testid="stMain"]:has(.st-key-topbar),
+  [role="dialog"]:has(.st-key-compare_topic))
+  :is(button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"]) {{
+  background:var(--consult-action); border-color:var(--consult-action); color:#fff;
+}}
+:is(.st-key-askcard, .st-key-followbar, [data-testid="stMain"]:has(.st-key-topbar),
+  [role="dialog"]:has(.st-key-compare_topic)) button:disabled {{ opacity:.55; }}
+:is(.st-key-card_6, .st-key-evidence) details {{ border-color:var(--consult-line); }}
+:is(.st-key-card_6, .st-key-evidence) summary:hover,
+:is(.st-key-card_6, .st-key-evidence) details[open] > summary {{ background:var(--consult-surface); }}
 </style>
 """
 
@@ -205,15 +303,227 @@ S7_CSS = CSS + f"""
 """
 
 
+CONSULT_REDESIGN_CSS = """
+<style>
+:root {
+  --color-primary:#0056A6; --color-primary-hover:#004584; --color-primary-soft:#EAF2FB;
+  --color-background:#FFFFFF; --color-surface:#F5F7FA; --color-border:#E2E7ED; --color-control-border:#7a8998;
+  --color-text-primary:#17212E; --color-text-secondary:#526071; --color-text-muted:#697586;
+  --color-success:#18794E; --color-success-soft:#EDF7F0;
+  --color-warning:#925400; --color-warning-soft:#FFF5E5;
+  --color-error:#B42318; --color-error-soft:#FEF0F0;
+  --consult-blue:var(--color-primary); --consult-action:var(--color-primary);
+  --consult-ink:var(--color-text-primary); --consult-muted:var(--color-text-secondary);
+  --consult-border:#9db6ce; --consult-line:var(--color-border);
+  --consult-tint:var(--color-primary-soft); --consult-card:var(--color-surface);
+  --consult-surface:var(--color-surface);
+}
+:is([data-testid="stMain"], [role="dialog"]) {
+  color:var(--color-text-primary);
+  font-family:"Noto Sans KR","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;
+}
+[data-testid="stMain"]:has(.st-key-topbar) .block-container {max-width:880px; padding:16px 24px 48px;}
+[data-testid="stMain"]:has(.st-key-askcard) .block-container {max-width:960px;}
+[data-testid="stMain"]:has(:is(.ts-comparison-head,.ts-comparison-table-title)) .block-container {max-width:1120px;}
+body:has(.st-key-answer_and_evidence) .block-container {max-width:1280px !important;}
+.st-key-topbar {min-height:64px; padding:8px 0; margin:0 0 16px;}
+.st-key-topbar [data-testid="stMarkdownContainer"] p {margin:0; font-size:16px;}
+.st-key-topbar [data-testid="stMarkdownContainer"] {margin-bottom:0;}
+.ts-h1 {font-size:32px; line-height:1.4; font-weight:700; margin:24px 0 8px;}
+.ts-sub {font-size:16px; line-height:1.65; color:var(--color-text-secondary); margin:0 0 16px;}
+.ts-task-heading,.ts-comparison-head h2 {font-size:28px; line-height:1.4; font-weight:700; margin:0 0 8px; padding:0;}
+.ts-task-heading {font-size:20px; line-height:1.5; margin:8px 0 0;}
+.st-key-askcard {border:1px solid var(--color-control-border); border-radius:8px; padding:16px;}
+.st-key-askcard textarea:focus-visible {outline:2px solid var(--color-primary); outline-offset:-2px;}
+.st-key-followbar [data-testid="stTextInputRootElement"],
+.st-key-model_search [data-testid="stTextInputRootElement"] {border-color:var(--color-control-border);}
+.st-key-examples {gap:8px !important;}
+.st-key-examples button {border-radius:8px !important;}
+.ts-foot,.ts-hint {color:var(--color-text-secondary); font-size:14px; line-height:1.55;}
+.ts-answer-line,.ts-evidence-copy {font-size:16px; line-height:1.65;}
+.ts-wait-status {display:flex; align-items:flex-start; gap:12px; padding:12px 16px; border-radius:8px;
+  background:var(--color-primary-soft); color:var(--color-text-primary);}
+.ts-wait-status strong {font-size:16px; line-height:1.5;}
+.ts-wait-status p {margin:4px 0 0; color:var(--color-text-secondary); font-size:14px;}
+.ts-wait-spinner {width:20px; height:20px; flex:0 0 20px; margin-top:2px; border-radius:50%;
+  border:2px solid var(--color-primary); border-right-color:transparent; animation:consult-wait-spin .8s linear infinite;}
+[data-testid="stMain"]:has(.ts-wait-status) [data-stale="true"] {display:none !important;}
+.st-key-card_3 :is([data-testid="stHorizontalBlock"],[data-testid="stVerticalBlock"]):has([data-stale="true"]):not(:has([data-stale="false"])) {
+  display:none;
+}
+@keyframes consult-wait-spin {to {transform:rotate(360deg);}}
+@media (prefers-reduced-motion:reduce) {.ts-wait-spinner {animation:none;}}
+.ts-answer-line h3,.ts-q {font-size:20px; line-height:1.5; font-weight:600;}
+.ts-notice.err {background:var(--color-error-soft); color:var(--color-error);}
+.ts-notice.warn,.ts-answer-marker.warning {background:var(--color-warning-soft); color:var(--color-warning);}
+.ts-notice.fact {background:var(--color-surface);}
+.ts-resolved {background:var(--color-success-soft); color:var(--color-success); border-radius:8px; padding:12px;}
+.st-key-guided_procedure,.st-key-evidence {border:1px solid var(--color-border); border-radius:8px; padding:16px;}
+.st-key-evidence {background:var(--color-background);}
+.ts-evidence-title {font-size:20px; font-weight:700; line-height:1.5; margin:0; padding:0;}
+.st-key-answer_and_evidence > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+  min-width:0;
+}
+@media (min-width:1000px) {
+  .st-key-answer_and_evidence > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
+    position:sticky; top:12px; max-height:calc(100dvh - 24px); overflow:auto;
+  }
+}
+@media (max-width:999px) {
+  .st-key-answer_and_evidence > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] {flex-direction:column-reverse;}
+  .st-key-answer_and_evidence > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+    width:100% !important; flex:1 1 auto;
+  }
+}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) :is(.stButton button,.stFormSubmitButton button,.stLinkButton a) {
+  min-height:44px !important; border-radius:8px; transition:background-color 150ms,border-color 150ms,color 150ms;
+}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) :is(.stButton button,.stFormSubmitButton button,.stLinkButton a) p {
+  font-size:14px; font-weight:600;
+}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) :is(button,a,input,textarea,summary):focus-visible {
+  outline:2px solid var(--color-primary); outline-offset:2px;
+}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) label:has(input:focus-visible) {
+  outline:2px solid var(--color-primary); outline-offset:2px;
+}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) button:disabled {opacity:.55; cursor:not-allowed;}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"]) button:not(:disabled):active {filter:brightness(.94);}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"])
+  :is(button[data-testid="stBaseButton-primary"],button[data-testid="stBaseButton-primaryFormSubmit"]) {
+  background:var(--color-primary); border-color:var(--color-primary); color:#fff;
+}
+:is([data-testid="stMain"]:has(.st-key-topbar), [role="dialog"])
+  :is(button[data-testid="stBaseButton-primary"],button[data-testid="stBaseButton-primaryFormSubmit"]):hover:not(:disabled) {
+  background:var(--color-primary-hover); border-color:var(--color-primary-hover);
+}
+[role="dialog"]:has(.st-key-model_dialog_body) {
+  max-height:85dvh; overflow:auto; scrollbar-width:thin;
+  scrollbar-color:#a7b5c0 transparent; scroll-padding-bottom:76px;
+}
+[role="dialog"]:has(.st-key-evidence) {border-radius:12px; max-height:85dvh; overflow:auto;}
+.st-key-model_dialog_body {gap:8px !important;}
+:is(.st-key-model_actions,.st-key-compare_actions) {
+  border-top:1px solid var(--color-border); padding:12px 0 0;
+  background:var(--color-background);
+}
+.st-key-model_dialog_body > [data-testid="stLayoutWrapper"]:has(> :is(.st-key-model_actions,.st-key-compare_actions)) {
+  position:sticky; bottom:0; z-index:1; background:var(--color-background);
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] :is(
+  [role="combobox"], [data-baseweb="select"] > div, div:has(> button[aria-haspopup="listbox"])
+) {background-color:#fff !important;}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] [role="combobox"] {
+  cursor:pointer; caret-color:transparent;
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"]
+  div:has(> input[role="combobox"]):has(:focus-visible) {
+  outline:2px solid var(--color-primary); outline-offset:2px; border-radius:8px;
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] :is(input,button):focus-visible {
+  outline:0; box-shadow:none;
+}
+.st-key-procedure_mode [role="radiogroup"] {gap:0 !important;}
+[data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button {
+  min-height:44px; padding-inline:12px; background:#fff; color:var(--color-text-secondary);
+  margin:0; border:1px solid var(--color-border); box-shadow:none;
+}
+[data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button + button {
+  margin-inline-start:-1px;
+}
+[data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button[aria-checked="true"] {
+  background:var(--color-primary-soft) !important; border-color:var(--color-primary) !important;
+  color:var(--color-primary); position:relative; z-index:1;
+}
+[data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button[aria-checked="true"] p {
+  color:var(--color-primary) !important;
+}
+[data-testid="stMain"]:has(.st-key-topbar) .st-key-procedure_mode button:focus-visible {
+  outline:2px solid var(--color-primary); outline-offset:-3px; position:relative; z-index:2;
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] button[aria-haspopup="listbox"] svg {
+  transition:transform 150ms ease;
+}
+:is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"]:has([role="combobox"][aria-expanded="true"])
+  button[aria-haspopup="listbox"] svg {transform:rotate(180deg);}
+@media (prefers-reduced-motion:reduce) {
+  :is(.st-key-card_7, .st-key-model_dialog_body) [data-testid="stSelectbox"] button[aria-haspopup="listbox"] svg {transition:none;}
+}
+.st-key-model_search [data-testid="stTextInputRootElement"] {min-height:44px;}
+.st-key-model_grid [data-testid="stHorizontalBlock"] {gap:8px;}
+.st-key-model_grid [class*="st-key-mrow_"] button {border:1px solid var(--color-border) !important; min-height:44px !important;}
+.st-key-model_grid [class*="_sel"] button {border-color:var(--color-primary) !important; background:var(--color-primary-soft) !important;}
+.st-key-card_2 [role="radiogroup"] label:has(input:checked) {
+  background:var(--color-primary-soft); border:1px solid var(--color-primary);
+}
+.st-key-compare_table {border:1px solid var(--color-border); border-radius:8px; overflow:hidden;}
+.ts-comparison-table-title {padding:16px 16px 12px;}
+.ts-comparison-table-title p {margin:0 0 4px; font-size:13px; color:var(--color-text-secondary);}
+.ts-comparison-table-title h2 {font-size:24px; line-height:1.4; margin:0; padding:0;}
+.ts-comparison-table-title .ts-comparison-chips {margin-top:8px;}
+.ts-product-comparison {width:100%; table-layout:fixed; border-collapse:collapse; text-align:left;}
+.ts-product-comparison :is(th,td) {padding:12px 16px; vertical-align:top; overflow-wrap:anywhere;}
+.ts-product-comparison thead th:first-child {width:20%;}
+.ts-product-comparison thead th:not(:first-child) {text-align:center;}
+.ts-product-comparison thead span {display:block; font-size:13px; font-weight:400; color:var(--color-text-secondary);}
+.ts-product-comparison img {display:block; width:min(104px,100%); height:auto; margin:0 auto 8px;}
+.ts-product-comparison tbody tr {border-top:1px solid var(--color-border);}
+.ts-product-comparison .ts-comparison-section {background:var(--color-surface);}
+.ts-product-comparison .ts-comparison-section th {padding-block:8px; font-size:14px;}
+.ts-product-comparison p {margin:0; font-size:15px; line-height:1.65;}
+.ts-comparison-citations {display:flex; flex-wrap:wrap; gap:4px 8px; margin:4px 0;}
+.ts-comparison-citations a {color:var(--color-primary); font-size:13px; padding:4px 0; text-decoration:underline;}
+.st-key-comparison_result_actions {border-top:1px solid var(--color-border); padding:8px 12px;}
+@media(min-width:641px) {
+  .st-key-card_6:has(.st-key-compare_table) .ts-comparison-chips {display:none;}
+}
+@media(max-width:640px) {
+  [data-testid="stMain"]:has(.st-key-topbar) .block-container {padding:12px 16px 32px;}
+  .ts-h1 {font-size:28px;}
+  .ts-comparison-head h2 {font-size:24px;}
+  .ts-comparison-table-title h2 {font-size:21px;}
+  .ts-product-comparison :is(th,td) {padding:8px; font-size:13px;}
+  .ts-product-comparison p {font-size:14px;}
+  .st-key-model_grid [data-testid="stHorizontalBlock"] {flex-direction:column;}
+  .st-key-model_grid [data-testid="stColumn"] {width:100% !important; flex:1 1 auto;}
+}
+</style>
+"""
+
+
 def e(s: object) -> str:
     return escape(str(s), quote=True)
 
 
 def md(s: str) -> str:
-    """답변 줄: escape 뒤 **굵게**만 살린다 (메뉴명·버튼명 강조)."""
+    """원문을 이스케이프하고 강조와 메뉴 경로를 표시한다."""
     import re
 
-    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", e(s))
+    escaped = re.sub(r"`[^`]+`(?:\s*(?:&gt;|→)\s*`[^`]+`)+",
+                     r'<span class="ts-menu-path">\g<0></span>', e(s))
+    escaped = re.sub(r"`([^`]+)`", r'<span class="ts-menu-token">\1</span>', escaped)
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
+
+
+def excerpt_paragraphs(source: str) -> list[str]:
+    """설명서의 기존 줄바꿈, 단계 번호와 글머리표를 읽기 단위로 복원한다."""
+    import re
+
+    boundaries = r"\n+|\s+(?=[•●▪]\s*|\[(?:중요|참고|주의|경고)\])|(?<=[.!?。])\s+(?=\d{1,3}[.)]\s)|(?<=[.!?。:])\s+(?=-\s)"
+    paragraphs = []
+    for part in re.split(boundaries, source):
+        part = part.strip()
+        if len(part) > 160:
+            paragraphs.extend(excerpt_sentences(part))
+        elif part:
+            paragraphs.append(part)
+    return paragraphs
+
+
+def excerpt_sentences(text: str) -> list[str]:
+    import re
+
+    return re.split(r"(?<!\d\.)(?<=[.!?。])\s+", text)
 
 
 def chips(items: list[tuple[str, str]] | list[str]) -> str:

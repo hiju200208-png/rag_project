@@ -5,11 +5,15 @@
 """
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
-from src.common.config import UI_MAX_FOLLOWUPS, metadata
-from src.common.model_codes import extract, extract_out_of_scope
+from src.common.config import ROOT, RAW_DIR, UI_MAX_FOLLOWUPS, metadata
+from src.common.model_codes import extract, extract_out_of_scope, recognition
 
 # ------------------------------------------------------------------ S2 모델 목록
 _LINE_TITLE = {"inkjet": "잉크젯 공통 온라인 사용자 설명서", "laser_mono": "흑백 레이저 공통 온라인 사용자 설명서"}
@@ -37,13 +41,83 @@ def model_groups(meta: dict | None = None) -> list[tuple[str, list[str]]]:
 def scope_text(meta: dict | None = None) -> tuple[str, str]:
     """(S1 하단 안내, 근거 부족 안내) — 색인 문서 목록(metadata)에서 만든다. 문서가 늘어도 화면 문구를 고치지 않게."""
     docs = (meta or metadata())["documents"]
-    mans = [d["title"] for d in docs if d.get("kind", "manual") != "qsg"]
-    qsgs = [d["title"] for d in docs if d.get("kind") == "qsg"]
     n_models = len({c for d in docs for c in d["target_models"]})
-    kinds = [f"사용자 설명서 {len(mans)}종"] + ([f"빠른 설정 가이드 {len(qsgs)}종"] if qsgs else [])
+    counts = Counter(document_kind(d.get("kind"), d["title"]) for d in docs)
+    kinds = [f"{name} {count}종" for name, count in counts.items()]
     s1 = f"지원 모델 {n_models}종의 한국어 공식 {'과 '.join(kinds)}을 기준으로 답해요."
-    info = f"확인한 자료 범위: {', '.join(mans + qsgs)} (지원 모델 {n_models}종)"
+    info = f"확인한 자료 범위: {', '.join(d['title'] for d in docs)} (지원 모델 {n_models}종)"
     return s1, info
+
+
+def document_kind(kind: str | None, title: str) -> str:
+    if kind in ("qsg", "quick_start") or "빠른 설정" in title:
+        return "빠른 설정 가이드"
+    if kind in ("brochure", "catalog", "spec_sheet") or "브로슈어" in title:
+        return "브로슈어"
+    return "사용자 설명서"
+
+
+def source_kind(document_id: str) -> str | None:
+    doc = next((entry for entry in metadata()["documents"] if entry["document_id"] == document_id), None)
+    return document_kind(doc.get("kind"), doc["title"]) if doc else None
+
+
+@lru_cache(maxsize=12)
+def _verified_pdf(path, expected_hash: str, modified_ns: int, size: int) -> bool:
+    from src.data.verify_sources import sha256
+
+    return sha256(path) == expected_hash
+
+
+def preview_pdf_page(document_id: str, page: int) -> bytes | None:
+    """Render one verified local page in memory. The caller limits display to loopback."""
+    import pymupdf
+
+    doc = next((entry for entry in metadata()["documents"] if entry["document_id"] == document_id), None)
+    if not doc or not 1 <= page <= doc.get("pages", 0):
+        return None
+    try:
+        path = (ROOT / doc["local_file"]).resolve()
+        if not path.is_relative_to(RAW_DIR.resolve()):
+            return None
+        stat = path.stat()
+        if not doc.get("sha256") or not _verified_pdf(path, doc["sha256"], stat.st_mtime_ns, stat.st_size):
+            return None
+        with pymupdf.open(path) as pdf:
+            if page > len(pdf):
+                return None
+            sheet = pdf[page - 1]
+            scale = min(1.5, 1200 / max(sheet.rect.width, sheet.rect.height))
+            return sheet.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def approved_product_image(model: str) -> Path | None:
+    """Use an exact model mapping with locally recorded usage permission."""
+    directory = RAW_DIR / "product-images"
+    try:
+        manifest = json.loads((directory / "approved.json").read_text(encoding="utf-8"))
+        item = manifest.get(model)
+        if not item or not item.get("permission"):
+            return None
+        path = (directory / item["file"]).resolve()
+        if path.is_relative_to(directory.resolve()) and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and path.is_file():
+            return path
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def retarget_question(question: str, source_models: list[str], target: str) -> str:
+    """명시적으로 기기를 바꿨을 때 기존 모델만 교체하고 질문의 나머지 부분을 보존한다."""
+    normalized = recognition(question).normalized_query
+    for model in source_models:
+        family, tail = model.split("-", 1)
+        pattern = rf"(?<![A-Z0-9_-])(?:{family}[ \t-]*{tail[0]}[ \t-]*{tail[1:]}|{tail})(?![A-Z0-9_-])"
+        normalized = re.sub(pattern, lambda match: target if extract(match[0]) == [model] else match[0],
+                            normalized, flags=re.IGNORECASE | re.ASCII)
+    return api_question(normalized, target)
 
 
 def search_models(query: str) -> list[tuple[str, list[str]]]:
@@ -84,6 +158,8 @@ def resolve_model(question: str, selected: str | None) -> ModelDecision:
     q_models = extract(question)
     if extract_out_of_scope(question):
         return ModelDecision("out_of_scope", q_models, selected)
+    if len(q_models) >= 2 and re.search(r"비교|차이|다른 점|어느 쪽", question):
+        return ModelDecision("ok", q_models, None)
     if q_models and selected and selected not in q_models:
         return ModelDecision("conflict", q_models, selected)
     if q_models:
@@ -236,7 +312,9 @@ def build_question(question: str, cond: Conditions) -> str:
 def answer_type(question: str, models: list[str]) -> str | None:
     if len(models) >= 2 or re.search(r"비교|차이|달라|다른가|중\s*(어느|어떤|무엇)", question):
         return "comparison"
-    if _PAPER_JAM.search(question) or re.search(r"오류|에러|안\s*(돼|되|됩)|표시돼|메시지|번져|불량|멈췄", question):
+    if _PAPER_JAM.search(question) or re.search(
+        r"오류|에러|안\s*(돼|되|됩)|표시돼|메시지|번져|불량|멈췄|출력되지\s*않|인쇄되지\s*않", question
+    ):
         return "troubleshooting"
     if re.search(r"어떻게|방법|설정|하려면|연결", question):
         return "how_to"
@@ -250,6 +328,10 @@ class AnswerLine:
     text: str
     refs: list[int]  # 이 줄이 인용한 근거 번호 (1부터, result.citations 순서)
     no: int | None = None  # 원문 단계 번호 ("1. …"로 시작한 줄)
+
+
+def can_guide_steps(lines: list[AnswerLine]) -> bool:
+    return len(lines) >= 2 and [line.no for line in lines] == list(range(1, len(lines) + 1))
 
 
 _MARK = re.compile(r"\[([^\[\]\r\n]+)\]")
