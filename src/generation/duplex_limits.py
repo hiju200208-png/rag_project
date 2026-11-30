@@ -1,15 +1,16 @@
 """Derive a duplex paper-weight verdict from the cited manual's sibling rows."""
-from dataclasses import dataclass
-from decimal import Decimal
 import re
 import unicodedata
+from dataclasses import dataclass
+from decimal import Decimal
 
+from src.common.config import metadata
 from src.common.model_codes import recognition
 from src.generation import paper_weight_inputs as weights
-
+from src.generation.derived_reasoning import _eligible
 
 _PATH = r"자동\s*양면\s*인쇄"
-_SIZE = re.compile(r"(?<![A-Za-z0-9])(?:A[3-6]|B[45]|Letter|Legal)(?![A-Za-z0-9])", re.I)
+_SIZE = re.compile(r"(?<![A-Za-z0-9])(?:A[3-6]|B[45]|Letter|Legal)(?![A-Za-z0-9])", re.IGNORECASE)
 _ROW = re.compile(rf"양면\s*›\s*{_PATH}\s*›\s*용지\s*(유형|크기|무게)\s*:\s*(.+)")
 _MANUAL = re.compile(r"(?:사용\s*)?설명서\s*(?:기준(?:으로는|으로)?|상(?:으로는|으로)?|"
                      r"에\s*(?:따르면|따라|따른|기재된|나온)|에서|의)")
@@ -20,6 +21,7 @@ _BROCHURE_PREMISE = re.compile(
     rf"브로슈어\s*(?:에서는|에는|에서|에|는|상|에\s*따르면)?\s*{_DUPLEX_FEATURE}\s*{_AFFIRMATIVE}\s*"
     r"(?:하는데|하지만|안내(?:합니다|되어\s*있습니다)|적혀\s*있습니다|표시(?:되어\s*있습니다|됩니다)|되어\s*있습니다)?"
 )
+_BROCHURE_SIZE = re.compile(r"양면\s*인쇄:\s*자동\s*양면\s*인쇄\s*지원\s*\(\s*(\S+)\s+전용\s*\)")
 _REQUEST_WORDS = re.compile(
     r"사용하려|하려고|하려|인쇄할|사용할|사용해도|쓸|가능한가요|가능한지|가능|합니다|여부|실제|"
     r"무엇인가요|얼마인가요|알려\s*주세요|어떻습니까|인가요|되나요|있는지|있나요|허용|수|"
@@ -36,6 +38,7 @@ class Verdict:
     amount: Decimal
     low: Decimal
     high: Decimal
+    single_size: bool
 
     @property
     def line(self):
@@ -67,7 +70,7 @@ def certify(question, models, chunks):
     amounts = list(weights._WEIGHT.finditer(q))
     if len(media) != 1 or len(sizes) != 1 or len(amounts) != 1 or weights._RANGE.search(q):
         return None
-    medium = re.search(weights._MEDIA[next(iter(media))], q, re.I)[0]
+    medium = re.search(weights._MEDIA[next(iter(media))], q, re.IGNORECASE)[0]
     size, amount = sizes[0], Decimal(amounts[0][1])
     remaining = weights._MODEL.sub("", _SIZE.sub("", weights._WEIGHT.sub("", q)))
     remaining = re.sub(_PATH, "", _MANUAL.sub("", _PAPER_WEIGHT.sub("", remaining))).replace(medium, "")
@@ -91,7 +94,7 @@ def certify(question, models, chunks):
             return None
         types, sizes_row, weight = (rows[key][0] for key in ("유형", "크기", "무게"))
         if weights._MODEL.search(types) or weights._EXCLUSION.search(types) or not any(
-                re.fullmatch(weights._MEDIA[next(iter(media))], part.strip(), re.I) for part in types.split(",")):
+                re.fullmatch(weights._MEDIA[next(iter(media))], part.strip(), re.IGNORECASE) for part in types.split(",")):
             return None
         if size.casefold() not in {part.strip().casefold() for part in sizes_row.split(",")}:
             return None
@@ -101,8 +104,41 @@ def certify(question, models, chunks):
         low, high = map(Decimal, interval.groups())
         if not 0 < low <= high:
             return None
-        matches.add(Verdict(models[0], chunk.chunk_id, size, medium, amount, low, high))
+        matches.add(Verdict(models[0], chunk.chunk_id, size, medium, amount, low, high,
+                            size.casefold() == sizes_row.strip().casefold()))
     return matches.pop() if len(matches) == 1 else None
+
+
+def brochure_answer(question, models, chunks):
+    """Join a brochure's exclusive size and the same model's manual paper limits."""
+    if not question or "브로슈어" not in question or not _BROCHURE_PREMISE.search(question):
+        return None
+    verdict = certify(question, models, chunks)
+    if not verdict or not verdict.single_size:
+        return None
+    brochures = [c for c in chunks if c.document_id.startswith("BRO-") and _eligible(c, verdict.owner)
+                 and c.chunk_type == "table_row" and (c.section or "").endswith(" > 양면 인쇄")]
+    if len(brochures) != 1:
+        return None
+    brochure = brochures[0]
+    size = _BROCHURE_SIZE.fullmatch(brochure.text.strip())
+    if not size or size[1].casefold() != verdict.size.casefold():
+        return None
+    documents = {d["document_id"]: d for d in metadata()["documents"] if verdict.owner in d["target_models"]}
+    manual = next(c for c in chunks if c.chunk_id == verdict.source)
+    for row in (manual, brochure):
+        doc = documents.get(row.document_id)
+        if not doc or (row.source_url, row.version) != (doc["source_url"], doc["version"]):
+            return None
+    if verdict.low <= verdict.amount <= verdict.high:
+        conclusion = f"질문의 {verdict.amount} g/m² 용지는 이 조건에서 자동 양면 인쇄에 사용할 수 있습니다. [{verdict.source}]"
+    else:
+        conclusion = verdict.line.removeprefix("- ")
+    return "\n".join((
+        f"{verdict.owner}의 자동 양면 인쇄는 {size[1]} 전용입니다. [{brochure.chunk_id}]",
+        f"{verdict.size} {verdict.medium}의 자동 양면 인쇄 허용 평량은 {verdict.low}–{verdict.high} g/m²입니다. [{verdict.source}]",
+        conclusion,
+    ))
 
 
 def complete(verdict, draft):

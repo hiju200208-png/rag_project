@@ -1,4 +1,4 @@
-"""Resolve a ranked manual message-table continuation using two printed cross-references."""
+"""Keep model-specific LCD table evidence for explicit troubleshooting requests."""
 import re
 from collections import defaultdict
 
@@ -6,6 +6,56 @@ from collections import defaultdict
 _DISPLAY = re.compile(r"\[([^\[\]\n]+)\]")
 _HEADER = re.compile(r"^(?:\[[^\[\]\n]+\]\s*)+(?=:)")
 _REFERENCE = re.compile(r"→\s*관련 정보:\s*")
+_QUOTED = re.compile(r'''\[([^\[\]\n]+)\]|"([^"\n]+)"|'([^'\n]+)'|“([^”\n]+)”|‘([^’\n]+)’''')
+_PRINTED_HEAD = re.compile(r"^((?:\[[^\[\]\n]+\]\s*)+)\s*[:›]")
+
+
+def _label_key(text):
+    return "".join(text.casefold().split()).rstrip(".!?")
+
+
+def _printed_labels(line):
+    header = _PRINTED_HEAD.match(line)
+    if not header:
+        return
+    for label in _DISPLAY.findall(header[1]):
+        yield _label_key(label)
+        bilingual = re.fullmatch(r"([^()]+?)\s*\(([^()]+)\)", label)
+        if bilingual:
+            yield from (_label_key(part) for part in bilingual.groups())
+
+
+def _excerpt_named_rows(chunk, labels):
+    """Project a complete, independently labelled error table onto its quoted display."""
+    lines = chunk.text.splitlines()
+    if (len(lines) < 3 or not lines[0].startswith("오류 메시지")
+            or not all(_PRINTED_HEAD.match(line) for line in lines[1:])):
+        return chunk
+    selected = [line for line in lines[1:] if labels.intersection(_printed_labels(line))]
+    if (not selected or len(selected) == len(lines) - 1
+            or any(re.search(r"위와 같|위의 (?:행|항목)|상동|앞의 (?:행|항목)", line) for line in selected)):
+        return chunk
+    return chunk.model_copy(update={"text": "\n".join([lines[0], *selected])})
+
+
+def _include_named_message(question, models, ranked, chunks, cap):
+    """Retain a ranked table row when the user quotes its actual display label."""
+    if (len(models) != 1 or len(chunks) >= cap
+            or not re.search(r"메시지|메세지|오류|에러|화면|표시|액정|LCD|경고", question, re.I)
+            or re.search(r"아니라|말고|제외|무관|아닌", question)):
+        return chunks
+    labels = {_label_key(m[m.lastindex]) for m in _QUOTED.finditer(question)}
+    if len(labels) != 1:
+        return chunks
+    matches = {
+        c.chunk_id: c for c in ranked[:20]
+        if (c.document_id.startswith("MAN-") and c.chunk_type == "table_row"
+            and models[0] in c.applicable_models and "오류" in (c.section or "") and "메시지" in (c.section or "")
+            and any(label in labels for line in c.text.splitlines() for label in _printed_labels(line)))
+    }
+    if len(matches) != 1 or any(c.chunk_id in matches for c in chunks):
+        return chunks
+    return [*chunks, _excerpt_named_rows(next(iter(matches.values())), labels)]
 
 
 def _display_matches(display, header):
@@ -20,6 +70,11 @@ def _title(chunk):
 
 
 def extend(question, models, ranked, chunks, store, cap):
+    chunks = _include_continuation(question, models, ranked, chunks, store, cap)
+    return _include_named_message(question, models, ranked, chunks, cap)
+
+
+def _include_continuation(question, models, ranked, chunks, store, cap):
     """Append a unique continuation with the same LCD header and the same linked remedy."""
     displays = _DISPLAY.findall(question)
     if (len(models) != 1 or len(displays) != 1 or not ranked or len(chunks) >= cap

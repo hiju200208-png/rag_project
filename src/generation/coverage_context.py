@@ -142,6 +142,44 @@ _EXCLUSIVE_VALUE = re.compile(r"(?<![\w/-])([\w-]+)\s*전용")
 _OMIT_SOURCE = re.compile(r"제외|빼고|말고|인용하지|참고하지")
 
 
+_COPY_MODES = re.compile(r"(?<![a-z0-9])(?:sort\s*/\s*stack|stack\s*/\s*sort)(?![a-z0-9])", re.I)
+_COPY_MENU = re.compile(r"\[\s*(?:정렬\s*/\s*스택|스택\s*/\s*정렬)\s*\]")
+
+
+def _include_copy_mode_steps(question, models, ranked, chunks, store, cap):
+    """Link a brochure option to the same option in a ranked manual section."""
+    if (len(models) != 1 or len(chunks) >= cap or not _COPY_MODES.search(question)
+            or not re.search(_BRO, question) or not re.search(_MAN, question)
+            or not re.search(r"메뉴|제어판|조작부|버튼", question) or _OMIT_SOURCE.search(question)):
+        return chunks
+    model = models[0]
+    if not any(c.document_id.startswith("BRO-") and model in c.applicable_models
+               and "복사" in c.text and _COPY_MODES.search(c.text) for c in chunks):
+        return chunks
+    index = _section_index(store)
+    matches = {}
+    for anchor in ranked[:20]:
+        if not anchor.document_id.startswith("MAN-") or model not in anchor.applicable_models:
+            continue
+        for row in index.get((anchor.document_id, _base_section(anchor)), ()):
+            if (row.chunk_type == "procedure" and model in row.applicable_models
+                    and abs(row.pdf_page - anchor.pdf_page) <= 1 and _COPY_MENU.search(row.text)):
+                matches[row.chunk_id] = row
+    if len(matches) != 1:
+        return chunks
+    steps = next(iter(matches.values()))
+    present = {c.chunk_id for c in chunks}
+    additions = [] if steps.chunk_id in present else [steps]
+    # The menu instructions and the manual's definition can be separate chunks.
+    intros = {c.chunk_id: c for c in ranked[:20] if c.document_id == steps.document_id
+              and _base_section(c) == _base_section(steps) and c.pdf_page == steps.pdf_page
+              and c.chunk_type == "text" and model in c.applicable_models
+              and "정렬" in c.text and "순서" in c.text and len(c.text) <= 400}
+    if len(intros) == 1 and not intros.keys() & present:
+        additions.extend(intros.values())
+    return [*chunks, *additions[:cap - len(chunks)]]
+
+
 def _include_media_limit(question, models, ranked, chunks, store, cap):
     """Pair a ranked brochure restriction with a unique matching leaf in the manual spec."""
     if len(models) != 1 or len(chunks) >= cap or not ranked or _OMIT_SOURCE.search(question):
@@ -206,19 +244,57 @@ def _resolve_anaphora(request: str, previous_top, store) -> str:
     return match.group(0).strip(" •") if match else ""
 
 
+def adf_copy_sources(question, models, ranked, chunks, *, render, limit, store=None):
+    """Pack only the authenticated inputs for a fully specified ADF workload."""
+    from src.generation import copy_adf_time, copy_rate_operands
+
+    if limit < 3 or len(models) != 1 or not copy_adf_time.job(question, models[0]):
+        return None
+    model = models[0]
+    pool = {c.chunk_id: c for c in (*ranked[:20], *chunks)}
+    weights = [c for c in pool.values() if copy_adf_time.weight_range(c, model)]
+    if len(weights) != 1:
+        return None
+    manual = weights[0].document_id
+    if store is None:
+        from src.retrieval import runtime
+        store = runtime.store()
+    # A ranked procedure may refer to the scanner glass while the loading rule
+    # itself is in an introductory paragraph on the same page and section.
+    index = _section_index(store)
+    for anchor in ranked[:20]:
+        if anchor.document_id != manual or model not in anchor.applicable_models:
+            continue
+        for sibling in index.get((manual, _base_section(anchor)), ()):
+            if (sibling.pdf_page == anchor.pdf_page and sibling.section == anchor.section
+                    and copy_adf_time.glass_source(sibling, model)):
+                pool[sibling.chunk_id] = sibling
+    proof = copy_rate_operands.supplement(question, models, pool.values())
+    if not proof or not proof.complete or len(set(proof.source_ids)) != 3:
+        return None
+    packed = [pool[cid] for cid in proof.source_ids]
+    if len(render(packed).encode("utf-8")) > len(render(chunks).encode("utf-8")):
+        return None
+    return packed
+
+
 def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, fetch=None,
            per_request: int = 2, cap: int = 10) -> list:
     """Return ``chunks`` plus missing per-request and structural sources (at most ``cap`` in total)."""
     from src.generation.source_scope_reasoning import include_ranked_lan_spec
-    from src.generation import print_rate_context
+    from src.generation import power_usage, print_rate_context
 
     chunks = include_ranked_lan_spec(question, models, ranked, chunks, cap)
     chunks = print_rate_context.include(question, models, chunks, store, cap)
+    chunks = power_usage.extend(question, models, ranked, chunks, store, cap)
     if len(chunks) >= cap:
         return list(chunks)
     if store is None:
         from src.retrieval import runtime
         store = runtime.store()
+    chunks = _include_copy_mode_steps(question, models, ranked, chunks, store, cap)
+    if len(chunks) >= cap:
+        return list(chunks)
     if fetch is None:
         from src.retrieval.base import get_chunks as fetch
     from src.retrieval.rewrite import expansion_tokens
@@ -269,8 +345,9 @@ def extend(question: str, models, chunks, *, ranked=(), store=None, bm25=None, f
     if add(request_chunks):
         added = [c for c in out if c.chunk_id not in have]
         add(fetch(structural_siblings(out, models, store, request_anchors=added)))
-    from src.generation import manual_footnotes
+    from src.generation import borderless_limits, manual_footnotes
     out = manual_footnotes.extend(question, models, out, store=store, cap=cap)
     out = _include_media_limit(question, models, ranked, out, store, cap)
     from src.generation import troubleshooting_links
-    return troubleshooting_links.extend(question, models, ranked, out, store, cap)
+    out = troubleshooting_links.extend(question, models, ranked, out, store, cap)
+    return borderless_limits.include_restriction(question, models, out, store, cap)

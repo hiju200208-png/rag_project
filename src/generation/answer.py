@@ -17,6 +17,9 @@ from functools import lru_cache, partial
 
 from src.common import usage_audit
 from src.generation import adf_inputs, duplex_limits, limit_calculation, paper_weight_inputs, usb_cable_inputs
+from src.generation import color_nozzles, copy_batches, inventory_total, power_usage, scan_pixel_count, scan_time_evidence, zoom_setting
+from src.generation import handset_action, repeated_mark_procedure
+from src.generation import copy_rate_operands, duplex_scan_workload, fax_reduction, fcot_comparison, rate_statements, setting_boundaries
 from src.common.config import AGENT_RETRIEVAL_CONFIG, GENERATION, PROMPT_DIR, RETRIEVAL
 from src.common.errors import GenerationError, RetrievalError
 from src.common.model_codes import extract, extract_out_of_scope
@@ -28,6 +31,7 @@ from src.generation.dispatch import dispatch_chat, GenerationBudgetExhausted
 from src.generation.sdk_options import generation_options
 
 INSUFFICIENT_MARKER = "INSUFFICIENT_EVIDENCE"
+INSUFFICIENT_REPLY = "제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다."
 INLINE_CITATION_RE = re.compile(r"\[([^\[\]\r\n]+)\]")
 NUMERIC_UNIT_PATTERN = (
     r"g/m²|°\s*[CF]|kW|kg|mm|cm|인치|dpi|dB|MB|GB|Gbps|Mbps|kbps|bps|ppm|ipm|W|V|A|g|"
@@ -174,6 +178,11 @@ def _invoke_llm(prompt: str, *, phase: str, context_text: str, chunks, policy: s
         if GENERATION.get("day4_compact_verified"):
             telemetry.record_prompt_budget(context_budget.measure(prompt, len(chunks),
                 target=GENERATION["day4_input_target_tokens"], phase=phase, actual=actual))
+
+
+def _canonical_refusal(text: str) -> str:
+    """Expand a standalone Korean abstention label without changing a partial answer."""
+    return INSUFFICIENT_REPLY if text.strip() == "[보류]" else text
 
 
 def _is_insufficient(text: str) -> bool:
@@ -592,12 +601,31 @@ def _claims_are_grounded(text: str, requested_models: list[str], chunks, *, ques
 _ARITH_ANSWER_TEXT: ContextVar[str] = ContextVar("_ARITH_ANSWER_TEXT", default="")
 
 
+def _measured_quantity_answer(question, models, chunks):
+    """Compute a complete answer only for a fully parsed request and cited source rows."""
+    if not question or not models or not GENERATION.get("rev6_coverage_context"):
+        return None
+    from src.generation import setup_paper_branch
+    setup = setup_paper_branch.compare(question, models, chunks)
+    if setup is not None:
+        return setup
+    for certifier in (color_nozzles, copy_batches, inventory_total, power_usage, scan_pixel_count, zoom_setting):
+        proof = certifier.certify(question, models, chunks)
+        if proof is not None:
+            return "\n".join(proof.lines)
+    from src.generation import fax_duplex_scope
+    return fax_duplex_scope.certify(question, models, chunks) or duplex_limits.brochure_answer(question, models, chunks)
+
+
 def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *, question=None) -> bool:
     """Reject claims whose cited chunks cannot support their model scope or numeric values.
 
     A model absent from an applicability list may only be used for an explicit negative-support
     conclusion when the same cited list applies to another requested model (for example DEV-06).
     """
+    measured = _measured_quantity_answer(question, requested_models, chunks)
+    if measured is not None:
+        return text == measured
     by_id = {chunk.chunk_id: chunk for chunk in chunks}
     # A comparison row may contain several short sentences followed by one or more citations.
     # Keep each output line intact so a citation immediately after sentence punctuation still grounds the row.
@@ -628,6 +656,11 @@ def _claims_are_grounded_impl(text: str, requested_models: list[str], chunks, *,
             return False
         all_cited.extend(cited)
         plain_claim = INLINE_CITATION_RE.sub("", claim)
+        if handset_action.correction(claim, question, requested_models, cited) is not None:
+            return False
+        if (GENERATION.get("rev6_coverage_context")
+                and not duplex_scan_workload.rate_claim_supported(claim, cited, requested_models, question)):
+            return False
         # The exact line, including citation, must match the independent row
         # calculation. All remaining claims still use the original checks.
         numeric_text = weight_lines.get(claim.strip(), plain_claim)
@@ -779,7 +812,7 @@ INDETERMINATE_RE = re.compile(
 ITEM_LABEL_RE = re.compile(r"^\s*(?:[-*•]\s*|\d{1,2}[.)]\s*)?\*\*[^*\n]{1,60}\*\*\s*:?\s*")
 
 
-_SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
+_SINGLE_MEASURE = re.compile(r"몇\s*(?:분|초|시간|일|개월|매|장|회|번|페이지|쪽|mm|센티미터|그램)(?=\s|[가-힣?？]|$)")
 _MEASURE_ABSENCE = re.compile(
     r"(?:상한|하한|기준|주기|간격|횟수|소요\s*시간|시간|매수|분\s*수|수치|정량)"
     r".{0,50}(?:제시|지정|규정|명시|기재|정하|정해|확인|알)"
@@ -888,6 +921,8 @@ def _declines_only_requested_measure(question: str, text: str) -> bool:
     query = question[:matches[0].start()] + question[matches[0].end():]
     if _OTHER_REQUEST.search(query):
         return False
+    if matches[0][0].endswith(("페이지", "쪽", "장", "매")):
+        plain = re.sub(r"(?:페이지|쪽)\s*수", "매수", plain)
     return not _NUMERIC_ANSWER.search(plain) and bool(_MEASURE_ABSENCE.search(plain))
 
 
@@ -1014,6 +1049,70 @@ PARTIAL_KEEP_FAST = 0.8  # 첫 답에서 이 비율 이상의 사실 줄이 근�
 PARTIAL_KEEP_MIN = 0.5  # 교정 답변까지 실패했을 때 부분 답변으로 내보낼 최소 비율
 
 
+_DISPLAY_TRIGGER = re.compile(
+    r"(?P<label>\[[^\[\]\n]+\])(?:이|가)?\s*(?:표시되면|표시될\s*때까지\s*기다렸다가)"
+)
+
+
+def _answers_subquestion(topic, ask, claim, sentence):
+    if ask.startswith("얼마") and not _NUMERIC_ANSWER.search(claim):
+        return False
+    if sentence.startswith(topic + " ") and claim in (sentence, sentence[len(topic):].strip()):
+        return True
+    # An LCD condition may occur mid-step after an alternative trigger. Bind
+    # its positive display event and the requested object to that step's own
+    # complete action, rather than any action on the same page.
+    if not ask.startswith("어떻게") or re.search(r"제외|아닌|아니라|말고|대신", topic):
+        return False
+    condition = _DISPLAY_TRIGGER.search(topic)
+    documented = _DISPLAY_TRIGGER.search(sentence)
+    if not condition or not documented or condition["label"] != documented["label"]:
+        return False
+    subject = re.fullmatch(r"\s*(?:([가-힣]+?)(?:은|는|을|를))?\s*", topic[condition.end():])
+    if not subject or (subject[1] and subject[1] not in _word_tokens(claim)):
+        return False
+    return claim == sentence[documented.end():].strip()
+
+
+def _documented_subanswers(question, models, lines, chunks):
+    """Recover an explicit subquestion's answer directly from a matching source sentence."""
+    from src.generation.coverage_context import split_requests
+
+    requests = split_requests(question or "")
+    if len(models) != 1 or len(requests) < 2:
+        return []
+    # Strip only the leading model and the interrogative. The entire requested
+    # condition or property must still match the beginning of the same sentence.
+    topics = []
+    for part in requests:
+        part = re.sub(rf"^{re.escape(models[0])}(?:에서는|에서|의|은|는)?\s+", "", part, flags=re.I)
+        match = re.fullmatch(r"(.+?)\s+(어떻게\s*(?:하나요|합니까|해야\s*(?:하나요|합니까))|"
+                             r"얼마(?:인가요|입니까)|무엇(?:인가요|입니까))", part)
+        if match:
+            topics.append(match.groups())
+    supported = []
+    for line in lines:
+        sources = _cited_chunks(line, chunks)
+        if len(sources) != 1 or not derived_reasoning._eligible(sources[0], models[0]):
+            continue
+        source = sources[0].text
+        if any(model.upper() != models[0] for model in MODEL_CODE_RE.findall(source)):
+            continue
+        claim = LIST_ITEM_RE.sub("", line).replace(f"[{sources[0].chunk_id}]", "").strip().rstrip(".")
+        if not claim or INDETERMINATE_RE.search(claim):
+            continue
+        # A cited sentence may contain the question's condition and only its
+        # conclusion in the draft. Keep only a complete sentence or conclusion,
+        # never an arbitrary matching fragment or a neighbouring instruction.
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", source)
+        for sentence in sentences:
+            sentence = LIST_ITEM_RE.sub("", sentence).strip().rstrip(".")
+            if any(_answers_subquestion(topic, ask, claim, sentence) for topic, ask in topics):
+                supported.append(line)
+                break
+    return supported
+
+
 def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio: float, *, question=None) -> str | None:
     """근거 검증을 통과한 줄만 남긴 답변. 사실 줄의 keep_ratio 이상이 남고, 남긴 답 전체가 다시 검증을 통과할 때만.
 
@@ -1057,7 +1156,9 @@ def _grounded_subset(text: str, requested_models: list[str], chunks, keep_ratio:
             ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
                      if keep_ratio <= PARTIAL_KEEP_MIN and GENERATION.get("rev6_coverage_context") else None)
             if not ratio or ratio.line not in kept:
-                return None
+                if keep_ratio > PARTIAL_KEEP_MIN:
+                    return None
+                kept = _documented_subanswers(question, requested_models, kept, chunks)
     subset = "\n".join(kept)
     if not _cited_chunks(subset, chunks) or not _claims_are_grounded(subset, requested_models, chunks, question=question):
         return None
@@ -1371,16 +1472,14 @@ def _numeric_pairs_are_supported(
     claim: str, chunks, *, model: str | None = None, requested_models: list[str] | None = None, question=None,
 ) -> bool:
     """Match each answer number to nearby item-label words around the same number in a cited chunk."""
-    from src.generation import brochure_noise_values
-    owner = model or (requested_models[0] if requested_models and len(requested_models) == 1 else None)
-    acoustic = [brochure_noise_values.project(chunk, owner) for chunk in chunks]
-    if any(acoustic):
-        claim = brochure_noise_values.normalize_standard(claim)
+    checkbox = scan_time_evidence.checked_measurement(claim, question, requested_models, chunks)
+    if checkbox is not None:
+        return checkbox
     cited_texts = [
         _normalize_numeric_text(
-            projected or (_numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text))
+            _numeric_text_for_model(chunk, model) if model else _normalize_model_list_separators(chunk.text)
         )
-        for chunk, projected in zip(chunks, acoustic)
+        for chunk in chunks
     ]
     # Differences and sums may legitimately combine values from different
     # models. Their arithmetic check still uses all cited source values.
@@ -1971,7 +2070,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     if not ids:
         result = _base_result(
             status=Status.INSUFFICIENT_EVIDENCE,
-            answer_text="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            answer_text=INSUFFICIENT_REPLY,
             requested_models=requested_models,
         )
         result.metrics.latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -2154,6 +2253,109 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 if candidate:
                     chunks = candidate
                     selection = integration.ContextSelection(tuple(chunks), "requirement_bm25", "bounded_replacement")
+        mark_procedure = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
+            pitch = repeated_mark_procedure.requested_pitch(question, requested_models)
+            if pitch:
+                from src.retrieval import runtime
+                candidate = repeated_mark_procedure.certify(pitch, requested_models[0], ranked[:20], runtime.store().all())
+                if (candidate and len(candidate.chunks) <= context_limit
+                        and len(render(candidate.chunks).encode()) <= len(render(chunks).encode())):
+                    mark_procedure = candidate
+                    chunks = candidate.chunks
+                    selection = integration.ContextSelection(tuple(chunks), "repeated_mark_procedure", "model_section")
+        scan_workload = None
+        scan_sources = ()
+        first_copy = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline" and not selection.protected_ids
+                and (recovery_plan is None or not recovery_plan.keys)):
+            adf_sources = coverage_context.adf_copy_sources(question, requested_models, ranked, chunks,
+                                                            render=render, limit=context_limit)
+            if adf_sources is not None:
+                chunks = adf_sources
+                selection = integration.ContextSelection(tuple(chunks), "adf_copy", "all_inputs_certified")
+            else:
+                from src.retrieval import runtime
+
+                job = duplex_scan_workload.request(question, requested_models)
+                proof = duplex_scan_workload.certify(job, ranked[:20], manual_fallback=lambda: runtime.store().all())
+                if proof is not None:
+                    needed = {proof.rate_id, proof.manual_id}
+                    direct = [c for c in ranked[:20] if c.chunk_id in needed]
+                    reason = "ranked_inputs_certified"
+                    if not any(c.chunk_id == proof.manual_id for c in direct):
+                        direct += runtime.store().get_many([proof.manual_id])
+                        reason = "manual_option_corroborated"
+                    if len(direct) == 2:
+                        scan_workload = proof
+                        scan_sources = direct
+                        if len(render(direct).encode()) <= len(render(chunks).encode()):
+                            chunks = direct
+                            selection = integration.ContextSelection(tuple(chunks), "duplex_scan", reason)
+            if selection.policy == "baseline":
+                comparison = fcot_comparison.certify(question, requested_models, ranked[:20])
+                if comparison is not None:
+                    required_ids = {c.chunk_id for c in comparison.cells}
+                    direct = [c for c in ranked[:20] if c.chunk_id in required_ids]
+                    if (len(direct) == 2 and context_limit >= len(direct)
+                            and len(render(direct).encode()) <= len(render(chunks).encode())):
+                        chunks = direct
+                        first_copy = comparison
+                        selection = integration.ContextSelection(tuple(chunks), "first_copy_comparison", "ranked_inputs_certified")
+        from src.generation import platen_cleaning
+        platen = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)
+                and platen_cleaning.requested(question, requested_models)):
+            from src.retrieval import runtime
+            plan = platen_cleaning.certify(requested_models[0], ranked[:20], runtime.store().all())
+            plan_context = render(plan.chunks) if plan else ""
+            if (plan and len(plan.chunks) <= context_limit and all(c.text in plan_context for c in plan.chunks)
+                    and len(plan_context.encode()) <= len(render(chunks).encode())):
+                chunks = list(plan.chunks)
+                platen = plan
+                selection = integration.ContextSelection(tuple(chunks), "platen_cleaning", "linked_model_procedure")
+        manual_procedure = None
+        if (GENERATION.get("rev6_coverage_context") and selection.policy == "baseline"
+                and not selection.protected_ids and (recovery_plan is None or not recovery_plan.keys)):
+            from src.generation import (
+                duplex_scan_cleaning, fax_group_menus, label_feeding, packing_procedure, stored_fax_print, toner_fixing,
+            )
+            procedures = (
+                ("duplex_scan_cleaning", duplex_scan_cleaning),
+                ("fax_group_menus", fax_group_menus),
+                ("label_feeding", label_feeding),
+                ("packing_procedure", packing_procedure),
+                ("stored_fax_print", stored_fax_print),
+                ("toner_fixing", toner_fixing),
+            )
+            matches = [(policy, module) for policy, module in procedures if module.requested(question, requested_models)]
+            if len(matches) == 1:
+                from src.retrieval import runtime
+                policy, module = matches[0]
+                # The PC-FAX diagnosis also needs the send/receive evidence.
+                options = {"question": question} if module is stored_fax_print else {}
+                plan = module.certify(requested_models[0], ranked[:20], runtime.store().all(), **options)
+                if (plan and len(plan.chunks) <= context_limit
+                        and len(render(plan.chunks).encode()) <= len(render(chunks).encode())):
+                    manual_procedure = plan
+                    chunks = list(plan.chunks)
+                    selection = integration.ContextSelection(tuple(chunks), policy, "model_specific_procedure")
+        loading_face = None
+        loading_bindings = ()
+        if GENERATION.get("rev6_coverage_context") and len(requested_models) == 2:
+            from src.generation import paper_loading_face
+            loading_bindings = paper_loading_face.bindings(question, requested_models)
+        if loading_bindings and selection.policy == "baseline" and not selection.protected_ids:
+            from src.retrieval import runtime
+            proof = paper_loading_face.certify(loading_bindings, runtime.store().all(), ids[:20])
+            if (proof and len(proof.chunks) <= context_limit
+                    and len(render(proof.chunks).encode()) <= len(render(chunks).encode())
+                    and _claims_are_grounded(proof.text, requested_models, proof.chunks, question=question)):
+                chunks = list(proof.chunks)
+                selection = integration.ContextSelection(tuple(chunks), "paper_loading_face", "model_input_direction")
+                loading_face = proof
         calculated_limits = (limit_calculation.certify(question, requested_models, chunks)
                              if GENERATION.get("rev6_coverage_context") else None)
         calculated_ratio = (limit_calculation.certify_ratio(question, requested_models, chunks)
@@ -2186,8 +2388,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         # Exact-source lookup is not a hybrid ranking hit. Keep API Top20 and
         # the actual generation context separate even when their IDs differ.
         direct_sources = ()
-        if selection.policy in {"typed_table", "typed_condition", "typed_derived", "source_scope", "composed_reasoning",
-                                "scoped_original", "requirement_bm25"}:
+        if selection.policy in telemetry.DIRECT_SOURCE_POLICIES:
             direct_sources = tuple({"chunk_id": c.chunk_id, "document_id": c.document_id,
                                     "pdf_page": c.pdf_page,
                                     "sha256": hashlib.sha256(c.model_dump_json().encode()).hexdigest()}
@@ -2202,6 +2403,51 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 target=GENERATION["day4_input_target_tokens"]))
 
         def repair_text(text: str, phase: str) -> str:
+            if platen:
+                repaired = platen.repair(text, {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY})
+                if repaired != text and _claims_are_grounded(repaired, requested_models, chunks, question=question):
+                    return repaired
+            if manual_procedure:
+                completed = manual_procedure.repair(text)
+                if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
+                    return completed
+            if GENERATION.get("rev6_coverage_context"):
+                from src.generation import panel_confirmations, setup_alert, timing_comparison
+                alert = setup_alert.certify(question, requested_models, chunks)
+                if alert and not (alert.complete(text)
+                                  and _claims_are_grounded(text, requested_models, chunks, question=question)):
+                    resolved = alert.render()
+                    if _claims_are_grounded(resolved, requested_models, chunks, question=question):
+                        return resolved
+                from src.generation import driver_slider
+                with_slider = driver_slider.complete(question, requested_models, text, chunks)
+                if with_slider != text and _claims_are_grounded(with_slider, requested_models, chunks, question=question):
+                    return with_slider
+                completed = panel_confirmations.repair(text, question, requested_models, chunks)
+                if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
+                    return completed
+                comparison = timing_comparison.repair(question, requested_models, text, chunks)
+                if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
+                    return comparison
+                from src.generation import usb_cable_package
+                package = usb_cable_package.certify(question, requested_models, chunks)
+                if package and _claims_are_grounded(package, requested_models, chunks, question=question):
+                    return package
+            if loading_face:
+                return loading_face.repair(text)
+            if mark_procedure and _claims_are_grounded(text, requested_models, chunks, question=question):
+                completed = mark_procedure.complete(text)
+                if completed != text and _claims_are_grounded(completed, requested_models, chunks, question=question):
+                    return completed
+            if first_copy is not None:
+                qualified = first_copy.repair(text)
+                if qualified != text:
+                    return qualified
+            measured = _measured_quantity_answer(question, requested_models, chunks)
+            if measured is not None:
+                telemetry.record_claim_recovery({"phase": phase, "reason": "source_quantity_calculation",
+                                                 "source_ids": list(dict.fromkeys(INLINE_CITATION_RE.findall(measured)))})
+                return measured
             if composed_plan is not None and composed_reasoning.verify_exact(composed_plan, question, requested_models, chunks, ranked_ids=ids):
                 telemetry.record_claim_recovery({"phase":phase,"reason":"composition_certified","source_ids":list(composed_plan.ids)})
                 return composed_plan.text
@@ -2263,18 +2509,59 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 "final_reply_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()})
             return text
 
+        recovered_scan_time = None
+        initial_full_refusal = False
+        initial_quoted_refusal = False
+        initial_copy = None
+        scan_prior = None
+
         def generate(payload: str, phase: str) -> LlmReply:
+            nonlocal recovered_scan_time, initial_full_refusal, initial_quoted_refusal, initial_copy, scan_prior
             with usage_audit.phase(phase):
                 response = _invoke_llm(payload, phase=phase, context_text=context_text,
                                        chunks=chunks, policy=selection.policy)
-                normalized = _normalize_citation_layout(response.text, chunks, requested_models)
+                draft = _canonical_refusal(response.text)
+                if phase == "initial":
+                    initial_quoted_refusal = ((INSUFFICIENT_REPLY in draft and draft != INSUFFICIENT_REPLY)
+                                              or (INSUFFICIENT_MARKER in draft and draft.strip() != INSUFFICIENT_MARKER))
+                normalized = _normalize_citation_layout(draft, chunks, requested_models)
+                if phase == "initial" and scan_workload is not None and selection.policy in ("duplex_scan", "baseline"):
+                    if draft.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
+                        scan_prior = ""
+                    elif not initial_quoted_refusal and normalized.strip():
+                        scan_prior = normalized
                 if integration.enabled():
                     telemetry.record_generation_draft(phase, response.text, normalized,
                                                       insufficient=_is_insufficient(normalized))
                 normalized = repair_text(normalized, phase)
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and draft.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}
+                        and normalized.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}):
+                    procedure = fax_reduction.recover(question, requested_models, chunks, context_text)
+                    if procedure and _claims_are_grounded(procedure, requested_models, chunks, question=question):
+                        normalized = procedure
                 if (integration.enabled() and GENERATION.get("day4_derived_reasoning")
                         and derived_reasoning.pure_unknown(normalized)):
                     normalized = INSUFFICIENT_MARKER
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and draft == INSUFFICIENT_REPLY and normalized == INSUFFICIENT_REPLY):
+                    proof = copy_rate_operands.supplement(question, requested_models, chunks)
+                    if proof is not None:
+                        initial_copy = (chunks, proof)
+                        initial_full_refusal = True
+                        normalized = INSUFFICIENT_MARKER
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and normalized == INSUFFICIENT_MARKER
+                        and (draft.strip() == INSUFFICIENT_MARKER or derived_reasoning.pure_unknown(draft))):
+                    initial_full_refusal = True
+                if (phase == "initial" and GENERATION.get("rev6_coverage_context")
+                        and (initial_full_refusal or draft.strip() == INSUFFICIENT_REPLY)
+                        and normalized.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}):
+                    recovered_scan_time = scan_time_evidence.certify(question, requested_models, chunks)
+                    if recovered_scan_time is not None:
+                        normalized = recovered_scan_time
+                        telemetry.record_claim_recovery({"phase": phase, "reason": "cited_flatbed_scan_time",
+                            "source_ids": INLINE_CITATION_RE.findall(normalized)})
                 return LlmReply(normalized, response.input_tokens, response.output_tokens)
         try:
             reply = generate(prompt, "initial")
@@ -2336,11 +2623,129 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             cache="off",
         )
 
+    def result_with_citations(text, evidence, status):
+        if status in (Status.ANSWERED, Status.PARTIAL) and GENERATION.get("rev6_coverage_context"):
+            from src.generation import (
+                borderless_limits,
+                driver_duplex_finish,
+                lock_settings,
+                manual_limits,
+                operator_guidance,
+                pickup_roller,
+                receive_capacity,
+                support_answer_completion,
+                tad_setup,
+                timing_comparison,
+            )
+            from src.retrieval import runtime
+
+            # Grounding may retain the shared conditions but drop a rating from a complete draft.
+            comparison = timing_comparison.repair(question, requested_models, text, chunks)
+            if comparison and _claims_are_grounded(comparison, requested_models, chunks, question=question):
+                text, evidence = comparison, chunks
+            cleaned = pickup_roller.repair_cited_action(question, requested_models, text, evidence)
+            if cleaned and _claims_are_grounded(cleaned, requested_models, evidence, question=question):
+                text = cleaned
+            if loading_face:
+                corroborated = loading_face.corroborate(question, text, runtime.store().all())
+                if corroborated:
+                    revised, extra = corroborated
+                    sources = [*evidence, extra]
+                    cited = _cited_chunks(revised, sources)
+                    if len(cited) == len(_within_runner_pages(cited)):
+                        text, evidence = revised, sources
+            for procedure in (borderless_limits, receive_capacity):
+                if not procedure.requested(question, requested_models):
+                    continue
+                proof = procedure.repair(question, requested_models, text, evidence, runtime.store())
+                if proof is not None:
+                    repaired, sources = proof
+                    proved = _cited_chunks(repaired, sources)
+                    if (proved and len(_within_runner_pages(proved)) == len(proved)
+                            and _claims_are_grounded(repaired, requested_models, sources, question=question)):
+                        text, evidence = repaired, sources
+            for procedure in (lock_settings, operator_guidance, support_answer_completion, tad_setup, manual_limits):
+                if procedure.requested(question, requested_models):
+                    proof = procedure.repair(question, requested_models, text, evidence, runtime.store().all())
+                    if proof is not None:
+                        repaired, sources = proof
+                        proved = _cited_chunks(repaired, sources)
+                        if proved and len(_within_runner_pages(proved)) == len(proved):
+                            text, evidence = repaired, sources
+                            break
+            finish = driver_duplex_finish.repair(question, requested_models, text, evidence, ranked[:20])
+            if finish is not None:
+                body, sources = finish
+                cited = _cited_chunks(body, sources)
+                if (cited and len(_within_runner_pages(cited)) == len(cited)
+                        and _claims_are_grounded(body, requested_models, sources, question=question)):
+                    text, evidence = body, sources
+        cited = _cited_chunks(text, evidence)
+        runner_chunks = _within_runner_pages(cited)
+        if integration.enabled():
+            telemetry.record_protected_evidence(selection.protected_ids, [c.chunk_id for c in runner_chunks])
+            telemetry.record_atomic_review(atomic_review.review(question, text, evidence, requested_models))
+        evidence_models = {model for chunk in cited for model in chunk.applicable_models}
+        applied = evidence_models.intersection(requested_models) if requested_models else evidence_models
+        return AgentResult(status=status, requested_models=requested_models, applied_models=sorted(applied),
+                           answer=text, citations=[_citation(c, i) for i, c in enumerate(runner_chunks, 1)],
+                           retrieved_chunk_ids=ids[:20], metrics=current_metrics())
+
+    if loading_bindings and not loading_face and not retry_count and not initial_quoted_refusal:
+        from src.retrieval import runtime
+        # Look up the manual after generation without changing the prompt or the retrieval trace.
+        proof = paper_loading_face.certify(loading_bindings, runtime.store().all(), ids[:20])
+        if (proof and (reply.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}
+                       or proof.lacks_general_direction(reply.text, chunks))
+                and _claims_are_grounded(proof.text, requested_models, proof.chunks, question=question)):
+            loading_face = proof
+            telemetry.record_claim_recovery({"phase": "after_generation", "reason": "paper_loading_face",
+                                             "source_ids": [c.chunk_id for c in proof.chunks]})
+            return result_with_citations(proof.text, proof.chunks, Status.ANSWERED)
+
+    if scan_workload is not None and scan_prior is not None:
+        # If the two proof rows exceeded the original prompt budget, keep that
+        # prompt intact and verify the calculation against those rows locally.
+        if duplex_scan_workload.certify(scan_workload.job, scan_sources) == scan_workload:
+            from src.retrieval import runtime
+            driver = next(c for c in scan_sources if c.chunk_id == scan_workload.manual_id)
+            adf_spec = duplex_scan_workload.adf_specification(scan_workload.job, driver, runtime.store().all())
+            grounded_prior = not scan_prior or _claims_are_grounded(scan_prior, requested_models, scan_sources, question=question)
+            if scan_workload.rate_only(scan_prior):
+                completed_scan = scan_workload.answer(rate_line=scan_prior if grounded_prior else "", adf_spec=adf_spec)
+            else:
+                completed_scan = scan_workload.answer(scan_prior, adf_spec=adf_spec) if grounded_prior else None
+            if completed_scan and (selection.policy == "duplex_scan" or adf_spec is not None):
+                status = Status.ANSWERED if scan_workload.job.paper else Status.PARTIAL
+                evidence = [*scan_sources, adf_spec] if adf_spec is not None else scan_sources
+                if selection.policy != "duplex_scan":
+                    telemetry.record_claim_recovery({"phase": "after_generation", "reason": "duplex_scan_workload",
+                                                     "source_ids": [c.chunk_id for c in evidence]})
+                return result_with_citations(completed_scan, evidence, status)
+
+    def copy_rate_result(prior, evidence):
+        if initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):
+            return None
+        if not prior and initial_copy is not None and evidence is initial_copy[0]:
+            proof = initial_copy[1]
+        else:
+            proof = copy_rate_operands.supplement(question, requested_models, evidence, prior)
+        if proof is None or not _claims_are_grounded(proof.operand_text, requested_models, evidence, question=question):
+            return None
+        text, status = proof.operand_text, Status.PARTIAL
+        if copy_rate_operands.verify_conclusion(proof, question, requested_models, evidence, prior):
+            text = proof.text
+            status = Status.ANSWERED if proof.complete else Status.PARTIAL
+        cited = _cited_chunks(text, evidence)
+        if not cited or len(_within_runner_pages(cited)) != len(cited):
+            return None
+        return result_with_citations(text, evidence, status)
+
     def insufficient_result() -> AgentResult:
         return AgentResult(
             status=Status.INSUFFICIENT_EVIDENCE,
             requested_models=requested_models,
-            answer="제공된 공식 설명서에서는 질문에 답할 근거를 확인할 수 없습니다.",
+            answer=INSUFFICIENT_REPLY,
             retrieved_chunk_ids=ids[:20],
             metrics=current_metrics(),
         )
@@ -2389,6 +2794,71 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             models=", ".join(requested_models) if requested_models else "질문에 명시되지 않음",
             question=question, context=rendered) + prompt[len(original):]
 
+    def recover_from_sources():
+        """Try a complete source-certified answer before spending a second generation."""
+        if retry_count or initial_quoted_refusal or not GENERATION.get("rev6_coverage_context"):
+            return None
+        from src.generation import inkjet_manual_answers, toner_duration, troubleshooting_steps, web_management
+        from src.retrieval import runtime
+
+        evidence = chunks
+        text = toner_duration.certify(question, requested_models, chunks)
+        if text is None:
+            for procedure in (web_management, inkjet_manual_answers, troubleshooting_steps):
+                if procedure.requested(question, requested_models):
+                    proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
+                    if proof is not None:
+                        text, evidence = proof
+                        break
+        if not text and reply.text.strip() in {INSUFFICIENT_MARKER, INSUFFICIENT_REPLY}:
+            from src.generation import manual_limits, manual_panel_answers, manual_status_reply, wlan_report
+
+            proof = handset_action.reception_with_remote_codes(question, requested_models, ranked[:20])
+            if proof is None:
+                proof = rate_statements.brochure_print_rate(question, requested_models, chunks)
+            if proof is None:
+                for procedure in (manual_panel_answers, wlan_report, manual_limits, manual_status_reply):
+                    if procedure.requested(question, requested_models):
+                        proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
+                        if proof is not None:
+                            break
+            if proof is not None:
+                body, sources = proof
+                if _claims_are_grounded(body, requested_models, sources, question=question):
+                    text, evidence = body, sources
+        if not text:
+            return None
+        cited = _cited_chunks(text, evidence)
+        if not cited or len(_within_runner_pages(cited)) != len(cited):
+            return None
+        return result_with_citations(text, evidence, Status.ANSWERED)
+
+    if GENERATION.get("rev6_coverage_context"):
+        from src.generation import (
+            admin_password_reset, driver_saving_options, eco_backlight, firmware_version_menus,
+            nup_layout_limits, pickup_roller, print_history, wlan_key_edit, wlan_report,
+        )
+        from src.retrieval import runtime
+
+        for procedure in (admin_password_reset, pickup_roller, nup_layout_limits, eco_backlight,
+                          driver_saving_options, firmware_version_menus, wlan_key_edit):
+            if procedure.requested(question, requested_models):
+                proof = procedure.certify(question, requested_models, ranked[:20], runtime.store().all())
+                if proof is not None:
+                    body, sources = proof
+                    if (procedure is firmware_version_menus
+                            and procedure.covers_draft(reply.text, requested_models, sources)):
+                        continue
+                    if _claims_are_grounded(body, requested_models, sources, question=question):
+                        return result_with_citations(body, sources, Status.ANSWERED)
+        wireless = wlan_report.touchscreen_setup(question, requested_models, ranked)
+        if wireless is not None:
+            body, sources, unknown = wireless
+            if _claims_are_grounded(body, requested_models, sources, question=question):
+                return result_with_citations(body, sources, Status.PARTIAL if unknown else Status.ANSWERED)
+        if print_history.unobserved_count(question):
+            return insufficient_result()
+
     cleaned_reply, grounding_models = _without_missing_value_lines(
         question, reply.text, requested_models
     )
@@ -2397,7 +2867,14 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 or _declines_requested_literal(question, cleaned_reply))
             or (_leads_with_indeterminate(cleaned_reply, requested_models)
                 and not _supported_diagnostic_steps(question, cleaned_reply, grounding_models, chunks))):
+        recovered = recover_from_sources()
+        if recovered is not None:
+            return recovered
         if not fast_recheck_enabled():
+            if initial_full_refusal and reply.text.strip() == INSUFFICIENT_MARKER:
+                rate_result = copy_rate_result("", chunks)
+                if rate_result is not None:
+                    return rate_result
             return insufficient_result()
         wider, wider_text = expanded_context()
         recheck_prompt = expanded_prompt(wider_text) + (
@@ -2445,12 +2922,19 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         cleaned, checked_models = _without_missing_value_lines(question, normalized, requested_models)
         if (_is_insufficient(normalized) or not cleaned or not _cited_chunks(cleaned, wider)
                 or not _claims_are_grounded(cleaned, checked_models, wider, question=question)):
+            if initial_full_refusal and (checked.text.strip() == INSUFFICIENT_MARKER or checked.text == INSUFFICIENT_REPLY):
+                rate_result = copy_rate_result("", wider)
+                if rate_result is not None:
+                    return rate_result
             return insufficient_result()
         reply = LlmReply(cleaned, checked.input_tokens, checked.output_tokens)
         cleaned_reply, grounding_models = cleaned, checked_models
         chunks, context_text, prompt = wider, wider_text, recheck_prompt
         recovery_plan = None  # old scalar certification covered a different Context
     cleaned_reply = _propagate_block_citations(cleaned_reply)
+    cleaned_reply = handset_action.filter_reply(cleaned_reply, question, grounding_models, chunks)
+    if not cleaned_reply:
+        return insufficient_result()
     if cleaned_reply != reply.text:
         reply = LlmReply(
             text=cleaned_reply,
@@ -2459,6 +2943,8 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         )
 
     def grounded(text, models, evidence):
+        if recovered_scan_time is not None and text == recovered_scan_time:
+            return scan_time_evidence.certify(question, models, evidence) == text
         if composed_plan is not None and text == composed_plan.text and tuple(models)==tuple(requested_models):
             return composed_reasoning.verify_exact(composed_plan, question, requested_models, evidence, ranked_ids=ids)
         if source_plan is not None and text == source_plan.text and tuple(models)==tuple(requested_models):
@@ -2472,6 +2958,23 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
     first_failed = not evidence_chunks or not grounded(
         reply.text, grounding_models, chunks
     )
+    if first_failed and GENERATION.get("rev6_coverage_context"):
+        from src.generation import support_answer_completion
+
+        # Verify an omitted citation against its ranked source before discarding any draft claims.
+        for reason, resolve in (("scan_menu_evidence", support_answer_completion.scan_menu_source),
+                                ("copy_count_evidence", support_answer_completion.copy_count_source),
+                                ("redial_evidence", support_answer_completion.redial_source)):
+            extra = resolve(question, grounding_models, reply.text, chunks, ranked[:20])
+            if extra is None:
+                continue
+            sources = [*chunks, extra]
+            if grounded(reply.text, grounding_models, sources):
+                chunks = sources
+                first_failed = False
+                telemetry.record_claim_recovery({"phase": "after_generation", "reason": reason,
+                                                 "source_ids": [extra.chunk_id]})
+                break
     if first_failed:
         # 대부분의 줄이 근거를 통과하면 통과한 줄만으로 바로 답한다 (재생성 지연 없이)
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_FAST, question=question)
@@ -2479,6 +2982,10 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
             reply = LlmReply(text=subset, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
             evidence_chunks = _cited_chunks(subset, chunks)
             first_failed = False
+    if first_failed:
+        recovered = recover_from_sources()
+        if recovered is not None:
+            return recovered
     if first_failed and time.perf_counter() - started >= GROUNDING_RETRY_START_DEADLINE_S:
         subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
         if not subset:
@@ -2538,8 +3045,6 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         input_tokens += corrected.input_tokens
         output_tokens += corrected.output_tokens
         if _is_insufficient(corrected.text):
-            # #86 recovery idea, but retain only the independently rechecked
-            # original subset; never relax the existing grounding threshold.
             # Day-5 채점은 사실 단위라 근거 있는 부분 답이 전체 보류(0점)보다 낫다: Day-4 통합 스위치와 관계없이 적용
             # (Day-4 자체 100문항 097: 첫 답의 근거 있는 줄까지 버리고 보류).
             subset = _grounded_subset(reply.text, grounding_models, chunks, PARTIAL_KEEP_MIN, question=question)
@@ -2559,6 +3064,7 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
                 return insufficient_result()
             cleaned_corrected, corrected_models = subset, grounding_models
         cleaned_corrected = _propagate_block_citations(cleaned_corrected)
+        cleaned_corrected = handset_action.filter_reply(cleaned_corrected, question, corrected_models, chunks)
         if cleaned_corrected != corrected.text:
             corrected = LlmReply(
                 text=cleaned_corrected,
@@ -2589,31 +3095,20 @@ def answer(question: str, model: str | None = None, conditions: dict | None = No
         chunks, requested_models, question)
     if finalized != reply.text and grounded(finalized, grounding_models, chunks):
         reply = LlmReply(finalized, reply.input_tokens, reply.output_tokens)
+    stated = rate_statements.as_sentences(reply.text, chunks, requested_models)
+    if stated != reply.text and grounded(stated, grounding_models, chunks):
+        reply = LlmReply(stated, reply.input_tokens, reply.output_tokens)
     duplex = duplex_limits.certify(question, requested_models, chunks)
     completed = duplex_limits.complete(duplex, reply.text)
     if completed != reply.text and grounded(completed, grounding_models, chunks):
         reply = LlmReply(completed, reply.input_tokens, reply.output_tokens)
+    bounded = setting_boundaries.complete(question, requested_models, chunks, reply.text)
+    if bounded != reply.text and grounded(bounded, grounding_models, chunks):
+        reply = LlmReply(bounded, reply.input_tokens, reply.output_tokens)
     if _declines_only_requested_measure(question, reply.text) or _declines_requested_literal(question, reply.text):
         return insufficient_result()
-    evidence_chunks = _cited_chunks(reply.text, chunks)
-    runner_chunks = _within_runner_pages(evidence_chunks)
-    if integration.enabled():
-        telemetry.record_protected_evidence(selection.protected_ids,
-                                            [c.chunk_id for c in runner_chunks])
-        telemetry.record_atomic_review(atomic_review.review(question, reply.text, chunks, requested_models))
-
-    metrics = current_metrics()
-    evidence_models = {m for chunk in evidence_chunks for m in chunk.applicable_models}
-    applied_models = sorted(evidence_models & set(requested_models)) if requested_models else sorted(evidence_models)
-    return AgentResult(
-        status=Status.ANSWERED,
-        requested_models=requested_models,
-        applied_models=applied_models,
-        answer=reply.text,
-        citations=[_citation(chunk, i) for i, chunk in enumerate(runner_chunks, 1)],
-        retrieved_chunk_ids=ids[:20],
-        metrics=metrics,
-    )
+    rate_result = copy_rate_result(reply.text, chunks)
+    return rate_result if rate_result is not None else result_with_citations(reply.text, chunks, Status.ANSWERED)
 
 
 def is_grounding_failure(result: AgentResult) -> bool:

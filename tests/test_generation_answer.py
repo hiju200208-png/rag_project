@@ -1839,6 +1839,13 @@ def test_swapped_model_values_cannot_be_returned_as_answered(monkeypatch):
     assert not result.citations
 
 
+def test_standalone_abstention_label_uses_the_existing_refusal_path():
+    assert module._canonical_refusal("  [보류]\n") == module.INSUFFICIENT_REPLY
+    assert module._canonical_refusal(module.INSUFFICIENT_REPLY) == module.INSUFFICIENT_REPLY
+    for text in ("메뉴에 [보류]가 표시됩니다.", "[보류]\n다른 요청에는 근거가 있습니다. [MAN-EXAMPLE#p1#01]"):
+        assert module._canonical_refusal(text) == text
+
+
 def test_natural_language_insufficient_message_is_not_the_output_contract(monkeypatch):
     c = chunk()
     patch_retrieval(monkeypatch, [c.chunk_id], [c])

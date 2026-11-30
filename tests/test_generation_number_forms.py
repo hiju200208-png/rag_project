@@ -122,13 +122,58 @@ def test_insufficient_correction_keeps_grounded_part_of_first_answer(monkeypatch
     assert (result.metrics.input_tokens, result.metrics.output_tokens) == (50, 9)  # 두 호출 모두 보고
 
 
-def test_insufficient_correction_without_enough_grounded_lines_still_abstains(monkeypatch):
+def test_insufficient_correction_keeps_direct_answer_to_a_subquestion_even_as_a_minority(monkeypatch):
     patch_search(monkeypatch, RECEIVE)
     first = ("- 원격 코드를 바꾸는 메뉴는 제공된 근거에서 확인할 수 없습니다.\n"
              "- 바꿀 수 있는 자리 수도 제공된 근거에서 확인할 수 없습니다.\n"
              f"- 송수화기를 내려놓습니다. [{RECEIVE.chunk_id}]")
-    scripted(monkeypatch, module.LlmReply(first, 20, 7), module.LlmReply(module.INSUFFICIENT_MARKER, 30, 2))
+    calls = scripted(monkeypatch, module.LlmReply(first, 20, 7), module.LlmReply(module.INSUFFICIENT_MARKER, 30, 2))
 
     result = module.answer(f"{MODEL}에서 [수신 중]이 표시되면 어떻게 하나요? 원격 코드는 어느 메뉴에서 바꾸나요?")
 
-    assert result.status == Status.INSUFFICIENT_EVIDENCE  # 사실 줄의 절반 미만만 근거 → 기존 기준대로 보류
+    assert result.status == Status.ANSWERED
+    assert result.answer == f"- 송수화기를 내려놓습니다. [{RECEIVE.chunk_id}]"
+    assert [c.chunk_id for c in result.citations] == [RECEIVE.chunk_id]
+    assert len(calls) == 2
+    assert (result.metrics.input_tokens, result.metrics.output_tokens) == (50, 9)
+
+
+def test_minority_line_must_answer_the_requested_condition_with_its_own_source():
+    q = f"{MODEL}에서 [수신 중]이 표시되면 어떻게 하나요? 원격 코드는 어느 메뉴에서 바꾸나요?"
+    row = RECEIVE.model_copy(update={"text": RECEIVE.text + " 액정 밝기를 변경합니다."})
+    def subset(claim, question=q, cited=row):
+        draft = f"- 알 수 없습니다.\n- 근거가 없습니다.\n- {claim} [{cited.chunk_id}]"
+        return module._grounded_subset(draft, [MODEL], [cited], module.PARTIAL_KEEP_MIN, question=question)
+
+    assert subset("액정 밝기를 변경합니다.") is None  # same page, unrelated instruction
+    assert subset("송수화기를 내려놓지 않습니다.") is None
+    assert subset("송수화기를 3초 뒤에 내려놓습니다.") is None
+    assert subset("송수화기를 내려놓습니다.", q.replace("표시되면", "표시되지 않으면")) is None
+    assert subset("송수화기를 내려놓습니다.", q.split("?")[0] + "?") is None
+    assert subset("송수화기를 내려놓습니다.", cited=row.model_copy(update={"applicable_models": ["MFC-T930DW"]})) is None
+
+
+def test_minor_partial_fact_binds_the_displayed_state_and_object_in_the_same_step():
+    doc = chunk("MAN-LASER-CVL2508#p176#01",
+                "신호음이 들리거나 LCD에 [준비 완료]가 표시될 때까지 기다렸다가 덮개를 닫습니다. "
+                "그 다음 버튼을 누릅니다.")
+    q = f"{MODEL}에서 LCD에 [준비 완료]가 표시되면 덮개는 어떻게 하나요? 용량은 얼마인가요?"
+    good = f"- 덮개를 닫습니다. [{doc.chunk_id}]"
+    draft = f"{good}\n- 용량은 근거에서 확인할 수 없습니다.\n- 시간도 확인할 수 없습니다."
+    def subset(question):
+        return module._grounded_subset(draft, [MODEL], [doc], module.PARTIAL_KEEP_MIN, question=question)
+
+    assert subset(q) == good
+    assert subset(q.replace("준비 완료", "준비 중")) is None
+    assert subset(q.replace("덮개는", "버튼은")) is None
+    assert subset(q.replace("어떻게 하나요", "얼마인가요")) is None
+
+
+def test_minor_partial_value_uses_the_requested_measure_from_the_cited_sentence():
+    source = POWER.model_copy(update={"text": "피크 소비 전력은 약 920 W입니다. 대기 전력은 약 39 W입니다."})
+    q = f"{MODEL}의 피크 소비 전력은 얼마인가요? 배터리는 얼마나 지속되나요?"
+    answer = f"- 피크 소비 전력은 약 920 W입니다. [{source.chunk_id}]"
+    missing = "\n- 배터리 사양과 시간을 알 수 없습니다.\n- 전압은 문서에서 확인할 수 없습니다."
+    assert module._grounded_subset(answer + missing, [MODEL], [source], 0.5, question=q) == answer
+    wrong_field = f"- 대기 전력은 약 39 W입니다. [{source.chunk_id}]"
+    assert module._grounded_subset(wrong_field + missing, [MODEL], [source], 0.5, question=q) is None
