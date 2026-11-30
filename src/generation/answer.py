@@ -981,10 +981,21 @@ def _leads_with_indeterminate(text: str, requested_models: list[str]) -> bool:
     return lead_is_indeterminate(lines[0])
 
 
+# 물음표 없이 한 문장으로 여러 항목을 나열해 묻는 질문: "나머지 조치는 무엇이고, … 메뉴 경로와, … 알려주세요"
+# 수치를 나란히 묻는 "무게는 얼마이며, …몇 초"는 _JOINED_QUANTITY가 따로 맡는다 (묻지 않은 수치가 대신 남지 않게)
+ENUMERATED_REQUEST_RE = re.compile(
+    r"(?:무엇|어디|어느|어떤|어떻게)[^,，?？.\n]{0,40}?(?:이고|이며|하고|하며|되고|되며)\s*[,，]"
+)
+
+
 def _is_compound_question(question: str) -> bool:
     # Day-4 통합 스위치와 관계없이 적용한다: 근거를 통과한 줄만 남기므로 기본 설정에서도 안전하고,
     # 기본 설정 서버에서 복합 질문 통째 보류가 남아 있었다 (Day-5 시험 서버, Day-4 공식 04·13).
-    return len(re.findall(r"[?？]", question)) >= 2
+    if len(re.findall(r"[?？]", question)) >= 2:
+        return True
+    # FINAL(11/30) 실제 1~5일차 240문항 D5S1-06: 물음표 없이 "무엇이고, …와, …알려주세요"로 세 항목을 물었는데
+    # 단일 항목 질문으로 판정돼, 근거 있는 첫 항목(자동 축소)까지 버리고 통째 보류했다 (두 회 모두 0점).
+    return bool(ENUMERATED_REQUEST_RE.search(question)) and not _JOINED_QUANTITY.search(question)
 
 
 def _supported_diagnostic_steps(question, text, models, chunks):
@@ -1520,9 +1531,13 @@ def _numeric_pairs_are_supported(
             continue
         if _identifier_token_supported(normalized_claim, match, chunks):
             continue
+        if _standard_id_supported(normalized_claim, match, chunks):
+            continue
         if _question_condition_value(number, unit, normalized_claim, match.start(), question):
             continue
-        answer_tokens = _word_tokens(clause)
+        # 측정 표준 각주("ISO/IEC 24735 부록 D 기준")는 항목명이 아니다: 각주 단어로 근거의 각주 줄이 더 잘 맞아
+        # 본문 행의 정답 수치(21.0초)가 거부되지 않게 항목명 비교에서만 뺀다
+        answer_tokens = _word_tokens(STANDARD_REFERENCE_RE.sub(" ", clause))
         supported = False
         for cited_text in cited_texts:
             numeric_token_sets = _numeric_clause_token_sets(cited_text)
@@ -1763,6 +1778,17 @@ def _arithmetic_value_supported(
         if compound or target_kind == "time":
             if any(close(n / r, target) for n in numerators for r in rates):
                 return True
+        # 장당 시간(근거) × 매수(질문): "20장 × 4.38초/장 = 87.6초", 장당 시간 차 × 매수: "(4.38초 − 3.35초) × 20장 = 20.6초".
+        # 답 줄에 곱셈 식이 있을 때만, 근거의 시간 값과 질문이 준 매수로만 다시 계산한다
+        # (11/30 실제 1~5일차 240문항 D5S2-18: 브로슈어 평판 스캔 시간 계산 정답이 두 회 모두 근거 검증 실패로 보류).
+        line = claim[line_start:line_end if line_end >= 0 else len(claim)]
+        if "×" in line and q_counts:
+            per_item = list(dict.fromkeys(v for v, k in cited if k == "time"))
+            if any(close(n * t, target) for n in q_counts for t in per_item):
+                return True
+            if any(close(n * abs(a - b), target) for n in q_counts
+                   for i, a in enumerate(per_item) for b in per_item[i + 1:]):
+                return True
         times = list(dict.fromkeys(q_times + a_times))
         return any(close(abs(a - b), target) for i, a in enumerate(times) for b in times[i + 1:])
     if target_kind == "day":
@@ -1832,6 +1858,27 @@ def _identifier_token_supported(claim: str, match, chunks) -> bool:
                 return False
             value = token.group(0)
             return any(value in chunk.text for chunk in chunks)
+    return False
+
+
+# 측정 표준 번호("ISO/IEC 24734 기준", "ISO/IEC 24735 부록 D 기준")
+STANDARD_ID_RE = re.compile(r"ISO\s*/\s*IEC\s*(?P<number>\d{4,5})(?!\d)")
+STANDARD_REFERENCE_RE = re.compile(r"ISO\s*/\s*IEC\s*\d{4,5}(?!\d)(?:\s*부록\s*[A-Z])?(?:\s*기준)?")
+
+
+def _standard_id_supported(claim: str, match, chunks) -> bool:
+    """측정 표준 번호는 수치가 아니라 이름이다. 인용 근거 원문에 "ISO/IEC 같은 번호"가 그대로 있으면 통과.
+
+    브로슈어 사양 행은 "최대 16.0 ipm(흑백) …"과 각주 "[각주 i] ISO/IEC 24734 기준"이 한 청크에 있다.
+    답이 각주까지 옮겨 쓰면 24734를 수치로 보고 항목명을 맞추다가, 항목명이 더 잘 맞는 본문 행에 그 번호가 없어
+    정답 전체가 근거 검증에서 탈락했다 (11/30 실제 1~5일차 240문항 D4S2-27·D5S1-17: 각주를 뺀 재시도 답만 통과).
+    "ISO/IEC" 바로 뒤의 번호만 대상으로 한다 (일반 수치·단위는 기존 검사 그대로).
+    """
+    for token in STANDARD_ID_RE.finditer(claim):
+        if token.start("number") <= match.start() < token.end("number"):
+            number = token.group("number")
+            pattern = re.compile(rf"ISO\s*/\s*IEC\s*{number}(?!\d)")
+            return any(pattern.search(chunk.text) for chunk in chunks)
     return False
 
 
