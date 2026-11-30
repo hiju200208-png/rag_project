@@ -10,8 +10,8 @@ def c(cid, text):
 
 
 def test_single_model_keeps_default_limit():
-    assert module._context_limit(["DCP-T830DW"]) == GENERATION["max_context_chunks"] == 5
-    assert module._context_limit([]) == 5
+    assert module._context_limit(["DCP-T830DW"]) == GENERATION["max_context_chunks"] == 8
+    assert module._context_limit([]) == 8
 
 
 def test_comparison_uses_wider_limit():

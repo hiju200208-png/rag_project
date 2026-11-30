@@ -165,7 +165,9 @@ GENERATION = {
     "verified_context_fingerprint": os.environ.get("RAG_DAY4_EVIDENCE_FINGERPRINT", ""),
     # gpt-6-luna는 기본 temperature(1)만 허용한다. None이면 API 요청에 필드를 보내지 않는다.
     "temperature": None,
-    "max_context_chunks": 5,
+    # FINAL(11/30): 토큰 가산·감점이 없어 5 → 8. 1~5일차 종합 60문항 × 2회 실측 최솟값 평균 78.7 → 81.4,
+    # 두 회 만점 34 → 38/56, 정상 보류 7 → 8/10, 부당 보류·보류 뒤바뀜 같음, 최대 응답 15.8초
+    "max_context_chunks": 8,
     # 비교 질문(모델 2개 이상)은 근거를 모델끼리 나눠 써서 한 모델의 메뉴 · 절차 청크가 6~9위로 밀린다
     # (11/24 Day-2 1차: "두 모델 각각의 메뉴" 3문항 전부 보류). 8이면 3문항 중 2문항, 10이면 3문항 모두 정답
     # (용지 확인 문항: DCP 설정 표 행이 중복 제거 후 9번째, 검색 고정 5회 반복 8=0/5 · 10=5/5)

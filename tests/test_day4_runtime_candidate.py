@@ -33,6 +33,8 @@ def chunk(n, text, *, page=1, kind="table_row"):
 
 @pytest.fixture
 def candidate(monkeypatch):
+    # 합성 근거는 6번째 청크가 처음 컨텍스트(5개) 밖에 있다고 가정한다. 운영 기본값(FINAL 8)과 무관하게 5로 고정
+    monkeypatch.setitem(config.GENERATION, "max_context_chunks", 5)
     monkeypatch.setitem(config.GENERATION, "day4_integration", True)
     for key in ("verified_context_records", "verified_context_review", "verified_context_fingerprint"):
         monkeypatch.setitem(config.GENERATION, key, "")
