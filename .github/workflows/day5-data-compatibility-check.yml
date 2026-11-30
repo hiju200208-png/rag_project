@@ -1,0 +1,62 @@
+name: Day 5 data conflict compatibility check
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  data-compatibility:
+    if: ${{ github.event.pull_request.head.ref == 'integrate/day5-main-compatible-data' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENAI_API_KEY: ''
+      SUPABASE_DB_URL: ''
+      RAG_INDEX_BACKEND: chroma
+      ANONYMIZED_TELEMETRY: 'False'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv==0.10.0
+          uv sync --locked --no-default-groups --group dev
+          uv export --locked --all-groups --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/constraints.txt"
+          uv pip install --constraint "$RUNNER_TEMP/constraints.txt" chromadb tiktoken pymupdf
+      - name: Check both data paths and response contract
+        run: |
+          git rev-parse HEAD
+          .venv/bin/python -m pytest -q -ra tests/test_brochure_tables.py tests/test_day5_brochure_marketing.py tests/test_contracts.py tests/test_chunks.py tests/test_ops_check_endpoint.py tests/test_manifest_check.py tests/test_api_v0.py tests/test_fact_judge.py
+
+  generation-compatibility:
+    if: ${{ github.event.pull_request.head.ref == 'integrate/day5-main-compatible-data' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENAI_API_KEY: ''
+      SUPABASE_DB_URL: ''
+      RAG_INDEX_BACKEND: chroma
+      ANONYMIZED_TELEMETRY: 'False'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: f3932495cdf40020c910160c241c2717d5fff28c
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv==0.10.0
+          uv sync --locked --no-default-groups --group dev
+          uv export --locked --all-groups --no-hashes --no-emit-project --output-file "$RUNNER_TEMP/constraints.txt"
+          uv pip install --constraint "$RUNNER_TEMP/constraints.txt" chromadb tiktoken pymupdf
+      - name: Test exact generation conflict resolution commit
+        run: |
+          test "$(git rev-parse HEAD)" = "f3932495cdf40020c910160c241c2717d5fff28c"
+          .venv/bin/python -m pytest -q -ra tests/test_generation*.py tests/test_runner_evidence_pages.py tests/test_request_log.py tests/test_api_v0.py tests/test_limit_calculation.py tests/test_rev6_coverage_context.py tests/test_rev7_requirement_context.py tests/test_brochure_context.py
